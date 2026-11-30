@@ -697,52 +697,41 @@ SD_IMG     ?= /tmp/mr4_sd.img
 SD_SIZE_MB ?= 16
 SD_SPC     ?= 1
 
-OS_MAIN_A4  := $(OS_SRC_DIR)/os/os_main.a4
-OS_MAIN_ASM := $(OS_BUILD)/os_main.asm
-OS_MAIN_BIN := $(OS_BUILD)/os_main.bin
-OS_MAIN_LST := $(OS_BUILD)/os_main.lst
+#######
+# We need to define certain variables for each OS related build targets, the following macros help 
+# us do that in a more compact way.
 
-LS_A4       := $(OS_SRC_DIR)/apps/ls.a4
-LS_ASM      := $(OS_BUILD)/ls.asm
-LS_PRG      := $(OS_BUILD)/ls.prg
-LS_LST      := $(OS_BUILD)/ls.lst
 
-PS_A4       := $(OS_SRC_DIR)/apps/ps.a4
-PS_ASM      := $(OS_BUILD)/ps.asm
-PS_PRG      := $(OS_BUILD)/ps.prg
-PS_LST      := $(OS_BUILD)/ps.lst
+# $(1) = subdirectory under $(OS_SRC_DIR) (e.g. os or apps)
+# $(2) = target base name (e.g. os_main or ls)
+# $(3) = output extension (e.g. bin or prg)
+define define_app_vars
+$(eval UP := $(shell echo $(2) | tr '[:lower:]' '[:upper:]'))
+$(eval EXT_UP := $(shell echo $(3) | tr '[:lower:]' '[:upper:]'))
+$(UP)_A4      := $(OS_SRC_DIR)/$(1)/$(2).a4
+$(UP)_ASM     := $(OS_BUILD)/$(2).asm
+$(UP)_$(EXT_UP) := $(OS_BUILD)/$(2).$(3)
+$(UP)_LST     := $(OS_BUILD)/$(2).lst
+endef
 
-CAT_A4      := $(OS_SRC_DIR)/apps/cat.a4
-CAT_ASM     := $(OS_BUILD)/cat.asm
-CAT_PRG     := $(OS_BUILD)/cat.prg
-CAT_LST     := $(OS_BUILD)/cat.lst
+# $(1) = subdirectory under $(OS_SRC_DIR) (e.g. os or apps)
+# $(2) = space-separated list of target names
+# $(3) = output extension (e.g. bin or prg)
+define bulk_define_vars
+$(foreach name,$(2),$(eval $(call define_app_vars,$(1),$(name),$(3))))
+endef
+#
+#######
 
-XI_A4      := $(OS_SRC_DIR)/apps/xi.a4
-XI_ASM     := $(OS_BUILD)/xi.asm
-XI_PRG     := $(OS_BUILD)/xi.prg
-XI_LST     := $(OS_BUILD)/xi.lst
+# First we make the os variables.
+OS_BIN_NAMES := os_main
+$(eval $(call bulk_define_vars,os,$(OS_APP_NAMES),bin))
 
-FIBERS_A4   := $(OS_SRC_DIR)/apps/fibers.a4
-FIBERS_ASM  := $(OS_BUILD)/fibers.asm
-FIBERS_PRG  := $(OS_BUILD)/fibers.prg
-FIBERS_LST  := $(OS_BUILD)/fibers.lst
+# Then we make the OS App variables.
+OS_APP_NAMES := ls ps cat xi fibers mul asm act4c
+$(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
-MUL_A4      := $(OS_SRC_DIR)/apps/mul.a4
-MUL_ASM     := $(OS_BUILD)/mul.asm
-MUL_PRG     := $(OS_BUILD)/mul.prg
-MUL_LST     := $(OS_BUILD)/mul.lst
-
-ASM_A4       := $(OS_SRC_DIR)/apps/asm.a4
-ASM_ASM      := $(OS_BUILD)/asm.asm
-ASM_PRG      := $(OS_BUILD)/asm.prg
-ASM_LST      := $(OS_BUILD)/asm.lst
-
-ACT4C_A4     := $(OS_SRC_DIR)/apps/act4c.a4
-ACT4C_ASM    := $(OS_BUILD)/act4c.asm
-ACT4C_PRG    := $(OS_BUILD)/act4c.prg
-ACT4C_LST    := $(OS_BUILD)/act4c.lst
-
-OS_APP_PRGS := $(LS_PRG) $(PS_PRG) $(CAT_PRG) $(XI_PRG) $(FIBERS_PRG) $(MUL_PRG) $(ASM_PRG) $(ACT4C_PRG)
+OS_APP_PRGS := $(foreach app,$(APP_TARGETS),$($(shell echo $(app) | tr '[:lower:]' '[:upper:]')_PRG))
 
 .PHONY: os-build sd-img sim-os os-test test-os clean-os
 

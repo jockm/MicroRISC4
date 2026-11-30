@@ -31,10 +31,8 @@ export SDC_FILE        = $(MR4_SRAM_DIR)/constraint.sdc
 # is 100% hard SRAM macros!
 export SYNTH_MEMORY_MAX_BITS ?= 4096
 
-# Conservative floorplan & macro halo defaults for clean PDN + routing around
-# hard SRAM blocks.
-export CORE_UTILIZATION       ?= 30
-export CORE_ASPECT_RATIO      ?= 1
+# Explicit DIE_AREA / CORE_AREA are set per platform below (mutually exclusive
+# with CORE_UTILIZATION / CORE_ASPECT_RATIO / CORE_MARGIN in ORFS floorplan.tcl).
 export PLACE_DENSITY_LB_ADDON ?= 0.10
 export MACRO_PLACE_HALO       ?= 15 15
 export MACRO_PLACE_CHANNEL    ?= 30 30
@@ -42,7 +40,6 @@ export MACRO_PLACE_CHANNEL    ?= 30 30
 ifeq ($(PLATFORM),ihp-sg13g2)
   # 10.0 ns = 100 MHz target on IHP SG13G2 (tighten via CLOCK_PERIOD=...)
   export CLOCK_PERIOD ?= 10.0
-  export CORE_MARGIN  ?= 20
 
   # Default to RM_IHPSG13_1P_1024x16_c2_bm_bist (2x interleaved = 2048x16 = 4 KB)
   # Override MR4_IHP_SRAM_MACRO=RM_IHPSG13_1P_4096x16_c3_bm_bist for 4K/8K words.
@@ -64,14 +61,13 @@ ifeq ($(PLATFORM),ihp-sg13g2)
   endif
 
   # Dedicated die/core area with generous room for 1-2x 1024x16 SRAM macros +
-  # CPU/BootROM/UART stdcells + 20um IHP PDN ring.
+  # CPU/BootROM/UART stdcells + 25um IHP PDN ring margin.
   export DIE_AREA  ?= 0 0 900 900
   export CORE_AREA ?= 25 25 875 875
 
 else ifeq ($(PLATFORM),sky130hd)
   # 15.0 ns = 66.7 MHz starting target on SkyWater 130 nm HD
   export CLOCK_PERIOD ?= 15.0
-  export CORE_MARGIN  ?= 10
 
   SKY130_MACRO_DIR  := $(MR4_REPO_ROOT)/build/asic_sram/macros/sky130
   SKY130_SRAM_NAME  := sky130_sram_2kbyte_1rw1r_32x512_8
@@ -90,9 +86,8 @@ else ifeq ($(PLATFORM),sky130hd)
     export ADDITIONAL_GDS  += $(SKY130_SRAM_GDS)
   endif
 
-  # Sky130 OpenRAM 2KB macro is ~683 x 416 um; size die cleanly for 1x macro +
-  # CPU/BootROM/UART stdcells (override DIE_AREA/CORE_AREA for 2x 2048w).
-  export DIE_AREA  ?= 0 0 1100 1000
-  export CORE_AREA ?= 20 20 1080 980
+  # Sky130 OpenRAM 2KB macro is 683.1 x 416.54 um (284.5k um^2) + ~40k um^2 stdcells.
+  export DIE_AREA  ?= 0 0 1000 900
+  export CORE_AREA ?= 20 20 980 880
   export PDN_TCL   ?= $(MR4_SRAM_DIR)/pdn_sky130hd.tcl
 endif

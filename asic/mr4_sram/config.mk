@@ -46,9 +46,11 @@ ifeq ($(PLATFORM),ihp-sg13g2)
   MR4_IHP_SRAM_MACRO ?= RM_IHPSG13_1P_1024x16_c2_bm_bist
   IHP_PLAT_DIR       := platforms/ihp-sg13g2
 
-  IHP_SRAM_LEF := $(firstword $(wildcard $(IHP_PLAT_DIR)/lef/$(MR4_IHP_SRAM_MACRO).lef $(MR4_SRAM_LEFS)))
-  IHP_SRAM_LIB := $(firstword $(wildcard $(IHP_PLAT_DIR)/lib/$(MR4_IHP_SRAM_MACRO)_typ_1p20V_25C.lib $(IHP_PLAT_DIR)/lib/$(MR4_IHP_SRAM_MACRO)_typ*.lib $(MR4_SRAM_LIBS)))
-  IHP_SRAM_GDS := $(firstword $(wildcard $(IHP_PLAT_DIR)/gds/$(MR4_IHP_SRAM_MACRO).gds $(MR4_SRAM_GDS)))
+  IHP_SRAM_LEF := $(firstword $(MR4_SRAM_LEFS) $(shell find $(IHP_PLAT_DIR) -name "$(MR4_IHP_SRAM_MACRO).lef" 2>/dev/null | sort))
+  IHP_SRAM_LIB := $(firstword $(MR4_SRAM_LIBS) $(shell find $(IHP_PLAT_DIR) -name "$(MR4_IHP_SRAM_MACRO)*typ*1p20V*.lib" 2>/dev/null | sort) $(shell find $(IHP_PLAT_DIR) -name "$(MR4_IHP_SRAM_MACRO)*typ*.lib" 2>/dev/null | sort) $(shell find $(IHP_PLAT_DIR) -name "$(MR4_IHP_SRAM_MACRO)*.lib" 2>/dev/null | sort))
+  IHP_SRAM_GDS := $(firstword $(MR4_SRAM_GDS) $(shell find $(IHP_PLAT_DIR) -name "$(MR4_IHP_SRAM_MACRO).gds" 2>/dev/null | sort))
+
+  $(info [MR4_SRAM] IHP macro=$(MR4_IHP_SRAM_MACRO) LEF=$(IHP_SRAM_LEF) LIB=$(IHP_SRAM_LIB) GDS=$(IHP_SRAM_GDS))
 
   ifneq ($(IHP_SRAM_LEF),)
     export ADDITIONAL_LEFS += $(IHP_SRAM_LEF)

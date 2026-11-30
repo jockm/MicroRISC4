@@ -76,8 +76,9 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 - [x] **CL5.2 Standalone J19 UART Hardware Verification (`cl5-uart-test`)**
   - Built `hdl/mr4/boards/cl5/cl5_uart_test.sv` (parameterized `BAUD`, periodic banner + live `R7` level/edge diagnostic + full-duplex RX→TX echo with `CR→CRLF`), bumped `T6` to `DRIVE=12` in `cl5_v8.lpf`, and added `make cl5-uart-test`, `make cl5-uart-prog`, and `make cl5-term`.
   - Verified in Icarus Verilog simulation (PASS) and ECP5-25F P&R (`223 LUT4`, `129 TRELLIS_FF`, `0 DPR16X4`, `0 DP16KD`, `0 IOLOGIC`, **`166.25 MHz`**) AND **live hardware pass** on Colorlight 5A-75B rev 8.0 over ESP-Prog J19 USB-UART (`DATA_LED-` TX = `T6`, `KEY+` RX = `R7`, both TX banner and RX echo confirmed working).
-- [ ] **CL5.3 Full Colorlight 5A-75 rev 8.0 MicroRISC4 Board Top & `cl5-*` Targets**
-  - Implement `Cl5Top` (`hdl/mr4/lib/cl5_top.dart`), `hdl/mr4/bin/generate_cl5.dart`, and full `Makefile` targets with the `cl5-` prefix (`generate-cl5`, `cl5-bit`, `cl5-timing`, `cl5-prog`, `cl5-flash`, `cl5-term`), sized cleanly for ECP5-25F (24K LUT4, 56 DP16KD, 25 MHz PLL, optional SDRAM / multi-core configurations), while keeping all `ulx3s-*` targets completely intact.
+- [x] **CL5.3 Full Colorlight 5A-75 rev 8.0 MicroRISC4 Board Top & `cl5-*` Targets**
+  - Implemented `Cl5Top` (`hdl/mr4/lib/cl5_top.dart`), `hdl/mr4/bin/generate_cl5.dart`, `hdl/mr4/test/cl5_top_test.dart`, and full `cl5-*` Makefile targets (`generate-cl5`, `cl5-bit`, `cl5-timing`, `cl5-prog`, `cl5-flash`, `cl5-term`), while preserving all `ulx3s-*` targets completely intact.
+  - Verified **57/57 `make test-rohd` PASS** (including `Cl5Top` POR boot + interactive `monitor.asm` UART RX/TX and multi-core `nocCores=2` synthesis), ECP5-25F (`LFE5U-25F-6BG256C` speed 6, `48 MHz`, `115,200` baud, `32K` words = `64 KB` BRAM) build (**`1,421 LUT4`**, **`586 TRELLIS_FF`**, **`4 DPR16X4`**, **`32/56 DP16KD`**, **`0 IOLOGIC`**, **`1 EHXPLLL`**, **`121.37 MHz` `nextpnr-ecp5` $F_{\max}$**), AND **live hardware verification** of all `monitor.asm` commands on Colorlight 5A-75B rev 8.0!
 
 ---
 

@@ -25,6 +25,7 @@ class CpuConfig {
   final int bootRomBase;
   final List<int>? bootRomWords;
   final String? sramMacroName;
+  final SramPdk sramPdk;
   final bool sramInterleaved;
   final int clkFreqMhz;
   final int cpuVersionMajor;
@@ -59,6 +60,7 @@ class CpuConfig {
     this.bootRomBase = 0x0100,
     this.bootRomWords,
     this.sramMacroName,
+    this.sramPdk = SramPdk.generic,
     this.sramInterleaved = false,
     this.clkFreqMhz = 48,
     this.cpuVersionMajor = MicroRISC4Constants.cpuVersionMajor,

@@ -306,6 +306,7 @@ class CpuCore extends Module {
       bootRomPortBRead: config.bootRomPortBRead,
       sramDepth: config.localRamWords,
       sramMacroName: config.sramMacroName,
+      sramPdk: config.sramPdk,
       sramInterleaved: config.sramInterleaved,
       name: '${name}_ram',
     );

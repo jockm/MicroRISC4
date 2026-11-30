@@ -33,6 +33,44 @@ enum MemoryTarget {
   asicFlop,
 }
 
+/// Target foundry SRAM macro library binding for ASIC RTL generation (Track E.2.2).
+enum SramPdk {
+  /// Generic `mr4_sram_{dp,sp}_<depth>x<width>` blackbox (PDK-agnostic).
+  generic,
+
+  /// IHP 130 nm SG13G2 foundry 1P SRAM (`RM_IHPSG13_1P_1024x16_c2_bm_bist` /
+  /// `RM_IHPSG13_1P_4096x16_c3_bm_bist`) via `MemoryTarget.asicSram1p`.
+  ihpSg13g2,
+
+  /// SkyWater 130 nm OpenRAM 1RW+1R dual-port SRAM
+  /// (`sky130_sram_2kbyte_1rw1r_32x512_8`) via `MemoryTarget.asicSram`.
+  sky130Openram;
+
+  static SramPdk parse(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'generic':
+      case 'none':
+      case '':
+        return SramPdk.generic;
+      case 'ihp':
+      case 'ihp-sg13g2':
+      case 'ihp_sg13g2':
+      case 'sg13g2':
+        return SramPdk.ihpSg13g2;
+      case 'sky130':
+      case 'sky130hd':
+      case 'sky130_openram':
+      case 'sky130-openram':
+      case 'openram':
+        return SramPdk.sky130Openram;
+      default:
+        throw ArgumentError(
+          'Unknown SRAM PDK "$raw" (expected: generic, ihp-sg13g2, sky130hd)',
+        );
+    }
+  }
+}
+
 /// Common interface shared by [TdpBram], [AsicDualPortSram],
 /// [AsicSinglePortSramAdapter], and [DualPortRamWithBootRom] so [CpuCore] and
 /// tests remain target-agnostic.
@@ -57,6 +95,7 @@ class AsicSramDpMacro extends Module with SystemVerilog {
   final int dataWidth;
   final int addrWidth;
   final String macroName;
+  final SramPdk sramPdk;
   final Uint16List mem;
 
   AsicSramDpMacro({
@@ -70,11 +109,23 @@ class AsicSramDpMacro extends Module with SystemVerilog {
     required this.depth,
     this.dataWidth = 16,
     String? macroName,
+    this.sramPdk = SramPdk.generic,
     Map<int, int>? initialMemory,
     super.name = 'asic_sram_dp_macro',
   })  : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength,
-        macroName = macroName ?? 'mr4_sram_dp_${depth}x$dataWidth',
+        macroName = macroName ??
+            (sramPdk == SramPdk.sky130Openram
+                ? 'mr4_sky130_sram_dp_${depth}x$dataWidth'
+                : 'mr4_sram_dp_${depth}x$dataWidth'),
         mem = Uint16List(depth) {
+    if (sramPdk == SramPdk.sky130Openram) {
+      if (dataWidth != 16 || (depth != 1024 && depth != 2048)) {
+        throw ArgumentError(
+          'SramPdk.sky130Openram supports 1024x16 (1x 2KB macro) or '
+          '2048x16 (2x 2KB macros), got ${depth}x$dataWidth',
+        );
+      }
+    }
     if (initialMemory != null) {
       initialMemory.forEach((addr, val) {
         if (addr >= 0 && addr < depth) {
@@ -150,7 +201,139 @@ class AsicSramDpMacro extends Module with SystemVerilog {
   String get definitionName => macroName;
 
   @override
-  String definitionVerilog(String definitionType) => '''
+  String definitionVerilog(String definitionType) {
+    if (sramPdk == SramPdk.sky130Openram) {
+      final isTwoBank = depth == 2048;
+      final synthBody = isTwoBank
+          ? '''
+  // 2x SkyWater 130 nm OpenRAM 2KB 1RW+1R macros (512x32 each = 2048x16 total)
+  // addr[10] selects bank 0/1, addr[9:1] selects 32-bit row, addr[0] selects half-word.
+  logic [31:0] b0_dout0, b0_dout1, b1_dout0, b1_dout1;
+  logic a_bank_q, a_hi_q, b_bank_q, b_hi_q;
+
+  wire a_sel0 = port_a_en & ~port_a_addr[10];
+  wire a_sel1 = port_a_en &  port_a_addr[10];
+  wire b_sel0 = port_b_en & ~port_b_addr[10];
+  wire b_sel1 = port_b_en &  port_b_addr[10];
+  wire [3:0] b_wmask = port_b_addr[0] ? 4'b1100 : 4'b0011;
+
+  sky130_sram_2kbyte_1rw1r_32x512_8 u_sram_b0 (
+    .clk0   (clk),
+    .csb0   (~b_sel0),
+    .web0   (~port_b_we),
+    .wmask0 (b_wmask),
+    .addr0  (port_b_addr[9:1]),
+    .din0   ({port_b_wdata, port_b_wdata}),
+    .dout0  (b0_dout0),
+    .clk1   (clk),
+    .csb1   (~a_sel0),
+    .addr1  (port_a_addr[9:1]),
+    .dout1  (b0_dout1)
+  );
+
+  sky130_sram_2kbyte_1rw1r_32x512_8 u_sram_b1 (
+    .clk0   (clk),
+    .csb0   (~b_sel1),
+    .web0   (~port_b_we),
+    .wmask0 (b_wmask),
+    .addr0  (port_b_addr[9:1]),
+    .din0   ({port_b_wdata, port_b_wdata}),
+    .dout0  (b1_dout0),
+    .clk1   (clk),
+    .csb1   (~a_sel1),
+    .addr1  (port_a_addr[9:1]),
+    .dout1  (b1_dout1)
+  );
+
+  always_ff @(posedge clk) begin
+    if (port_a_en) begin
+      a_bank_q <= port_a_addr[10];
+      a_hi_q   <= port_a_addr[0];
+    end
+    if (port_b_en && !port_b_we) begin
+      b_bank_q <= port_b_addr[10];
+      b_hi_q   <= port_b_addr[0];
+    end
+  end
+
+  wire [31:0] a_row = a_bank_q ? b1_dout1 : b0_dout1;
+  wire [31:0] b_row = b_bank_q ? b1_dout0 : b0_dout0;
+  assign port_a_rdata = a_hi_q ? a_row[31:16] : a_row[15:0];
+  assign port_b_rdata = b_hi_q ? b_row[31:16] : b_row[15:0];'''
+          : '''
+  // 1x SkyWater 130 nm OpenRAM 2KB 1RW+1R macro (512x32 = 1024x16)
+  // addr[9:1] selects 32-bit row, addr[0] selects lower/upper 16-bit half-word.
+  logic [31:0] sram_dout0, sram_dout1;
+  logic a_hi_q, b_hi_q;
+
+  wire [3:0] b_wmask = port_b_addr[0] ? 4'b1100 : 4'b0011;
+
+  sky130_sram_2kbyte_1rw1r_32x512_8 u_sram (
+    .clk0   (clk),
+    .csb0   (~port_b_en),
+    .web0   (~port_b_we),
+    .wmask0 (b_wmask),
+    .addr0  (port_b_addr[9:1]),
+    .din0   ({port_b_wdata, port_b_wdata}),
+    .dout0  (sram_dout0),
+    .clk1   (clk),
+    .csb1   (~port_a_en),
+    .addr1  (port_a_addr[9:1]),
+    .dout1  (sram_dout1)
+  );
+
+  always_ff @(posedge clk) begin
+    if (port_a_en) begin
+      a_hi_q <= port_a_addr[0];
+    end
+    if (port_b_en && !port_b_we) begin
+      b_hi_q <= port_b_addr[0];
+    end
+  end
+
+  assign port_a_rdata = a_hi_q ? sram_dout1[31:16] : sram_dout1[15:0];
+  assign port_b_rdata = b_hi_q ? sram_dout0[31:16] : sram_dout0[15:0];''';
+
+      return '''
+module $definitionType (
+  input  logic clk,
+  input  logic [${addrWidth - 1}:0] port_a_addr,
+  input  logic port_a_en,
+  output logic [${dataWidth - 1}:0] port_a_rdata,
+  input  logic [${addrWidth - 1}:0] port_b_addr,
+  input  logic [${dataWidth - 1}:0] port_b_wdata,
+  input  logic port_b_we,
+  input  logic port_b_en,
+  output logic [${dataWidth - 1}:0] port_b_rdata
+);
+`ifdef SYNTHESIS
+$synthBody
+`else
+  logic [${dataWidth - 1}:0] mem [0:${depth - 1}];
+  integer _init_i;
+  initial begin
+    for (_init_i = 0; _init_i < $depth; _init_i = _init_i + 1) begin
+      mem[_init_i] = $dataWidth'd0;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (port_a_en) begin
+      port_a_rdata <= mem[port_a_addr];
+    end
+    if (port_b_en) begin
+      if (port_b_we) begin
+        mem[port_b_addr] <= port_b_wdata;
+      end else begin
+        port_b_rdata <= mem[port_b_addr];
+      end
+    end
+  end
+`endif
+endmodule
+''';
+    }
+
+    return '''
 `ifdef SYNTHESIS
 (* blackbox *)
 `endif
@@ -188,6 +371,7 @@ module $definitionType (
 `endif
 endmodule
 ''';
+  }
 }
 
 /// Target-clean ASIC True Dual-Port SRAM supporting both 1-cycle and 2-cycle
@@ -214,6 +398,7 @@ class AsicDualPortSram extends Module implements DualPortMemory {
     this.readLatency = 1,
     this.useMacroBlackbox = true,
     String? macroName,
+    SramPdk sramPdk = SramPdk.generic,
     Map<int, int>? initialMemory,
     super.name = 'asic_dp_sram',
   }) : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength {
@@ -246,6 +431,7 @@ class AsicDualPortSram extends Module implements DualPortMemory {
         depth: depth,
         dataWidth: dataWidth,
         macroName: macroName,
+        sramPdk: sramPdk,
         initialMemory: initialMemory,
         name: '${name}_macro',
       );
@@ -648,6 +834,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     bool sramInterleaved = false,
     bool bootRomPortBRead = true,
     String? macroName,
+    SramPdk sramPdk = SramPdk.generic,
     Map<int, int>? initialMemory,
     super.name = 'asic_ram_with_bootrom',
   })  : sramDepth = sramDepth ?? depth,
@@ -755,6 +942,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
         interleaved: sramInterleaved,
         useMacroBlackbox: useMacroBlackbox,
         macroName: macroName,
+        sramPdk: sramPdk,
         initialMemory: initialMemory,
         name: '${name}_sram',
       );
@@ -775,6 +963,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
         readLatency: readLatency,
         useMacroBlackbox: useMacroBlackbox,
         macroName: macroName,
+        sramPdk: sramPdk,
         initialMemory: initialMemory,
         name: '${name}_sram',
       );
@@ -971,7 +1160,22 @@ class AsicSramSpMacro extends Module with SystemVerilog {
   final int dataWidth;
   final int addrWidth;
   final String macroName;
+  final SramPdk sramPdk;
+  final String? foundryCellName;
   final Uint16List mem;
+
+  static String resolveIhpFoundryCell(int depth, int dataWidth) {
+    if (dataWidth == 16 && depth == 1024) {
+      return 'RM_IHPSG13_1P_1024x16_c2_bm_bist';
+    }
+    if (dataWidth == 16 && depth == 4096) {
+      return 'RM_IHPSG13_1P_4096x16_c3_bm_bist';
+    }
+    throw ArgumentError(
+      'SramPdk.ihpSg13g2 supports 1024x16 (RM_IHPSG13_1P_1024x16_c2_bm_bist) '
+      'or 4096x16 (RM_IHPSG13_1P_4096x16_c3_bm_bist), got ${depth}x$dataWidth',
+    );
+  }
 
   AsicSramSpMacro({
     required Logic clk,
@@ -982,11 +1186,17 @@ class AsicSramSpMacro extends Module with SystemVerilog {
     required this.depth,
     this.dataWidth = 16,
     String? macroName,
+    this.sramPdk = SramPdk.generic,
     Map<int, int>? initialMemory,
     void Function(int addr, int data)? onWrite,
     super.name = 'asic_sram_sp_macro',
   })  : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength,
-        macroName = macroName ?? 'mr4_sram_sp_${depth}x$dataWidth',
+        foundryCellName = (sramPdk == SramPdk.ihpSg13g2)
+            ? (macroName ?? resolveIhpFoundryCell(depth, dataWidth))
+            : null,
+        macroName = (sramPdk == SramPdk.ihpSg13g2)
+            ? 'mr4_ihp_sram_sp_${depth}x$dataWidth'
+            : (macroName ?? 'mr4_sram_sp_${depth}x$dataWidth'),
         mem = Uint16List(depth) {
     if (initialMemory != null) {
       initialMemory.forEach((a, v) {
@@ -1041,7 +1251,64 @@ class AsicSramSpMacro extends Module with SystemVerilog {
   String get definitionName => macroName;
 
   @override
-  String definitionVerilog(String definitionType) => '''
+  String definitionVerilog(String definitionType) {
+    if (sramPdk == SramPdk.ihpSg13g2) {
+      final cell = foundryCellName!;
+      final bmAllOnes = "$dataWidth'h${'F' * ((dataWidth + 3) ~/ 4)}";
+      return '''
+module $definitionType (
+  input  logic clk,
+  input  logic [${addrWidth - 1}:0] addr,
+  input  logic [${dataWidth - 1}:0] wdata,
+  input  logic we,
+  input  logic en,
+  output logic [${dataWidth - 1}:0] rdata
+);
+`ifdef SYNTHESIS
+  // IHP 130 nm SG13G2 Foundry 1P SRAM Macro ($cell)
+  // A_DLY must be tied high (1'b1) per IHP datasheet; BIST pins tied low.
+  $cell u_sram (
+    .A_CLK       (clk),
+    .A_MEN       (en),
+    .A_WEN       (we),
+    .A_REN       (en & ~we),
+    .A_ADDR      (addr),
+    .A_DIN       (wdata),
+    .A_DOUT      (rdata),
+    .A_BM        ($bmAllOnes),
+    .A_DLY       (1'b1),
+    .A_BIST_CLK  (1'b0),
+    .A_BIST_EN   (1'b0),
+    .A_BIST_MEN  (1'b0),
+    .A_BIST_WEN  (1'b0),
+    .A_BIST_REN  (1'b0),
+    .A_BIST_ADDR ($addrWidth'd0),
+    .A_BIST_DIN  ($dataWidth'd0),
+    .A_BIST_BM   ($dataWidth'd0)
+  );
+`else
+  logic [${dataWidth - 1}:0] mem [0:${depth - 1}];
+  integer _init_i;
+  initial begin
+    for (_init_i = 0; _init_i < $depth; _init_i = _init_i + 1) begin
+      mem[_init_i] = $dataWidth'd0;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (en) begin
+      if (we) begin
+        mem[addr] <= wdata;
+      end else begin
+        rdata <= mem[addr];
+      end
+    end
+  end
+`endif
+endmodule
+''';
+    }
+
+    return '''
 `ifdef SYNTHESIS
 (* blackbox *)
 `endif
@@ -1073,6 +1340,7 @@ module $definitionType (
 `endif
 endmodule
 ''';
+  }
 }
 
 /// Pure standard-cell single-port flop RAM (zero FPGA attributes, zero blackbox)
@@ -1216,6 +1484,7 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
     this.interleaved = false,
     this.useMacroBlackbox = true,
     String? macroName,
+    SramPdk sramPdk = SramPdk.generic,
     Map<int, int>? initialMemory,
     super.name = 'asic_sram_1p_adapter',
   }) : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength {
@@ -1262,6 +1531,7 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
           depth: depth,
           dataWidth: dataWidth,
           macroName: macroName,
+          sramPdk: sramPdk,
           initialMemory: initialMemory,
           name: '${name}_bank0',
         );
@@ -1338,6 +1608,7 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
           depth: bankDepth,
           dataWidth: dataWidth,
           macroName: macroName,
+          sramPdk: sramPdk,
           initialMemory: initEven,
           onWrite: (a, d) {
             final fullAddr = a << 1;
@@ -1354,6 +1625,7 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
           depth: bankDepth,
           dataWidth: dataWidth,
           macroName: macroName,
+          sramPdk: sramPdk,
           initialMemory: initOdd,
           onWrite: (a, d) {
             final fullAddr = (a << 1) | 1;
@@ -1496,6 +1768,7 @@ class MemoryFactory {
     bool bootRomPortBRead = true,
     int? sramDepth,
     String? sramMacroName,
+    SramPdk sramPdk = SramPdk.generic,
     bool sramInterleaved = false,
     String name = 'tdp_bram',
   }) {
@@ -1549,6 +1822,7 @@ class MemoryFactory {
         sramInterleaved: sramInterleaved,
         bootRomPortBRead: bootRomPortBRead,
         macroName: sramMacroName,
+        sramPdk: sramPdk,
         initialMemory: initialMemory,
         name: name,
       );
@@ -1569,6 +1843,7 @@ class MemoryFactory {
         interleaved: sramInterleaved,
         useMacroBlackbox: useMacro,
         macroName: sramMacroName,
+        sramPdk: sramPdk,
         initialMemory: initialMemory,
         name: name,
       );
@@ -1587,6 +1862,7 @@ class MemoryFactory {
       readLatency: readLatency,
       useMacroBlackbox: useMacro,
       macroName: sramMacroName,
+      sramPdk: sramPdk,
       initialMemory: initialMemory,
       name: name,
     );

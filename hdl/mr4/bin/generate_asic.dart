@@ -22,6 +22,7 @@ void main(List<String> args) async {
   var enableSpi = false;
   var enableMath = false;
   var sramInterleaved = false;
+  var sramPdk = SramPdk.generic;
   String? sramMacroName;
 
   for (var i = 0; i < args.length; i++) {
@@ -49,6 +50,8 @@ void main(List<String> args) async {
       enableMath = true;
     } else if (args[i] == '--sram-interleaved') {
       sramInterleaved = true;
+    } else if (args[i] == '--sram-pdk' && i + 1 < args.length) {
+      sramPdk = SramPdk.parse(args[++i]);
     } else if (args[i] == '--sram-macro' && i + 1 < args.length) {
       sramMacroName = args[++i];
     }
@@ -81,7 +84,9 @@ void main(List<String> args) async {
 
   print(
     'Building MicroRISC4 ASIC Top (mr4_asic_top) in ROHD '
-    '(target=$memTargetStr, clk=${clkFreqMhz}MHz, memWords=$memWords, '
+    '(target=$memTargetStr, sramPdk=${sramPdk.name}'
+    '${sramInterleaved ? ', interleaved=2bank' : ''}, '
+    'clk=${clkFreqMhz}MHz, memWords=$memWords, '
     'memLatency=$memLatency'
     '${romWords != null ? ', bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w' : ', bootRom=none'}'
     '${enableSpi ? ', spi=on' : ''}'
@@ -110,6 +115,7 @@ void main(List<String> args) async {
       bootRomBase: bootRomBase,
       bootRomWords: romWords,
       sramMacroName: sramMacroName,
+      sramPdk: sramPdk,
       sramInterleaved: sramInterleaved,
       clkFreqMhz: clkFreqMhz,
       trapTableBase: 0x0100,

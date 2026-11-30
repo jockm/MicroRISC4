@@ -138,6 +138,8 @@ class Mr4Tile extends Module {
       bootRomBase: baseCfg.bootRomBase,
       bootRomWords: baseCfg.bootRomWords,
       sramMacroName: baseCfg.sramMacroName,
+      sramPdk: baseCfg.sramPdk,
+      sramInterleaved: baseCfg.sramInterleaved,
       clkFreqMhz: baseCfg.clkFreqMhz,
       cpuVersionMajor: baseCfg.cpuVersionMajor,
       cpuVersionMinor: baseCfg.cpuVersionMinor,

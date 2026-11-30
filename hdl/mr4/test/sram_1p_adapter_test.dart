@@ -493,4 +493,90 @@ _add_next:
     await Simulator.endSimulation();
     await simFuture;
   });
+
+  test('SramPdk.ihpSg13g2 emits real RM_IHPSG13_1P_* foundry macro wrappers',
+      () async {
+    final clk = Logic(name: 'clk');
+    final rstN = Logic(name: 'rst_n');
+    final uartRxd = Logic(name: 'uart_rxd');
+
+    final dut = AsicTop(
+      clk: clk,
+      rstN: rstN,
+      uartRxd: uartRxd,
+      uartDivisor: 16,
+      config: CpuConfig(
+        coreId: 0,
+        enableCpuid: false,
+        enableUart: true,
+        enableCrossTraps: false,
+        enableMathAccel: false,
+        enableSpi: false,
+        enableNoc: false,
+        enableSdramCache: false,
+        isPipelined: true,
+        memReadLatency: 1,
+        memoryTarget: MemoryTarget.asicSram1p,
+        sramPdk: SramPdk.ihpSg13g2,
+        sramInterleaved: true,
+        bootRomBase: 0x0100,
+        bootRomWords: List<int>.filled(256, 0),
+        memWords: 2048,
+        trapTableBase: 0x0100,
+      ),
+    );
+    await dut.build();
+    final sv = dut.generateSynth();
+    expect(sv, contains('module mr4_ihp_sram_sp_1024x16'));
+    expect(sv, contains('RM_IHPSG13_1P_1024x16_c2_bm_bist'));
+    expect(sv, contains(".A_DLY       (1'b1)"));
+    expect(sv, contains(".A_BM        (16'hFFFF)"));
+    expect(sv, isNot(contains('EHXPLLL')));
+  });
+
+  test('SramPdk.sky130Openram emits real sky130_sram_2kbyte_1rw1r_32x512_8 wrappers',
+      () async {
+    for (final depth in [1024, 2048]) {
+      final clk = Logic(name: 'clk');
+      final rstN = Logic(name: 'rst_n');
+      final uartRxd = Logic(name: 'uart_rxd');
+
+      final dut = AsicTop(
+        clk: clk,
+        rstN: rstN,
+        uartRxd: uartRxd,
+        uartDivisor: 16,
+        config: CpuConfig(
+          coreId: 0,
+          enableCpuid: false,
+          enableUart: true,
+          enableCrossTraps: false,
+          enableMathAccel: false,
+          enableSpi: false,
+          enableNoc: false,
+          enableSdramCache: false,
+          isPipelined: true,
+          memReadLatency: 1,
+          memoryTarget: MemoryTarget.asicSram,
+          sramPdk: SramPdk.sky130Openram,
+          bootRomBase: 0x0100,
+          bootRomWords: List<int>.filled(256, 0),
+          memWords: depth,
+          trapTableBase: 0x0100,
+        ),
+      );
+      await dut.build();
+      final sv = dut.generateSynth();
+      expect(sv, contains('module mr4_sky130_sram_dp_${depth}x16'));
+      expect(sv, contains('sky130_sram_2kbyte_1rw1r_32x512_8'));
+      expect(sv, contains("port_b_addr[0] ? 4'b1100 : 4'b0011"));
+      if (depth == 2048) {
+        expect(sv, contains('u_sram_b0'));
+        expect(sv, contains('u_sram_b1'));
+      } else {
+        expect(sv, contains('u_sram'));
+      }
+      expect(sv, isNot(contains('EHXPLLL')));
+    }
+  });
 }

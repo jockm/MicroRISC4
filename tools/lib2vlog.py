@@ -273,10 +273,18 @@ def main() -> int:
     ap.add_argument("--lib", required=True, nargs="+", help="Path(s) to Liberty .lib file(s)")
     ap.add_argument("--netlist", required=True, help="Path to ORFS post-route 6_final.v")
     ap.add_argument("--out", required=True, help="Output Verilog cell library path")
+    ap.add_argument(
+        "--exclude-regex",
+        default=None,
+        help="Optional regex of macro/cell names to skip (e.g. hard SRAMs supplied separately)",
+    )
     args = ap.parse_args()
 
     netlist_text = Path(args.netlist).read_text(encoding="utf-8", errors="ignore")
     wanted = find_instantiated_cells(netlist_text)
+    if args.exclude_regex:
+        excl = re.compile(args.exclude_regex)
+        wanted = {c for c in wanted if not excl.search(c)}
     if not wanted:
         print("Error: no cell instances found in netlist", file=sys.stderr)
         return 1

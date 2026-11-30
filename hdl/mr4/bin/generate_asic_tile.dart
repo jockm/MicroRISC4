@@ -30,6 +30,8 @@ void main(List<String> args) async {
   var topName = 'mr4_quad_top';
   int? uartDivisor;
   var enableMath = false;
+  var sramInterleaved = false;
+  var sramPdk = SramPdk.generic;
   String? sramMacroName;
 
   for (var i = 0; i < args.length; i++) {
@@ -59,6 +61,10 @@ void main(List<String> args) async {
       uartDivisor = int.tryParse(args[++i]);
     } else if (args[i] == '--enable-math') {
       enableMath = true;
+    } else if (args[i] == '--sram-interleaved') {
+      sramInterleaved = true;
+    } else if (args[i] == '--sram-pdk' && i + 1 < args.length) {
+      sramPdk = SramPdk.parse(args[++i]);
     } else if (args[i] == '--sram-macro' && i + 1 < args.length) {
       sramMacroName = args[++i];
     }
@@ -67,11 +73,13 @@ void main(List<String> args) async {
   final MemoryTarget target;
   if (memTargetStr == 'sram') {
     target = MemoryTarget.asicSram;
+  } else if (memTargetStr == 'sram1p') {
+    target = MemoryTarget.asicSram1p;
   } else if (memTargetStr == 'flop') {
     target = MemoryTarget.asicFlop;
   } else {
     stderr.writeln(
-        'Error: --mem-target must be "sram" or "flop", got "$memTargetStr"');
+        'Error: --mem-target must be "sram", "sram1p", or "flop", got "$memTargetStr"');
     exit(2);
   }
 
@@ -105,6 +113,8 @@ void main(List<String> args) async {
     bootRomBase: bootRomBase,
     bootRomWords: romWords,
     sramMacroName: sramMacroName,
+    sramPdk: sramPdk,
+    sramInterleaved: sramInterleaved,
     clkFreqMhz: clkFreqMhz,
     nocChannels: 1,
     nocFifoDepth: nocFifoDepth,

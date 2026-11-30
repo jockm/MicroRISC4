@@ -128,6 +128,30 @@ TINY_CLOCK_MHZ         ?= 50
 TINY_UART_DIVISOR      ?= 432
 TINY_PLATFORM          ?= $(if $(filter command line,$(origin ASIC_PLATFORM)),$(ASIC_PLATFORM),sky130hd)
 
+# 130 nm Hard-SRAM ASIC Flow (`mr4_asic_top` + IHP SG13G2 / Sky130 OpenRAM, Track E.2.2)
+ASIC_SRAM_BLD          := $(BUILD_DIR)/asic_sram
+ASIC_SRAM_SV           := $(ASIC_SRAM_BLD)/mr4_asic_top.sv
+ASIC_SRAM_PLATFORM     ?= $(if $(filter command line,$(origin ASIC_PLATFORM)),$(ASIC_PLATFORM),ihp-sg13g2)
+ifeq ($(ASIC_SRAM_PLATFORM),sky130hd)
+ASIC_SRAM_MEM_TARGET   ?= sram
+ASIC_SRAM_MEM_WORDS    ?= 1024
+ASIC_SRAM_INTERLEAVED  ?= 0
+ASIC_SRAM_CLOCK_MHZ    ?= 66
+ASIC_SRAM_UART_DIVISOR ?= 572
+ASIC_SRAM_BB           := asic/mr4_sram/bb/sky130_sram_bb.sv
+else
+ASIC_SRAM_MEM_TARGET   ?= sram1p
+ASIC_SRAM_MEM_WORDS    ?= 2048
+ASIC_SRAM_INTERLEAVED  ?= 1
+ASIC_SRAM_CLOCK_MHZ    ?= 100
+ASIC_SRAM_UART_DIVISOR ?= 868
+ASIC_SRAM_BB           := asic/mr4_sram/bb/ihp_sg13g2_sram_bb.sv
+endif
+ASIC_SRAM_SIM_DIV      ?= 16
+SKY130_SRAM_DIR        := $(ASIC_SRAM_BLD)/macros/sky130
+SKY130_SRAM_NAME       := sky130_sram_2kbyte_1rw1r_32x512_8
+SKY130_SRAM_URL        := https://raw.githubusercontent.com/VLSIDA/sky130_sram_macros/main/$(SKY130_SRAM_NAME)
+
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
@@ -149,7 +173,9 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
-        generate-tiny tiny-check tiny-sim tiny-flow tiny-gls asic-clean \
+        generate-tiny tiny-check tiny-sim tiny-flow tiny-gls \
+        generate-asic-sram asic-sram-check asic-sram-sim sky130-sram-fetch asic-sram-flow asic-sram-gls \
+        asic-clean \
         dot-clean clean
 
 # ------------------------------------------------------------------------------
@@ -211,6 +237,12 @@ help:
 	@echo "  make tiny-sim         - Run 4-state Icarus Verilog RTL sim of tt_um_mr4 + QSPI PSRAM + UART"
 	@echo "  make tiny-flow        - Run ORFS RTL-to-GDS for 2x2 Tiny Tapeout tile (TINY_PLATFORM=sky130hd|ihp-sg13g2)"
 	@echo "  make tiny-gls         - Run post-route Gate-Level Simulation (GLS) on routed 6_final.v netlist"
+	@echo "  make generate-asic-sram - Generate 130nm hard-SRAM mr4_asic_top.sv (ASIC_SRAM_PLATFORM=ihp-sg13g2|sky130hd)"
+	@echo "  make asic-sram-check  - Run Yosys structural preflight on 130nm hard-SRAM mr4_asic_top.sv"
+	@echo "  make asic-sram-sim    - Run 4-state Icarus sim of -DSYNTHESIS hard-SRAM RTL + foundry SRAM models"
+	@echo "  make sky130-sram-fetch - Download official VLSIDA OpenRAM sky130 2KB macro views into $(SKY130_SRAM_DIR)"
+	@echo "  make asic-sram-flow   - Run ORFS RTL-to-GDS with real 130nm hard SRAM macros (ihp-sg13g2|sky130hd)"
+	@echo "  make asic-sram-gls    - Run post-route GLS on routed 130nm hard-SRAM 6_final.v netlist"
 	@echo "  make asic-clean       - Clean cached ORFS outputs (ASIC_PLATFORM=nangate45|asap7|all, optional ASIC_DESIGN=...)"
 	@echo "  make dot-clean        - Remove macOS ._ metadata files (where dot_clean exists)"
 	@echo "  make clean            - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts"
@@ -788,6 +820,133 @@ tiny-gls:
 		$$CELL_MODELS && \
 	echo "==> Running post-route Gate-Level Simulation ($(VVP))..." && \
 	$(VVP) "$(TINY_BLD)/tb_tt_um_mr4_gls_$(TINY_PLATFORM).vvp" "+PAYLOAD_HEX=$(TINY_BLD)/tiny_payload.hex"
+	@$(DOT_CLEAN_CMD)
+
+# ------------------------------------------------------------------------------
+# 130 nm Real Hard SRAM Macro Integration & ORFS Flow (Track E.2.2)
+# ------------------------------------------------------------------------------
+
+$(ASIC_SRAM_BLD):
+	mkdir -p $(ASIC_SRAM_BLD)
+
+generate-asic-sram: setup | $(ASIC_SRAM_BLD)
+	@echo "==> Assembling ASIC Boot ROM ($(ASIC_BOOT_PROGRAM)) -> $(ASIC_SRAM_BLD)/boot_rom.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_BOOT_PROGRAM)" --hex -o "$(ASIC_SRAM_BLD)/boot_rom.hex" -l "$(ASIC_SRAM_BLD)/boot_rom.lst"
+	@echo "==> Generating 130nm hard-SRAM ASIC RTL ($(ASIC_SRAM_SV), platform=$(ASIC_SRAM_PLATFORM))..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_SRAM_BLD)/boot_rom.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_SRAM_BLD)" \
+		--mem-target "$(ASIC_SRAM_MEM_TARGET)" \
+		--sram-pdk "$(ASIC_SRAM_PLATFORM)" \
+		$(if $(filter 1,$(ASIC_SRAM_INTERLEAVED)),--sram-interleaved,) \
+		--mem-words "$(ASIC_SRAM_MEM_WORDS)" \
+		--mem-latency "$(ASIC_MEM_LATENCY)" \
+		--clk-mhz "$(ASIC_SRAM_CLOCK_MHZ)" \
+		--uart-divisor "$(ASIC_SRAM_UART_DIVISOR)" \
+		$(if $(filter 1,$(ASIC_ENABLE_SPI)),--enable-spi,) \
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+	@$(DOT_CLEAN_CMD)
+
+asic-sram-check: generate-asic-sram
+	@echo "==> Checking $(ASIC_SRAM_SV) for forbidden FPGA primitives..."
+	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_SRAM_SV)"; then \
+		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in $(ASIC_SRAM_SV)!"; exit 1; \
+	fi
+	@echo "==> Running Yosys structural preflight with $(ASIC_SRAM_BB) (log: $(ASIC_SRAM_BLD)/sram_check.log)..."
+	@$(YOSYS) -l "$(ASIC_SRAM_BLD)/sram_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_SRAM_BB) $(ASIC_SRAM_SV); hierarchy -check -top $(ASIC_TOP); proc; opt; check -assert; stat" | tail -n 35
+	@echo "==> [PASS] 130nm hard-SRAM structural preflight clean ($(ASIC_SRAM_PLATFORM)): $(ASIC_SRAM_SV)"
+	@$(DOT_CLEAN_CMD)
+
+# 4-state Icarus Verilog simulation of -DSYNTHESIS RTL exercising the real
+# foundry SRAM macro wrappers (IHP RM_IHPSG13_1P_* / Sky130 OpenRAM 1RW+1R).
+asic-sram-sim:
+	@"$(MAKE)" generate-asic-sram \
+		ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)" \
+		ASIC_SRAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4-state -DSYNTHESIS hard-SRAM testbench ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."
+	@$(IVERILOG) -g2012 -DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		-o "$(ASIC_SRAM_BLD)/tb_mr4_sram_$(ASIC_SRAM_PLATFORM).vvp" \
+		asic/mr4_sram/sim/sram_130nm_models.sv \
+		asic/mr4_sram/sim/tb_mr4_sram.sv \
+		"$(ASIC_SRAM_SV)"
+	@echo "==> Running 4-state hard-SRAM simulation ($(VVP))..."
+	@$(VVP) "$(ASIC_SRAM_BLD)/tb_mr4_sram_$(ASIC_SRAM_PLATFORM).vvp"
+	@$(DOT_CLEAN_CMD)
+
+# Download official Apache-2.0 OpenRAM SkyWater 130nm 2KB macro views (LEF/LIB/GDS/V)
+sky130-sram-fetch:
+	@mkdir -p "$(SKY130_SRAM_DIR)"
+	@for f in "$(SKY130_SRAM_NAME).lef" "$(SKY130_SRAM_NAME)_TT_1p8V_25C.lib" "$(SKY130_SRAM_NAME).gds" "$(SKY130_SRAM_NAME).v"; do \
+		if [ ! -s "$(SKY130_SRAM_DIR)/$$f" ]; then \
+			echo "==> Downloading $$f from VLSIDA/sky130_sram_macros..."; \
+			curl -fL "$(SKY130_SRAM_URL)/$$f" -o "$(SKY130_SRAM_DIR)/$$f"; \
+		else \
+			echo "==> Cached: $(SKY130_SRAM_DIR)/$$f"; \
+		fi; \
+	done
+	@$(DOT_CLEAN_CMD)
+
+# End-to-end ORFS RTL-to-GDS flow with real 130nm hard SRAM macros
+# Usage:
+#   make asic-sram-flow ASIC_SRAM_PLATFORM=ihp-sg13g2
+#   make asic-sram-flow ASIC_SRAM_PLATFORM=sky130hd
+asic-sram-flow: generate-asic-sram
+	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ]; then \
+		"$(MAKE)" sky130-sram-fetch; \
+	fi
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { \
+			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
+		}; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then \
+			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
+		fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then \
+			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
+		fi; \
+		echo "==> Running 130nm hard-SRAM ORFS ($(ASIC_SRAM_PLATFORM), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
+	@echo "==> 130nm hard-SRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/"
+	@$(DOT_CLEAN_CMD)
+
+# Post-Route Gate-Level Simulation (GLS) of routed 130nm hard-SRAM 6_final.v netlist
+asic-sram-gls:
+	@NETLIST="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v"; \
+	if [ ! -f "$$NETLIST" ]; then \
+		echo "[FAIL] Routed netlist not found: $$NETLIST. Run 'make asic-sram-flow ASIC_SRAM_PLATFORM=$(ASIC_SRAM_PLATFORM)' first."; exit 1; \
+	fi
+	@mkdir -p "$(ASIC_SRAM_BLD)"
+	@CELL_MODELS="$(GLS_STDCELL_V)"; \
+	if [ -z "$$CELL_MODELS" ]; then \
+		OUT_CELLS="$(ASIC_SRAM_BLD)/gls_$(ASIC_SRAM_PLATFORM)_cells.v"; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		echo "==> Preparing $(ASIC_SRAM_PLATFORM) standard-cell GLS models -> $$OUT_CELLS..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$$HOST_ROOT:/work/mr4" "$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'set -e; LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(ASIC_SRAM_PLATFORM)/lib -name "*.lib" | grep -E "stdcell.*typ|sc_hd.*tt" | head -n 4); echo "Using Liberty: $$LIBS"; python3 /work/mr4/tools/lib2vlog.py --lib $$LIBS --netlist /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v --exclude-regex "^(RM_IHPSG13_|sky130_sram_)" --out /work/mr4/build/asic_sram/gls_$(ASIC_SRAM_PLATFORM)_cells.v'; \
+		CELL_MODELS="$$OUT_CELLS"; \
+	fi; \
+	echo "==> Compiling post-route 130nm hard-SRAM GLS netlist ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."; \
+	$(IVERILOG) -g2012 -DFUNCTIONAL -DUNIT_DELAY=#0 -DUART_DIV_OVERRIDE=$(ASIC_SRAM_UART_DIVISOR) \
+		-o "$(ASIC_SRAM_BLD)/tb_mr4_sram_gls_$(ASIC_SRAM_PLATFORM).vvp" \
+		asic/mr4_sram/sim/sram_130nm_models.sv \
+		asic/mr4_sram/sim/tb_mr4_sram.sv \
+		"$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v" \
+		$$CELL_MODELS && \
+	echo "==> Running post-route hard-SRAM Gate-Level Simulation ($(VVP))..." && \
+	$(VVP) "$(ASIC_SRAM_BLD)/tb_mr4_sram_gls_$(ASIC_SRAM_PLATFORM).vvp"
 	@$(DOT_CLEAN_CMD)
 
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.

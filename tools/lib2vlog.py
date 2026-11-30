@@ -271,7 +271,7 @@ def emit_cell_verilog(name: str, info: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate GLS Verilog cell models from Liberty .lib")
     ap.add_argument("--lib", required=True, nargs="+", help="Path(s) to Liberty .lib file(s)")
-    ap.add_argument("--netlist", required=True, help="Path to ORFS post-route 6_final.v")
+    ap.add_argument("--netlist", required=True, nargs="+", help="Path(s) to ORFS post-route 6_final.v")
     ap.add_argument("--out", required=True, help="Output Verilog cell library path")
     ap.add_argument(
         "--exclude-regex",
@@ -280,7 +280,9 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    netlist_text = Path(args.netlist).read_text(encoding="utf-8", errors="ignore")
+    netlist_text = "\n".join(
+        Path(p).read_text(encoding="utf-8", errors="ignore") for p in args.netlist
+    )
     wanted = find_instantiated_cells(netlist_text)
     if args.exclude_regex:
         excl = re.compile(args.exclude_regex)

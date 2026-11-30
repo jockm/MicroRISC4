@@ -148,6 +148,7 @@ ASIC_SRAM_UART_DIVISOR ?= 868
 ASIC_SRAM_BB           := asic/mr4_sram/bb/ihp_sg13g2_sram_bb.sv
 endif
 ASIC_SRAM_SIM_DIV      ?= 16
+ASIC_TILE_SRAM_BLD     := $(BUILD_DIR)/asic_tile_sram
 SKY130_SRAM_DIR        := $(ASIC_SRAM_BLD)/macros/sky130
 SKY130_SRAM_NAME       := sky130_sram_2kbyte_1rw1r_32x512_8
 SKY130_SRAM_URL        := https://raw.githubusercontent.com/VLSIDA/sky130_sram_macros/main/$(SKY130_SRAM_NAME)
@@ -175,6 +176,8 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls \
         generate-asic-sram asic-sram-check asic-sram-sim sky130-sram-fetch asic-sram-flow asic-sram-gls \
+        generate-asic-tile-sram asic-tile-sram-check asic-quad-sram-sim \
+        asic-tile-sram-flow asic-quad-sram-flow asic-quad-sram-gls \
         asic-clean \
         dot-clean clean
 
@@ -243,6 +246,12 @@ help:
 	@echo "  make sky130-sram-fetch - Download official VLSIDA OpenRAM sky130 2KB macro views into $(SKY130_SRAM_DIR)"
 	@echo "  make asic-sram-flow   - Run ORFS RTL-to-GDS with real 130nm hard SRAM macros (ihp-sg13g2|sky130hd)"
 	@echo "  make asic-sram-gls    - Run post-route GLS on routed 130nm hard-SRAM 6_final.v netlist"
+	@echo "  make generate-asic-tile-sram - Generate 130nm hard-SRAM mr4_tile.sv + 4-tile mr4_quad_top.sv (Track E.2.3)"
+	@echo "  make asic-tile-sram-check    - Run Yosys structural preflight on 130nm hard-SRAM mr4_tile & mr4_quad_top"
+	@echo "  make asic-quad-sram-sim      - Run 4-state Icarus sim of 4-tile hard-SRAM mr4_quad_top + foundry SRAMs"
+	@echo "  make asic-tile-sram-flow     - Harden 130nm hard-SRAM mr4_tile macro & export LEF/LIB/GDS via ORFS Docker"
+	@echo "  make asic-quad-sram-flow     - Assemble 4-tile 130nm shuttle chip mr4_quad_top from hardened mr4_tile"
+	@echo "  make asic-quad-sram-gls      - Run hierarchical post-route GLS on routed 4-tile + tile 6_final.v netlists"
 	@echo "  make asic-clean       - Clean cached ORFS outputs (ASIC_PLATFORM=nangate45|asap7|all, optional ASIC_DESIGN=...)"
 	@echo "  make dot-clean        - Remove macOS ._ metadata files (where dot_clean exists)"
 	@echo "  make clean            - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts"
@@ -947,6 +956,149 @@ asic-sram-gls:
 		$$CELL_MODELS && \
 	echo "==> Running post-route hard-SRAM Gate-Level Simulation ($(VVP))..." && \
 	$(VVP) "$(ASIC_SRAM_BLD)/tb_mr4_sram_gls_$(ASIC_SRAM_PLATFORM).vvp"
+	@$(DOT_CLEAN_CMD)
+
+# ------------------------------------------------------------------------------
+# 4-Tile 130 nm Hard-SRAM Shuttle Cluster Assembly & Hierarchical GLS (Track E.2.3)
+# ------------------------------------------------------------------------------
+
+$(ASIC_TILE_SRAM_BLD):
+	mkdir -p $(ASIC_TILE_SRAM_BLD)
+
+generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
+	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_TILE_SRAM_BLD)/tile_boot.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_TILE_SRAM_BLD)/tile_boot.hex" -l "$(ASIC_TILE_SRAM_BLD)/tile_boot.lst"
+	@echo "==> Generating 130nm hard-SRAM mr4_tile.sv, $(ASIC_QUAD_TOP).sv, and $(ASIC_QUAD_TOP)_sim.sv ($(ASIC_SRAM_PLATFORM))..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic_tile.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_TILE_SRAM_BLD)/tile_boot.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_TILE_SRAM_BLD)" \
+		--mem-target "$(ASIC_SRAM_MEM_TARGET)" \
+		--sram-pdk "$(ASIC_SRAM_PLATFORM)" \
+		$(if $(filter 1,$(ASIC_SRAM_INTERLEAVED)),--sram-interleaved,) \
+		--mem-words "$(ASIC_SRAM_MEM_WORDS)" \
+		--mem-latency "$(ASIC_MEM_LATENCY)" \
+		--clk-mhz "$(ASIC_SRAM_CLOCK_MHZ)" \
+		--uart-divisor "$(ASIC_SRAM_UART_DIVISOR)" \
+		--num-tiles "$(ASIC_TILE_CORES)" \
+		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
+		--top-name "$(ASIC_QUAD_TOP)" \
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+	@$(DOT_CLEAN_CMD)
+
+asic-tile-sram-check: generate-asic-tile-sram
+	@echo "==> Checking 130nm hard-SRAM tile & quad RTL for forbidden FPGA primitives..."
+	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" \
+		"$(ASIC_TILE_SRAM_BLD)/mr4_tile.sv" "$(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv"; then \
+		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in tile/quad RTL!"; exit 1; \
+	fi
+	@echo "==> Running Yosys preflight on 130nm hard-SRAM mr4_tile (log: $(ASIC_TILE_SRAM_BLD)/tile_check.log)..."
+	@$(YOSYS) -l "$(ASIC_TILE_SRAM_BLD)/tile_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_SRAM_BB) $(ASIC_TILE_SRAM_BLD)/mr4_tile.sv; hierarchy -check -top mr4_tile; proc; opt; check -assert; stat" | tail -n 30
+	@echo "==> Running Yosys preflight on hierarchical $(ASIC_QUAD_TOP) (log: $(ASIC_TILE_SRAM_BLD)/quad_check.log)..."
+	@$(YOSYS) -l "$(ASIC_TILE_SRAM_BLD)/quad_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv; hierarchy -check -top $(ASIC_QUAD_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@echo "==> [PASS] 130nm hard-SRAM mr4_tile + $(ASIC_QUAD_TOP) structural preflight clean ($(ASIC_SRAM_PLATFORM))!"
+	@$(DOT_CLEAN_CMD)
+
+# 4-state Icarus Verilog RTL simulation of full 4-tile hard-SRAM cluster (-DSYNTHESIS)
+asic-quad-sram-sim:
+	@"$(MAKE)" generate-asic-tile-sram \
+		ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)" \
+		ASIC_SRAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4-state -DSYNTHESIS 4-tile hard-SRAM testbench ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."
+	@$(IVERILOG) -g2012 -DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		-o "$(ASIC_TILE_SRAM_BLD)/tb_mr4_quad_sram_$(ASIC_SRAM_PLATFORM).vvp" \
+		asic/mr4_sram/sim/sram_130nm_models.sv \
+		asic/mr4_quad_sram/tb_mr4_quad_sram.sv \
+		"$(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP)_sim.sv"
+	@echo "==> Running 4-state 4-tile hard-SRAM simulation ($(VVP))..."
+	@$(VVP) "$(ASIC_TILE_SRAM_BLD)/tb_mr4_quad_sram_$(ASIC_SRAM_PLATFORM).vvp"
+	@$(DOT_CLEAN_CMD)
+
+# Step 1 (Track E.2.3): Harden 1x reusable 130nm hard-SRAM `mr4_tile` macro + abstracts
+asic-tile-sram-flow: generate-asic-tile-sram
+	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ]; then \
+		"$(MAKE)" sky130-sram-fetch; \
+	fi
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { \
+			echo "[FAIL] docker not found in PATH."; exit 1; \
+		}; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Hardening 130nm hard-SRAM mr4_tile macro ($(ASIC_SRAM_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tile_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tile_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	fi
+	@echo "==> Hardened 130nm mr4_tile abstracts ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/"
+	@$(DOT_CLEAN_CMD)
+
+# Step 2 (Track E.2.3): Assemble 4-tile hierarchical `mr4_quad_top` chip from hardened `mr4_tile`
+asic-quad-sram-flow:
+	@TILE_OUT="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base"; \
+	if [ ! -f "$$TILE_OUT/mr4_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
+		echo "[FAIL] Hardened mr4_tile abstracts not found under $$TILE_OUT. Run 'make asic-tile-sram-flow ASIC_SRAM_PLATFORM=$(ASIC_SRAM_PLATFORM)' first."; exit 1; \
+	fi
+	@if [ ! -f "$(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv" ]; then \
+		"$(MAKE)" generate-asic-tile-sram ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)"; \
+	fi
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { \
+			echo "[FAIL] docker not found in PATH."; exit 1; \
+		}; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Assembling 4-tile 130nm shuttle chip $(ASIC_QUAD_TOP) ($(ASIC_SRAM_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_quad_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
+	@echo "==> 4-Tile 130nm shuttle chip GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/"
+	@$(DOT_CLEAN_CMD)
+
+# Step 3 (Track E.2.3): Hierarchical Post-Route Gate-Level Simulation of 4x routed mr4_tile + routed mr4_quad_top
+asic-quad-sram-gls:
+	@QUAD_NET="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v"; \
+	TILE_NET="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v"; \
+	if [ ! -f "$$QUAD_NET" ] || [ ! -f "$$TILE_NET" ]; then \
+		echo "[FAIL] Routed netlists not found (need $$TILE_NET and $$QUAD_NET). Run asic-tile-sram-flow + asic-quad-sram-flow first."; exit 1; \
+	fi
+	@mkdir -p "$(ASIC_TILE_SRAM_BLD)"
+	@CELL_MODELS="$(GLS_STDCELL_V)"; \
+	if [ -z "$$CELL_MODELS" ]; then \
+		OUT_CELLS="$(ASIC_TILE_SRAM_BLD)/gls_$(ASIC_SRAM_PLATFORM)_cells.v"; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		echo "==> Preparing $(ASIC_SRAM_PLATFORM) standard-cell GLS models (quad + tile) -> $$OUT_CELLS..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm -v "$$HOST_ROOT:/work/mr4" "$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'set -e; LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(ASIC_SRAM_PLATFORM)/lib -name "*.lib" | grep -E "stdcell.*typ|sc_hd.*tt" | head -n 4); echo "Using Liberty: $$LIBS"; python3 /work/mr4/tools/lib2vlog.py --lib $$LIBS --netlist /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v --exclude-regex "^(mr4_tile|RM_IHPSG13_|sky130_sram_)" --out /work/mr4/build/asic_tile_sram/gls_$(ASIC_SRAM_PLATFORM)_cells.v'; \
+		CELL_MODELS="$$OUT_CELLS"; \
+	fi; \
+	echo "==> Compiling hierarchical 4-tile post-route GLS netlists ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."; \
+	$(IVERILOG) -g2012 -DFUNCTIONAL -DUNIT_DELAY=#0 -DUART_DIV_OVERRIDE=$(ASIC_SRAM_UART_DIVISOR) \
+		-o "$(ASIC_TILE_SRAM_BLD)/tb_mr4_quad_sram_gls_$(ASIC_SRAM_PLATFORM).vvp" \
+		asic/mr4_sram/sim/sram_130nm_models.sv \
+		asic/mr4_quad_sram/tb_mr4_quad_sram.sv \
+		"$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v" \
+		"$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v" \
+		$$CELL_MODELS && \
+	echo "==> Running hierarchical 4-tile post-route Gate-Level Simulation ($(VVP))..." && \
+	$(VVP) "$(ASIC_TILE_SRAM_BLD)/tb_mr4_quad_sram_gls_$(ASIC_SRAM_PLATFORM).vvp"
 	@$(DOT_CLEAN_CMD)
 
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.

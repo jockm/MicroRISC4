@@ -58,6 +58,20 @@ ULX3S_TOP              := Ulx3sTop
 ULX3S_SV               := ulx3s_top_rohd.sv
 ULX3S_BIT              := $(ULX3S_BLD)/ulx3s_top_rohd.bit
 
+# Colorlight 5A-75B rev 8.0 (LFE5U-25F-6BG256C) FPGA targets (Track CL5)
+# J19 USB-UART wiring: DATA_LED- = TX (T6), KEY+ = RX (R7); ESP-Prog = ft2232
+CL5_BLD                := $(BUILD_DIR)/cl5
+CL5_DEVICE             ?= 25k
+CL5_PACKAGE            ?= CABGA256
+CL5_SPEED              ?= 6
+CL5_LPF                := $(ROHD_DIR)/boards/cl5/cl5_v8.lpf
+CL5_BLINKY_LPF         := $(ROHD_DIR)/boards/cl5/cl5_blinky.lpf
+CL5_BLINKY_SV          := $(ROHD_DIR)/boards/cl5/cl5_blinky.sv
+CL5_BLINKY_BIT         := $(CL5_BLD)/cl5_blinky.bit
+CL5_CABLE              ?= ft2232
+CL5_PORT               ?= $(firstword $(wildcard /dev/cu.usbserial-* /dev/ttyUSB*))
+CL5_BAUD               ?= 115200
+
 # ASIC RTL-to-GDS generation, preflight & ORFS Docker settings (separate from ULX3S FPGA)
 ASIC_BLD               := $(BUILD_DIR)/asic
 ASIC_TOP               := mr4_asic_top
@@ -117,6 +131,7 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 .PHONY: all help setup analyze build apps \
         test test-rohd test-act4c sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
+        cl5-detect cl5-blinky cl5-blinky-prog \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls asic-clean \
@@ -155,6 +170,9 @@ help:
 	@echo "  make ulx3s-prog       - Load $(ULX3S_BIT) into ULX3S SRAM ($(OPENFPGALOADER))"
 	@echo "  make ulx3s-flash      - Write $(ULX3S_BIT) to ULX3S SPI flash"
 	@echo "  make ulx3s-term       - Open 3 Mbaud FTDI serial terminal (ULX3S_PORT=..., ULX3S_BAUD=3000000)"
+	@echo "  make cl5-detect       - Probe Colorlight 5A-75B rev 8.0 JTAG chain via $(CL5_CABLE) (ESP-Prog)"
+	@echo "  make cl5-blinky       - Build Colorlight 5A-75B rev 8.0 LED blinky sanity bitstream ($(CL5_BLINKY_BIT))"
+	@echo "  make cl5-blinky-prog  - Load $(CL5_BLINKY_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
 	@echo "  make generate-asic    - Generate clean ASIC SystemVerilog ($(ASIC_SV))"
 	@echo "  make asic-check       - Run Yosys structural preflight on $(ASIC_SV)"
 	@echo "  make asic-flow        - Run OpenROAD-flow-scripts RTL-to-GDS via Docker (ASIC_PLATFORM=nangate45|asap7|sky130hd)"
@@ -209,7 +227,7 @@ $(BUILD_DIR)/act4_%.bin: $(BUILD_DIR)/act4/%.asm
 	@echo "==> Assembling $< -> $@"
 	@$(MR4ASM) -I $(LIB_DIR) "$<" -o "$@" -l "$(BUILD_DIR)/act4_$*.lst"
 
-$(BUILD_DIR)/act4 $(ULX3S_BLD):
+$(BUILD_DIR)/act4 $(ULX3S_BLD) $(CL5_BLD):
 	@mkdir -p $@
 
 # ------------------------------------------------------------------------------
@@ -331,6 +349,33 @@ ulx3s-term:
 	@$(PYTHON) $(ROHD_DIR)/boards/ulx3s/ulx3s_term.py "$(ULX3S_PORT)" $(ULX3S_BAUD)
 
 term: ulx3s-term
+
+# ------------------------------------------------------------------------------
+# Colorlight 5A-75B rev 8.0 (ECP5-25F) FPGA Bring-Up & Build Targets (Track CL5)
+# ------------------------------------------------------------------------------
+
+cl5-detect:
+	$(OPENFPGALOADER) -c $(CL5_CABLE) --detect
+
+cl5-blinky: | $(CL5_BLD)
+	@echo "==> Synthesizing Colorlight 5A-75B rev 8.0 blinky ($(CL5_BLINKY_SV))..."
+	@cd $(CL5_BLD) && $(YOSYS) -q -l blinky_yosys.log \
+		-p "read_verilog -sv $(CURDIR)/$(CL5_BLINKY_SV); synth_ecp5 -top cl5_blinky -json cl5_blinky.json"
+	@grep -E "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" $(CL5_BLD)/blinky_yosys.log | tail -10 || true
+	@echo "==> Placing and routing for ECP5-$(CL5_DEVICE) $(CL5_PACKAGE) speed $(CL5_SPEED)..."
+	@cd $(CL5_BLD) && $(NEXTPNR_ECP5) -q --$(CL5_DEVICE) --package $(CL5_PACKAGE) --speed $(CL5_SPEED) \
+		--lpf "$(CURDIR)/$(CL5_BLINKY_LPF)" --json cl5_blinky.json \
+		--textcfg cl5_blinky.config --freq 25 -l blinky_nextpnr.log
+	@cd $(CL5_BLD) && $(ECPPACK) --compress cl5_blinky.config cl5_blinky.bit
+	@grep "Max frequency for clock" $(CL5_BLD)/blinky_nextpnr.log | tail -1
+	@echo "==> Colorlight blinky bitstream ready: $(CL5_BLINKY_BIT)"
+	@$(DOT_CLEAN_CMD)
+
+cl5-blinky-prog:
+	@if [ ! -f "$(CL5_BLINKY_BIT)" ]; then \
+		echo "[FAIL] $(CL5_BLINKY_BIT) not found: run 'make cl5-blinky' first."; exit 1; \
+	fi
+	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_BLINKY_BIT)"
 
 # ------------------------------------------------------------------------------
 # ASIC RTL Generation & Structural Preflight (Road to OpenROAD, Track D.2)

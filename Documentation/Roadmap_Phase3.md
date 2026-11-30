@@ -73,8 +73,9 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 - [x] **CL5.1 Minimal Programming & Blinky Sanity Test (`cl5-blinky`)**
   - Added Colorlight 5A-75B rev 8.0 (`LFE5U-25F-6BG256C`) constraints (`hdl/mr4/boards/cl5/{cl5_v8.lpf,cl5_blinky.lpf}`), minimal 25 MHz blinky (`cl5_blinky.sv`, `T6` = `DATA_LED-` @ `~1.49 Hz`), and `Makefile` targets (`cl5-detect`, `cl5-blinky`, `cl5-blinky-prog`, `CL5_CABLE=ft2232` for ESP-Prog).
   - Verified build (`2 LUT4`, `24 TRELLIS_FF`, `0 DPR16X4`, `0 DP16KD`, `0 IOLOGIC`, **`295.42 MHz`** `nextpnr-ecp5`) AND **live hardware pass** on Colorlight 5A-75B rev 8.0 (`idcode 0x41111043`, `LFE5U-25`, green LED blinking cleanly).
-- [ ] **CL5.2 Standalone J19 UART Hardware Verification (`cl5-uart-test`)**
-  - Build a minimal standalone UART test bitstream (`make cl5-uart-test`) driving TX on `T6` (`DATA_LED-`) and receiving RX on `R7` (`KEY+`) to verify live serial banner + echo at standard baud rate over the J19 USB-UART adapter.
+- [x] **CL5.2 Standalone J19 UART Hardware Verification (`cl5-uart-test`)**
+  - Built `hdl/mr4/boards/cl5/cl5_uart_test.sv` (parameterized `BAUD`, periodic banner + live `R7` level/edge diagnostic + full-duplex RX→TX echo with `CR→CRLF`), bumped `T6` to `DRIVE=12` in `cl5_v8.lpf`, and added `make cl5-uart-test`, `make cl5-uart-prog`, and `make cl5-term`.
+  - Verified in Icarus Verilog simulation (PASS) and ECP5-25F P&R (`223 LUT4`, `129 TRELLIS_FF`, `0 DPR16X4`, `0 DP16KD`, `0 IOLOGIC`, **`166.25 MHz`**) AND **live hardware pass** on Colorlight 5A-75B rev 8.0 over ESP-Prog J19 USB-UART (`DATA_LED-` TX = `T6`, `KEY+` RX = `R7`, both TX banner and RX echo confirmed working).
 - [ ] **CL5.3 Full Colorlight 5A-75 rev 8.0 MicroRISC4 Board Top & `cl5-*` Targets**
   - Implement `Cl5Top` (`hdl/mr4/lib/cl5_top.dart`), `hdl/mr4/bin/generate_cl5.dart`, and full `Makefile` targets with the `cl5-` prefix (`generate-cl5`, `cl5-bit`, `cl5-timing`, `cl5-prog`, `cl5-flash`, `cl5-term`), sized cleanly for ECP5-25F (24K LUT4, 56 DP16KD, 25 MHz PLL, optional SDRAM / multi-core configurations), while keeping all `ulx3s-*` targets completely intact.
 

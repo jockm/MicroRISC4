@@ -78,6 +78,7 @@ module cl5_uart_test #(
     reg [1:0]  rx_sync = 2'b11;
     wire       rx_in   = rx_sync[1];
     reg        rx_prev = 1'b1;
+    reg [7:0]  rx_edges = 8'd0;
 
     reg [1:0]  rx_st   = 2'd0; // 0=idle, 1=start, 2=data, 3=stop
     reg [15:0] rx_div  = 16'd0;
@@ -89,6 +90,11 @@ module cl5_uart_test #(
     always @(posedge clk_25mhz) begin
         rx_sync <= {rx_sync[0], uart_rxd};
         rx_prev <= rx_in;
+        if (!rst_n) begin
+            rx_edges <= 8'd0;
+        end else if (rx_prev && !rx_in) begin
+            rx_edges <= rx_edges + 8'd1;
+        end
     end
 
     always @(posedge clk_25mhz) begin
@@ -149,11 +155,21 @@ module cl5_uart_test #(
     end
 
     // -------------------------------------------------------------------------
-    // Banner + Echo Controller (with 1-byte RX holding latch + CR->CRLF)
+    // Banner + Echo Controller (with live R7 level & falling-edge counter)
+    // Banner: "CL5 UART OK! RX=x E=xx\r\n" (24 bytes)
     // -------------------------------------------------------------------------
-    localparam integer BANNER_LEN = 30;
+    localparam integer BANNER_LEN = 24;
+    function [7:0] hex_ascii;
+        input [3:0] nib;
+        begin
+            hex_ascii = (nib < 4'd10) ? (8'h30 + {4'd0, nib}) : (8'h37 + {4'd0, nib});
+        end
+    endfunction
+
     function [7:0] banner_char;
         input [4:0] idx;
+        input       rx_lvl;
+        input [7:0] edges;
         begin
             case (idx)
                 5'd0:  banner_char = "C";
@@ -169,23 +185,17 @@ module cl5_uart_test #(
                 5'd10: banner_char = "K";
                 5'd11: banner_char = "!";
                 5'd12: banner_char = " ";
-                5'd13: banner_char = "T";
-                5'd14: banner_char = "y";
-                5'd15: banner_char = "p";
-                5'd16: banner_char = "e";
+                5'd13: banner_char = "R";
+                5'd14: banner_char = "X";
+                5'd15: banner_char = "=";
+                5'd16: banner_char = rx_lvl ? "1" : "0";
                 5'd17: banner_char = " ";
-                5'd18: banner_char = "t";
-                5'd19: banner_char = "o";
-                5'd20: banner_char = " ";
-                5'd21: banner_char = "e";
-                5'd22: banner_char = "c";
-                5'd23: banner_char = "h";
-                5'd24: banner_char = "o";
-                5'd25: banner_char = ".";
-                5'd26: banner_char = ".";
-                5'd27: banner_char = ".";
-                5'd28: banner_char = 8'h0D; // '\r'
-                5'd29: banner_char = 8'h0A; // '\n'
+                5'd18: banner_char = "E";
+                5'd19: banner_char = "=";
+                5'd20: banner_char = hex_ascii(edges[7:4]);
+                5'd21: banner_char = hex_ascii(edges[3:0]);
+                5'd22: banner_char = 8'h0D; // '\r'
+                5'd23: banner_char = 8'h0A; // '\n'
                 default: banner_char = 8'h00;
             endcase
         end
@@ -210,7 +220,7 @@ module cl5_uart_test #(
                 tx_byte  = rx_hold;
             end else if (sending_banner) begin
                 tx_start = 1'b1;
-                tx_byte  = banner_char(banner_idx);
+                tx_byte  = banner_char(banner_idx, rx_in, rx_edges);
             end
         end
     end

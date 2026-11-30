@@ -61,10 +61,22 @@ ULX3S_BIT              := $(ULX3S_BLD)/ulx3s_top_rohd.bit
 # Colorlight 5A-75B rev 8.0 (LFE5U-25F-6BG256C) FPGA targets (Track CL5)
 # J19 USB-UART wiring: DATA_LED- = TX (T6), KEY+ = RX (R7); ESP-Prog = ft2232
 CL5_BLD                := $(BUILD_DIR)/cl5
+CL5_PROGRAM            ?= mr4src/asm/monitor.asm
+CL5_WORKER_PROGRAM     ?=
+CL5_NOC_CORES          ?= 0
+CL5_MEM_WORDS          ?= 32768
+CL5_WORKER_MEM_WORDS   ?= 2048
+CL5_NOC_CHANNELS       ?= 1
+CL5_NOC_FIFO_DEPTH     ?= 16
+CL5_CLOCK_MHZ          ?= 48
+CL5_ENABLE_MATH        ?= 0
 CL5_DEVICE             ?= 25k
 CL5_PACKAGE            ?= CABGA256
 CL5_SPEED              ?= 6
 CL5_LPF                := $(ROHD_DIR)/boards/cl5/cl5_v8.lpf
+CL5_TOP                := Cl5Top
+CL5_SV                 := cl5_top_rohd.sv
+CL5_BIT                := $(CL5_BLD)/cl5_top_rohd.bit
 CL5_BLINKY_LPF         := $(ROHD_DIR)/boards/cl5/cl5_blinky.lpf
 CL5_BLINKY_SV          := $(ROHD_DIR)/boards/cl5/cl5_blinky.sv
 CL5_BLINKY_BIT         := $(CL5_BLD)/cl5_blinky.bit
@@ -133,7 +145,8 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 .PHONY: all help setup analyze build apps \
         test test-rohd test-act4c sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
-        cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog cl5-term \
+        cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
+        generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls asic-clean \
@@ -177,6 +190,14 @@ help:
 	@echo "  make cl5-blinky-prog  - Load $(CL5_BLINKY_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
 	@echo "  make cl5-uart-test    - Build Colorlight 5A-75B J19 UART test bitstream ($(CL5_UART_BIT))"
 	@echo "  make cl5-uart-prog    - Load $(CL5_UART_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
+	@echo "  make generate-cl5     - Assemble CL5_PROGRAM and generate SV in $(CL5_BLD)"
+	@echo "                          Options: CL5_CLOCK_MHZ=48|60|72|84|96 CL5_BAUD=115200"
+	@echo "                                   CL5_MEM_WORDS=32768 CL5_NOC_CORES=0|2|3|4..."
+	@echo "                                   CL5_WORKER_MEM_WORDS=2048 CL5_ENABLE_MATH=0|core0|all"
+	@echo "  make cl5-bit          - Synthesize, place & route, and pack $(CL5_BIT) (ECP5-25F)"
+	@echo "  make cl5-timing       - Show Fmax and critical path from $(CL5_BLD)/nextpnr.log"
+	@echo "  make cl5-prog         - Load $(CL5_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
+	@echo "  make cl5-flash        - Write $(CL5_BIT) to Colorlight 5A-75B SPI flash via $(CL5_CABLE)"
 	@echo "  make cl5-term         - Open Colorlight J19 UART serial terminal (CL5_PORT=..., CL5_BAUD=$(CL5_BAUD))"
 	@echo "  make generate-asic    - Generate clean ASIC SystemVerilog ($(ASIC_SV))"
 	@echo "  make asic-check       - Run Yosys structural preflight on $(ASIC_SV)"
@@ -401,6 +422,77 @@ cl5-uart-prog:
 		echo "[FAIL] $(CL5_UART_BIT) not found: run 'make cl5-uart-test' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_UART_BIT)"
+
+generate-cl5: setup | $(CL5_BLD)
+	@echo "==> Building $(CL5_PROGRAM) for Colorlight 5A-75B rev 8.0 block RAM..."
+	@case "$(CL5_PROGRAM)" in \
+		*.a4) \
+			$(ACT4C) -I "$(dir $(CL5_PROGRAM))" -I $(LIB_DIR) "$(CL5_PROGRAM)" -o "$(CL5_BLD)/program.asm" && \
+			$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/program.asm" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
+		*) \
+			$(MR4ASM) -I $(LIB_DIR) "$(CL5_PROGRAM)" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
+	esac
+	@if [ -n "$(CL5_WORKER_PROGRAM)" ]; then \
+		echo "==> Building worker $(CL5_WORKER_PROGRAM) for worker cores 1..N-1..."; \
+		case "$(CL5_WORKER_PROGRAM)" in \
+			*.a4) \
+				$(ACT4C) -I "$(dir $(CL5_WORKER_PROGRAM))" -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" -o "$(CL5_BLD)/worker.asm" && \
+				$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/worker.asm" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \
+			*) \
+				$(MR4ASM) -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \
+		esac; \
+	fi
+	@echo "==> Generating SystemVerilog ($(CL5_BLD)/$(CL5_SV))..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_cl5.dart \
+		--hex system_image.hex \
+		--out "$(CURDIR)/$(CL5_BLD)" \
+		--clk-mhz "$(CL5_CLOCK_MHZ)" \
+		--baud "$(CL5_BAUD)" \
+		--mem-words "$(CL5_MEM_WORDS)" \
+		--worker-mem-words "$(CL5_WORKER_MEM_WORDS)" \
+		--noc-cores "$(CL5_NOC_CORES)" \
+		--noc-channels "$(CL5_NOC_CHANNELS)" \
+		--noc-fifo-depth "$(CL5_NOC_FIFO_DEPTH)" \
+		$(if $(filter-out 0 none,$(CL5_ENABLE_MATH)),--enable-math "$(CL5_ENABLE_MATH)",) \
+		$(if $(CL5_WORKER_PROGRAM),--worker-hex worker_image.hex,)
+	@$(DOT_CLEAN_CMD)
+
+cl5-bit: generate-cl5
+	@echo "==> Synthesizing $(CL5_TOP) with Yosys (log: $(CL5_BLD)/yosys.log)..."
+	@cd $(CL5_BLD) && $(YOSYS) -q -l yosys.log \
+		-p "read_verilog -sv $(CL5_SV); synth_ecp5 -top $(CL5_TOP) -json cl5_top_rohd.json"
+	@grep -E "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" $(CL5_BLD)/yosys.log | tail -10 || true
+	@echo "==> Placing and routing for ECP5-$(CL5_DEVICE) $(CL5_PACKAGE) speed $(CL5_SPEED) (log: $(CL5_BLD)/nextpnr.log)..."
+	@cd $(CL5_BLD) && $(NEXTPNR_ECP5) -q --$(CL5_DEVICE) --package $(CL5_PACKAGE) --speed $(CL5_SPEED) \
+		--lpf "$(CURDIR)/$(CL5_LPF)" --json cl5_top_rohd.json \
+		--placer-heap-timingweight 25 --placer-heap-critexp 3 \
+		--textcfg cl5_top_rohd.config --freq $(CL5_CLOCK_MHZ) -l nextpnr.log
+	@cd $(CL5_BLD) && $(ECPPACK) --compress cl5_top_rohd.config cl5_top_rohd.bit
+	@grep "Max frequency for clock" $(CL5_BLD)/nextpnr.log | tail -1
+	@echo "==> Colorlight bitstream ready: $(CL5_BIT)"
+	@$(DOT_CLEAN_CMD)
+
+cl5-timing:
+	@if [ ! -f "$(CL5_BLD)/nextpnr.log" ]; then \
+		echo "[FAIL] $(CL5_BLD)/nextpnr.log not found: run 'make cl5-bit' first."; exit 1; \
+	fi
+	@grep "Max frequency for clock" $(CL5_BLD)/nextpnr.log | tail -1
+	@sed -n '/Critical path report for clock/,/^Info: *$$/p' $(CL5_BLD)/nextpnr.log | \
+		awk '$$2=="clk-to-q" || $$2=="logic" || $$2=="routing" || $$2=="setup" { \
+			n = $$6; if (length(n) > 90) n = substr(n, 1, 90) "..."; \
+			printf "%-9s %6s %7s  %s\n", $$2, $$3, $$4, n }'
+
+cl5-prog:
+	@if [ ! -f "$(CL5_BIT)" ]; then \
+		echo "[FAIL] $(CL5_BIT) not found: run 'make cl5-bit' first."; exit 1; \
+	fi
+	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_BIT)"
+
+cl5-flash:
+	@if [ ! -f "$(CL5_BIT)" ]; then \
+		echo "[FAIL] $(CL5_BIT) not found: run 'make cl5-bit' first."; exit 1; \
+	fi
+	$(OPENFPGALOADER) -c $(CL5_CABLE) -f "$(CL5_BIT)"
 
 cl5-term:
 	@if [ -z "$(CL5_PORT)" ]; then \

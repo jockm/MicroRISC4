@@ -1,0 +1,129 @@
+// ==============================================================================
+// FILE: hdl/mr4/bin/generate_cl5.dart
+// SystemVerilog Generator CLI for Colorlight 5A-75B rev 8.0 (ECP5-25F)
+// ==============================================================================
+
+import 'dart:io';
+import 'package:rohd/rohd.dart';
+import 'package:microrisc4_rohd/cl5_top.dart';
+import 'package:microrisc4_rohd/cpu_config.dart';
+import 'package:microrisc4_rohd/tdp_bram.dart';
+
+void main(List<String> args) async {
+  var hexPath = 'system_image.hex';
+  String? workerHexPath;
+  var outDir = '.';
+  var memWords = 32768;
+  var workerMemWords = 2048;
+  var nocCores = 0;
+  var nocChannels = 1;
+  var nocFifoDepth = 16;
+  var clkFreqMhz = 48;
+  var uartBaud = 115200;
+  int? resetHoldBits;
+  var mathMode = 'none'; // none | core0 | all
+
+  for (var i = 0; i < args.length; i++) {
+    if (args[i] == '--hex' && i + 1 < args.length) {
+      hexPath = args[++i];
+    } else if (args[i] == '--worker-hex' && i + 1 < args.length) {
+      final v = args[++i];
+      workerHexPath = v.isEmpty ? null : v;
+    } else if (args[i] == '--out' && i + 1 < args.length) {
+      outDir = args[++i];
+    } else if (args[i] == '--mem-words' && i + 1 < args.length) {
+      memWords = int.tryParse(args[++i]) ?? memWords;
+    } else if (args[i] == '--worker-mem-words' && i + 1 < args.length) {
+      workerMemWords = int.tryParse(args[++i]) ?? workerMemWords;
+    } else if (args[i] == '--noc-cores' && i + 1 < args.length) {
+      nocCores = int.tryParse(args[++i]) ?? nocCores;
+    } else if (args[i] == '--noc-channels' && i + 1 < args.length) {
+      nocChannels = int.tryParse(args[++i]) ?? nocChannels;
+    } else if (args[i] == '--noc-fifo-depth' && i + 1 < args.length) {
+      nocFifoDepth = int.tryParse(args[++i]) ?? nocFifoDepth;
+    } else if (args[i] == '--clk-mhz' && i + 1 < args.length) {
+      clkFreqMhz = int.tryParse(args[++i]) ?? clkFreqMhz;
+    } else if (args[i] == '--baud' && i + 1 < args.length) {
+      uartBaud = int.tryParse(args[++i]) ?? uartBaud;
+    } else if (args[i] == '--reset-hold-bits' && i + 1 < args.length) {
+      resetHoldBits = int.tryParse(args[++i]) ?? resetHoldBits;
+    } else if (args[i] == '--enable-math' && i + 1 < args.length) {
+      mathMode = args[++i].toLowerCase();
+    }
+  }
+
+  final enableCore0Math =
+      mathMode == '1' || mathMode == 'core0' || mathMode == 'all';
+  final enableWorkerMath = mathMode == 'all';
+  // Keep POR hold ~10-15 ms across 48-96 MHz so J19 UART settles cleanly
+  final effResetHoldBits = resetHoldBits ?? (clkFreqMhz >= 72 ? 20 : 19);
+  final uartDiv = Cl5Top.computeUartDivisor(clkFreqMhz, uartBaud);
+  final actualBaud = (clkFreqMhz * 1000000 / uartDiv).round();
+
+  print(
+    'Building MicroRISC4 Colorlight 5A-75B rev 8.0 (ECP5-25F) in ROHD '
+    '(clk=${clkFreqMhz}MHz, baud=$uartBaud [div=$uartDiv, actual=$actualBaud], '
+    'memWords=$memWords, nocCores=$nocCores'
+    '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
+    '${enableCore0Math ? ', math=$mathMode' : ''})...',
+  );
+
+  final clk25 = Logic(name: 'clk_25mhz');
+  final uartRxd = Logic(name: 'uart_rxd');
+
+  final cfg = CpuConfig(
+    coreId: 0,
+    enableCpuid: nocCores >= 2,
+    enableUart: true,
+    enableCrossTraps: nocCores >= 2,
+    enableMathAccel: enableCore0Math,
+    enableSpi: false,
+    enableNoc: nocCores >= 2,
+    enableSdramCache: false,
+    clkFreqMhz: clkFreqMhz,
+    nocChannels: nocChannels,
+    nocFifoDepth: nocFifoDepth,
+    trapTableBase: 0x0100,
+    memWords: memWords,
+  );
+
+  final top = Cl5Top(
+    clk25mhz: clk25,
+    uartRxd: uartRxd,
+    config: cfg,
+    nocCores: nocCores,
+    workerMemWords: workerMemWords,
+    enableWorkerMathAccel: enableWorkerMath,
+    clkFreqMhz: clkFreqMhz,
+    uartBaud: uartBaud,
+    resetHoldBits: effResetHoldBits,
+    initHexFile: hexPath,
+    workerInitHexFile: workerHexPath,
+  );
+
+  await top.build();
+
+  print('Synthesizing to SystemVerilog...');
+  final generatedSv = top.generateSynth();
+
+  final dir = Directory(outDir);
+  if (!dir.existsSync()) {
+    dir.createSync(recursive: true);
+  }
+  TdpBram.writeBankHexFiles(
+    hexFileName: hexPath,
+    outDir: dir.path,
+    depth: memWords,
+  );
+  if (nocCores >= 2 && workerHexPath != null) {
+    TdpBram.writeBankHexFiles(
+      hexFileName: workerHexPath,
+      outDir: dir.path,
+      depth: workerMemWords,
+    );
+  }
+  final outFile = File('${dir.path}/cl5_top_rohd.sv');
+  await outFile.writeAsString(generatedSv);
+
+  print('Generation complete: ${outFile.path} (${generatedSv.length} bytes)');
+}

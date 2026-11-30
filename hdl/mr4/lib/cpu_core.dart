@@ -281,10 +281,12 @@ class CpuCore extends Module {
         .slice(15, config.addrWidth)
         .eq(Const(0, width: 16 - config.addrWidth));
     final isExtPortB = useExtCache ? isExtAddr(portBAddr) : Const(0);
+    final ramBEn =
+        useExtCache ? (portBEn & (~isMmio) & (~isExtPortB)) : (portBEn & (~isMmio));
     final ramBWe =
         useExtCache ? (portBWe & ~isMmio & ~isExtPortB) : (portBWe & ~isMmio);
 
-    // Instantiate Target-Selectable True Dual-Port Memory (ECP5 BRAM or ASIC SRAM/Flop + Boot ROM)
+    // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
       target: config.memoryTarget,
       clk: clk,
@@ -293,7 +295,7 @@ class CpuCore extends Module {
       portBAddr: portBAddr.slice(addrHigh, 0),
       portBWdata: portBWdata,
       portBWe: ramBWe,
-      portBEn: portBEn,
+      portBEn: ramBEn,
       depth: config.memWords,
       dataWidth: 16,
       readLatency: config.memReadLatency,
@@ -304,10 +306,12 @@ class CpuCore extends Module {
       bootRomPortBRead: config.bootRomPortBRead,
       sramDepth: config.localRamWords,
       sramMacroName: config.sramMacroName,
+      sramInterleaved: config.sramInterleaved,
       name: '${name}_ram',
     );
     portARdata <= ram.portARdata;
     portBRdata <= ram.portBRdata;
+    final ramPortAStall = ram.portAStall;
 
     // Direct Stride Vector Table Constants (default 0x0100, stride 16 words)
     final trapTableBaseConst = Const(config.trapTableBase, width: 16);
@@ -1231,8 +1235,10 @@ class CpuCore extends Module {
             ]),
           ]),
       ], orElse: [
-        // Local BRAM Port A pipeline valid shift register
-        paV1Q < portAEn,
+        // Local BRAM/SRAM Port A pipeline valid shift register
+        // (When a 1P SRAM bank is temporarily owned by Port B, ramPortAStall=1
+        // suppresses paV1Q and holds portAAddr/portAEn=1 to retry next cycle.)
+        paV1Q < (ramPortAStall != null ? (portAEn & (~ramPortAStall)) : portAEn),
         if (config.memReadLatency == 2) paV2Q < paV1Q,
 
         // Prefetch Queue pointers & count
@@ -1293,10 +1299,18 @@ class CpuCore extends Module {
 
         // Port A / Fetch Address Invariant:
         //  - portAEn == 1: portAAddr is being read now -> next un-fetched is portAAddr + 1
+        //                  (unless ramPortAStall == 1, in which case hold & retry next cycle)
         //  - portAEn == 0: portAAddr IS the next un-fetched PC
         If(portAEn, then: [
-          portAAddr < portAAddrPlus1,
-          portAEn < ((~extIfActive) & (~isExtPortAPlus1) & iqHasRoom),
+          if (ramPortAStall != null)
+            If(~ramPortAStall, then: [
+              portAAddr < portAAddrPlus1,
+              portAEn < ((~extIfActive) & (~isExtPortAPlus1) & iqHasRoom),
+            ])
+          else ...[
+            portAAddr < portAAddrPlus1,
+            portAEn < ((~extIfActive) & (~isExtPortAPlus1) & iqHasRoom),
+          ],
         ], orElse: [
           If((~extIfActive) & iqHasRoom, then: [
             if (useExtCache)

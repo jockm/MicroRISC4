@@ -19,21 +19,31 @@ enum MemoryTarget {
   /// Lattice ECP5 FPGA: banked DP16KD TdpBram, (* ram_style *), and $readmemh.
   fpgaEcp5,
 
-  /// ASIC compiled SRAM macro wrappers (clean foundry black-box in SYNTHESIS +
-  /// behavioral simulation body; zero FPGA attributes or $readmemh).
+  /// ASIC compiled True Dual-Port (2P) SRAM macro wrappers (clean foundry
+  /// black-box in SYNTHESIS + behavioral simulation body; zero FPGA attributes).
   asicSram,
+
+  /// ASIC compiled Single-Port (1P) SRAM macro wrappers via
+  /// [AsicSinglePortSramAdapter] (single-bank Port-B-priority with 1-cycle
+  /// Port-A stall or 2-bank even/odd interleaved; e.g. IHP RM_IHPSG13_1P_*).
+  asicSram1p,
 
   /// ASIC pure standard-cell flip-flop arrays (zero black-boxes; synthesizes
   /// standalone on any public PDK / OpenROAD flow without an SRAM compiler).
   asicFlop,
 }
 
-/// Common interface shared by [TdpBram], [AsicDualPortSram], and
-/// [DualPortRamWithBootRom] so [CpuCore] and tests remain target-agnostic.
+/// Common interface shared by [TdpBram], [AsicDualPortSram],
+/// [AsicSinglePortSramAdapter], and [DualPortRamWithBootRom] so [CpuCore] and
+/// tests remain target-agnostic.
 abstract interface class DualPortMemory {
   Uint16List get mem;
   Logic get portARdata;
   Logic get portBRdata;
+
+  /// Optional combinational Port A stall asserted when a single-port (1P) SRAM
+  /// bank is temporarily owned by Port B. Null for true dual-port memories.
+  Logic? get portAStall;
 }
 
 /// Foundry-ready 1-cycle True Dual-Port SRAM macro wrapper
@@ -284,6 +294,9 @@ class AsicDualPortSram extends Module implements DualPortMemory {
 
   @override
   Logic get portBRdata => output('port_b_rdata');
+
+  @override
+  Logic? get portAStall => null;
 }
 
 /// Pure standard-cell flip-flop 1-cycle True Dual-Port RAM (zero FPGA
@@ -614,6 +627,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
   final int readLatency;
   late final Uint16List _mem;
   late final AsicBootRom bootRom;
+  Logic? _portAStallOut;
 
   DualPortRamWithBootRom({
     required Logic clk,
@@ -630,6 +644,8 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     this.readLatency = 1,
     int dataWidth = 16,
     bool useMacroBlackbox = true,
+    bool useSinglePortSram = false,
+    bool sramInterleaved = false,
     bool bootRomPortBRead = true,
     String? macroName,
     Map<int, int>? initialMemory,
@@ -723,23 +739,51 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
         isCompactSram ? portAAddr.slice(sramAddrWidth - 1, 0) : portAAddr;
 
     // Mask writes into the Boot ROM address window; SRAM serves all other addresses
-    final sram = AsicDualPortSram(
-      clk: clk,
-      portAAddr: sramAddrA,
-      portAEn: portAEn & (~inRomA) & inSramA,
-      portBAddr: sramAddrB,
-      portBWdata: portBWdata,
-      portBWe: portBWe & (~inRomB) & inSramB,
-      portBEn: portBEn & (~inRomB) & inSramB,
-      depth: this.sramDepth,
-      dataWidth: dataWidth,
-      readLatency: readLatency,
-      useMacroBlackbox: useMacroBlackbox,
-      macroName: macroName,
-      initialMemory: initialMemory,
-      name: '${name}_sram',
-    );
+    final DualPortMemory sram;
+    if (useSinglePortSram) {
+      final spAdapter = AsicSinglePortSramAdapter(
+        clk: clk,
+        portAAddr: sramAddrA,
+        portAEn: portAEn & (~inRomA) & inSramA,
+        portBAddr: sramAddrB,
+        portBWdata: portBWdata,
+        portBWe: portBWe & (~inRomB) & inSramB,
+        portBEn: portBEn & (~inRomB) & inSramB,
+        depth: this.sramDepth,
+        dataWidth: dataWidth,
+        readLatency: readLatency,
+        interleaved: sramInterleaved,
+        useMacroBlackbox: useMacroBlackbox,
+        macroName: macroName,
+        initialMemory: initialMemory,
+        name: '${name}_sram',
+      );
+      sram = spAdapter;
+      _portAStallOut = addOutput('port_a_stall');
+      _portAStallOut! <= spAdapter.portAStall!;
+    } else {
+      sram = AsicDualPortSram(
+        clk: clk,
+        portAAddr: sramAddrA,
+        portAEn: portAEn & (~inRomA) & inSramA,
+        portBAddr: sramAddrB,
+        portBWdata: portBWdata,
+        portBWe: portBWe & (~inRomB) & inSramB,
+        portBEn: portBEn & (~inRomB) & inSramB,
+        depth: this.sramDepth,
+        dataWidth: dataWidth,
+        readLatency: readLatency,
+        useMacroBlackbox: useMacroBlackbox,
+        macroName: macroName,
+        initialMemory: initialMemory,
+        name: '${name}_sram',
+      );
+    }
     _mem = sram.mem;
+
+    // Gate Port A ROM/SRAM mux latch with (~portAStall) when backed by 1P SRAM
+    final portAGrant =
+        sram.portAStall != null ? (portAEn & (~sram.portAStall!)) : portAEn;
 
     // Align ROM-select (and optional compact SRAM valid) mux with readLatency
     final selAQ1 = Logic(name: 'rom_sel_a_q1');
@@ -754,7 +798,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
       final sramBQ2 = Logic(name: 'sram_sel_b_q2');
       if (readLatency == 1) {
         Sequential(clk, [
-          If(portAEn, then: [selAQ1 < inRomA, sramAQ1 < inSramA]),
+          If(portAGrant, then: [selAQ1 < inRomA, sramAQ1 < inSramA]),
           If(portBEn & (~portBWe), then: [selBQ1 < inRomB, sramBQ1 < inSramB]),
         ]);
         portARdataOut <= mux(
@@ -769,7 +813,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
         );
       } else {
         Sequential(clk, [
-          If(portAEn, then: [selAQ1 < inRomA, sramAQ1 < inSramA]),
+          If(portAGrant, then: [selAQ1 < inRomA, sramAQ1 < inSramA]),
           selAQ2 < selAQ1,
           sramAQ2 < sramAQ1,
           If(portBEn & (~portBWe), then: [selBQ1 < inRomB, sramBQ1 < inSramB]),
@@ -789,14 +833,14 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
       }
     } else if (readLatency == 1) {
       Sequential(clk, [
-        If(portAEn, then: [selAQ1 < inRomA]),
+        If(portAGrant, then: [selAQ1 < inRomA]),
         If(portBEn & (~portBWe), then: [selBQ1 < inRomB]),
       ]);
       portARdataOut <= mux(selAQ1, bootRom.portARdata, sram.portARdata);
       portBRdataOut <= mux(selBQ1, bootRom.portBRdata, sram.portBRdata);
     } else {
       Sequential(clk, [
-        If(portAEn, then: [selAQ1 < inRomA]),
+        If(portAGrant, then: [selAQ1 < inRomA]),
         selAQ2 < selAQ1,
         If(portBEn & (~portBWe), then: [selBQ1 < inRomB]),
         selBQ2 < selBQ1,
@@ -814,6 +858,9 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
 
   @override
   Logic get portBRdata => output('port_b_rdata');
+
+  @override
+  Logic? get portAStall => _portAStallOut;
 }
 
 /// Pure standard-cell 1W1R flip-flop register file for small ASIC queues/tags
@@ -935,10 +982,19 @@ class AsicSramSpMacro extends Module with SystemVerilog {
     required this.depth,
     this.dataWidth = 16,
     String? macroName,
+    Map<int, int>? initialMemory,
+    void Function(int addr, int data)? onWrite,
     super.name = 'asic_sram_sp_macro',
   })  : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength,
         macroName = macroName ?? 'mr4_sram_sp_${depth}x$dataWidth',
         mem = Uint16List(depth) {
+    if (initialMemory != null) {
+      initialMemory.forEach((a, v) {
+        if (a >= 0 && a < depth) {
+          mem[a] = v & 0xFFFF;
+        }
+      });
+    }
     clk = addInput('clk', clk);
     addr = addInput('addr', addr, width: addrWidth);
     wdata = addInput('wdata', wdata, width: dataWidth);
@@ -946,46 +1002,36 @@ class AsicSramSpMacro extends Module with SystemVerilog {
     en = addInput('en', en);
 
     final rdata = addOutput('rdata', width: dataWidth);
-
     final readComb = Logic(name: 'read_comb_sim', width: dataWidth);
-    final wrFireQ = Logic(name: 'wr_fire_q_sim');
-    final wrAddrQ = Logic(name: 'wr_addr_q_sim', width: addrWidth);
-    final wrDataQ = Logic(name: 'wr_data_q_sim', width: dataWidth);
 
     void refreshRead() {
       final a = addr.value.isValid ? addr.value.toInt() : 0;
       readComb.put(a < depth ? mem[a] : 0);
     }
 
-    readComb.put(0);
+    readComb.put(mem.isNotEmpty ? mem[0] : 0);
     rdata.put(0);
-    wrFireQ.put(0);
-    wrAddrQ.put(0);
-    wrDataQ.put(0);
 
-    addr.changed.listen((_) => refreshRead());
+    addr.glitch.listen((_) => refreshRead());
+    en.glitch.listen((_) => refreshRead());
 
     Sequential(clk, [
       If(en & ~we, then: [rdata < readComb]),
-      wrFireQ < (en & we),
-      wrAddrQ < addr,
-      wrDataQ < wdata,
     ]);
 
     clk.posedge.listen((_) {
-      Simulator.postTick.first.then(
-        (_) {
-          if (wrFireQ.value.isValid && wrFireQ.value.toBool()) {
-            final wa = wrAddrQ.value.isValid ? wrAddrQ.value.toInt() : 0;
-            final wd = wrDataQ.value.isValid ? wrDataQ.value.toInt() : 0;
-            if (wa < depth) {
-              mem[wa] = wd & 0xFFFF;
-            }
-          }
-          refreshRead();
-        },
-        onError: (_) {},
-      );
+      if (en.value.isValid &&
+          en.value.toBool() &&
+          we.value.isValid &&
+          we.value.toBool()) {
+        final a = addr.value.isValid ? addr.value.toInt() : 0;
+        final d = wdata.value.isValid ? wdata.value.toInt() : 0;
+        if (a < depth) {
+          mem[a] = d & 0xFFFF;
+          onWrite?.call(a, d & 0xFFFF);
+        }
+        refreshRead();
+      }
     });
   }
 
@@ -1045,9 +1091,18 @@ class AsicSinglePortFlopRam extends Module with SystemVerilog {
     required Logic en,
     required this.depth,
     this.dataWidth = 16,
+    Map<int, int>? initialMemory,
+    void Function(int addr, int data)? onWrite,
     super.name = 'asic_sp_flop_ram',
   })  : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength,
         mem = Uint16List(depth) {
+    if (initialMemory != null) {
+      initialMemory.forEach((a, v) {
+        if (a >= 0 && a < depth) {
+          mem[a] = v & 0xFFFF;
+        }
+      });
+    }
     clk = addInput('clk', clk);
     addr = addInput('addr', addr, width: addrWidth);
     wdata = addInput('wdata', wdata, width: dataWidth);
@@ -1055,46 +1110,36 @@ class AsicSinglePortFlopRam extends Module with SystemVerilog {
     en = addInput('en', en);
 
     final rdata = addOutput('rdata', width: dataWidth);
-
     final readComb = Logic(name: 'read_comb_sim', width: dataWidth);
-    final wrFireQ = Logic(name: 'wr_fire_q_sim');
-    final wrAddrQ = Logic(name: 'wr_addr_q_sim', width: addrWidth);
-    final wrDataQ = Logic(name: 'wr_data_q_sim', width: dataWidth);
 
     void refreshRead() {
       final a = addr.value.isValid ? addr.value.toInt() : 0;
       readComb.put(a < depth ? mem[a] : 0);
     }
 
-    readComb.put(0);
+    readComb.put(mem.isNotEmpty ? mem[0] : 0);
     rdata.put(0);
-    wrFireQ.put(0);
-    wrAddrQ.put(0);
-    wrDataQ.put(0);
 
-    addr.changed.listen((_) => refreshRead());
+    addr.glitch.listen((_) => refreshRead());
+    en.glitch.listen((_) => refreshRead());
 
     Sequential(clk, [
       If(en & ~we, then: [rdata < readComb]),
-      wrFireQ < (en & we),
-      wrAddrQ < addr,
-      wrDataQ < wdata,
     ]);
 
     clk.posedge.listen((_) {
-      Simulator.postTick.first.then(
-        (_) {
-          if (wrFireQ.value.isValid && wrFireQ.value.toBool()) {
-            final wa = wrAddrQ.value.isValid ? wrAddrQ.value.toInt() : 0;
-            final wd = wrDataQ.value.isValid ? wrDataQ.value.toInt() : 0;
-            if (wa < depth) {
-              mem[wa] = wd & 0xFFFF;
-            }
-          }
-          refreshRead();
-        },
-        onError: (_) {},
-      );
+      if (en.value.isValid &&
+          en.value.toBool() &&
+          we.value.isValid &&
+          we.value.toBool()) {
+        final a = addr.value.isValid ? addr.value.toInt() : 0;
+        final d = wdata.value.isValid ? wdata.value.toInt() : 0;
+        if (a < depth) {
+          mem[a] = d & 0xFFFF;
+          onWrite?.call(a, d & 0xFFFF);
+        }
+        refreshRead();
+      }
     });
   }
 
@@ -1130,6 +1175,279 @@ module $definitionType (
   end
 endmodule
 ''';
+}
+
+/// Single-Port (`1P`) Foundry SRAM Adapter (`DualPortMemory`, Track E.2.1).
+///
+/// Wraps one or two foundry single-port (`1P`) SRAM macros (such as IHP's
+/// `RM_IHPSG13_1P_1024x16_c2_bm_bist` / `4096x16`) into MicroRISC4's dual-port
+/// CPU interface with zero ISA changes:
+///   - **`interleaved: false` (Single-Bank 1P):** Port B (data load/store) has
+///     priority over Port A (instruction fetch); simultaneous accesses assert
+///     `port_a_stall = port_a_en & port_b_en` so `CpuCore` retries Port A on the
+///     next cycle cleanly.
+///   - **`interleaved: true` (2-Bank Even/Odd Interleaved):** Splits `depth`
+///     into two `depth/2` 1P banks keyed by `addr[0]` (even = bank 0, odd = bank 1).
+///     Opposite-bank Port A + Port B accesses complete simultaneously with ZERO
+///     stall; same-bank collisions grant Port B and assert `port_a_stall = 1`.
+///
+/// Supports both `readLatency == 1` and `readLatency == 2` with collision-safe
+/// pipeline registers so Port B reads never clobber an in-flight Port A read.
+class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
+  final int depth;
+  final int dataWidth;
+  final int addrWidth;
+  final int readLatency;
+  final bool interleaved;
+  final bool useMacroBlackbox;
+  late final Uint16List _mem;
+
+  AsicSinglePortSramAdapter({
+    required Logic clk,
+    required Logic portAAddr,
+    required Logic portAEn,
+    required Logic portBAddr,
+    required Logic portBWdata,
+    required Logic portBWe,
+    required Logic portBEn,
+    required this.depth,
+    this.dataWidth = 16,
+    this.readLatency = 1,
+    this.interleaved = false,
+    this.useMacroBlackbox = true,
+    String? macroName,
+    Map<int, int>? initialMemory,
+    super.name = 'asic_sram_1p_adapter',
+  }) : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength {
+    assert(readLatency == 1 || readLatency == 2,
+        'AsicSinglePortSramAdapter readLatency must be 1 or 2');
+    assert(!interleaved || (depth >= 4 && (depth & 1) == 0),
+        'Interleaved 1P SRAM requires even depth >= 4 (got $depth)');
+
+    clk = addInput('clk', clk);
+    portAAddr = addInput('port_a_addr', portAAddr, width: addrWidth);
+    portAEn = addInput('port_a_en', portAEn);
+    portBAddr = addInput('port_b_addr', portBAddr, width: addrWidth);
+    portBWdata = addInput('port_b_wdata', portBWdata, width: dataWidth);
+    portBWe = addInput('port_b_we', portBWe);
+    portBEn = addInput('port_b_en', portBEn);
+
+    final portARdataOut = addOutput('port_a_rdata', width: dataWidth);
+    final portBRdataOut = addOutput('port_b_rdata', width: dataWidth);
+    final portAStallOut = addOutput('port_a_stall');
+
+    Logic rawA;
+    Logic rawB;
+    Logic stallSig;
+    Logic aGrant;
+    final bRead = portBEn & (~portBWe);
+
+    if (!interleaved) {
+      // Single-bank 1P SRAM: Port B wins unconditionally on collision
+      stallSig = portAEn & portBEn;
+      aGrant = portAEn & (~portBEn);
+
+      final sramAddr = mux(portBEn, portBAddr, portAAddr);
+      final sramWe = portBEn & portBWe;
+      final sramEn = portBEn | portAEn;
+
+      final Logic bankRdata;
+      if (useMacroBlackbox) {
+        final macro = AsicSramSpMacro(
+          clk: clk,
+          addr: sramAddr,
+          wdata: portBWdata,
+          we: sramWe,
+          en: sramEn,
+          depth: depth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          initialMemory: initialMemory,
+          name: '${name}_bank0',
+        );
+        _mem = macro.mem;
+        bankRdata = macro.rdata;
+      } else {
+        final flop = AsicSinglePortFlopRam(
+          clk: clk,
+          addr: sramAddr,
+          wdata: portBWdata,
+          we: sramWe,
+          en: sramEn,
+          depth: depth,
+          dataWidth: dataWidth,
+          initialMemory: initialMemory,
+          name: '${name}_bank0',
+        );
+        _mem = flop.mem;
+        bankRdata = flop.rdata;
+      }
+
+      rawA = bankRdata;
+      rawB = bankRdata;
+    } else {
+      // 2-bank even/odd interleaved 1P SRAM (addr[0] selects bank 0 vs bank 1)
+      final bankDepth = depth >> 1;
+      final aBankSel = portAAddr[0];
+      final bBankSel = portBAddr[0];
+      final aSubAddr = portAAddr.slice(addrWidth - 1, 1);
+      final bSubAddr = portBAddr.slice(addrWidth - 1, 1);
+
+      final aReq0 = portAEn & (~aBankSel);
+      final aReq1 = portAEn & aBankSel;
+      final bReq0 = portBEn & (~bBankSel);
+      final bReq1 = portBEn & bBankSel;
+
+      stallSig = (aReq0 & bReq0) | (aReq1 & bReq1);
+      aGrant = portAEn & (~stallSig);
+
+      final b0Addr = mux(bReq0, bSubAddr, aSubAddr);
+      final b0We = bReq0 & portBWe;
+      final b0En = bReq0 | aReq0;
+
+      final b1Addr = mux(bReq1, bSubAddr, aSubAddr);
+      final b1We = bReq1 & portBWe;
+      final b1En = bReq1 | aReq1;
+
+      final initEven = <int, int>{};
+      final initOdd = <int, int>{};
+      _mem = Uint16List(depth);
+      if (initialMemory != null) {
+        initialMemory.forEach((a, v) {
+          if (a >= 0 && a < depth) {
+            final w = v & 0xFFFF;
+            _mem[a] = w;
+            if ((a & 1) == 0) {
+              initEven[a >> 1] = w;
+            } else {
+              initOdd[a >> 1] = w;
+            }
+          }
+        });
+      }
+
+      final Logic b0Rdata;
+      final Logic b1Rdata;
+      if (useMacroBlackbox) {
+        final b0 = AsicSramSpMacro(
+          clk: clk,
+          addr: b0Addr,
+          wdata: portBWdata,
+          we: b0We,
+          en: b0En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          initialMemory: initEven,
+          onWrite: (a, d) {
+            final fullAddr = a << 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank0',
+        );
+        final b1 = AsicSramSpMacro(
+          clk: clk,
+          addr: b1Addr,
+          wdata: portBWdata,
+          we: b1We,
+          en: b1En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          initialMemory: initOdd,
+          onWrite: (a, d) {
+            final fullAddr = (a << 1) | 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank1',
+        );
+        b0Rdata = b0.rdata;
+        b1Rdata = b1.rdata;
+      } else {
+        final b0 = AsicSinglePortFlopRam(
+          clk: clk,
+          addr: b0Addr,
+          wdata: portBWdata,
+          we: b0We,
+          en: b0En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          initialMemory: initEven,
+          onWrite: (a, d) {
+            final fullAddr = a << 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank0',
+        );
+        final b1 = AsicSinglePortFlopRam(
+          clk: clk,
+          addr: b1Addr,
+          wdata: portBWdata,
+          we: b1We,
+          en: b1En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          initialMemory: initOdd,
+          onWrite: (a, d) {
+            final fullAddr = (a << 1) | 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank1',
+        );
+        b0Rdata = b0.rdata;
+        b1Rdata = b1.rdata;
+      }
+
+      final aBankQ1 = Logic(name: 'a_bank_q1');
+      final bBankQ1 = Logic(name: 'b_bank_q1');
+      aBankQ1.put(0);
+      bBankQ1.put(0);
+      Sequential(clk, [
+        If(aGrant, then: [aBankQ1 < aBankSel]),
+        If(bRead, then: [bBankQ1 < bBankSel]),
+      ]);
+      rawA = mux(aBankQ1, b1Rdata, b0Rdata);
+      rawB = mux(bBankQ1, b1Rdata, b0Rdata);
+    }
+
+    portAStallOut <= stallSig;
+
+    if (readLatency == 1) {
+      portARdataOut <= rawA;
+      portBRdataOut <= rawB;
+    } else {
+      // Gated 2nd-stage pipeline registers: Port B read on cycle T never
+      // clobbers Port A's cycle T-1 read captured in aPipeQ.
+      final aGrantQ1 = Logic(name: 'a_grant_q1');
+      final bReadQ1 = Logic(name: 'b_read_q1');
+      final aPipeQ = Logic(name: 'a_pipe_q', width: dataWidth);
+      final bPipeQ = Logic(name: 'b_pipe_q', width: dataWidth);
+      aGrantQ1.put(0);
+      bReadQ1.put(0);
+      aPipeQ.put(0);
+      bPipeQ.put(0);
+      Sequential(clk, [
+        aGrantQ1 < aGrant,
+        bReadQ1 < bRead,
+        If(aGrantQ1, then: [aPipeQ < rawA]),
+        If(bReadQ1, then: [bPipeQ < rawB]),
+      ]);
+      portARdataOut <= aPipeQ;
+      portBRdataOut <= bPipeQ;
+    }
+  }
+
+  @override
+  Uint16List get mem => _mem;
+
+  @override
+  Logic get portARdata => output('port_a_rdata');
+
+  @override
+  Logic get portBRdata => output('port_b_rdata');
+
+  @override
+  Logic? get portAStall => output('port_a_stall');
 }
 
 /// Central target-selectable memory factory decoupling shared RTL (`CpuCore`,
@@ -1178,6 +1496,7 @@ class MemoryFactory {
     bool bootRomPortBRead = true,
     int? sramDepth,
     String? sramMacroName,
+    bool sramInterleaved = false,
     String name = 'tdp_bram',
   }) {
     if (target == MemoryTarget.fpgaEcp5) {
@@ -1197,7 +1516,9 @@ class MemoryFactory {
       );
     }
 
-    final useMacro = target == MemoryTarget.asicSram;
+    final useMacro =
+        target == MemoryTarget.asicSram || target == MemoryTarget.asicSram1p;
+    final useSinglePort = target == MemoryTarget.asicSram1p;
     List<int>? resolvedRom = bootRomWords;
     if (resolvedRom == null &&
         initHexFile != null &&
@@ -1224,7 +1545,29 @@ class MemoryFactory {
         readLatency: readLatency,
         dataWidth: dataWidth,
         useMacroBlackbox: useMacro,
+        useSinglePortSram: useSinglePort,
+        sramInterleaved: sramInterleaved,
         bootRomPortBRead: bootRomPortBRead,
+        macroName: sramMacroName,
+        initialMemory: initialMemory,
+        name: name,
+      );
+    }
+
+    if (useSinglePort) {
+      return AsicSinglePortSramAdapter(
+        clk: clk,
+        portAAddr: portAAddr,
+        portAEn: portAEn,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+        depth: depth,
+        dataWidth: dataWidth,
+        readLatency: readLatency,
+        interleaved: sramInterleaved,
+        useMacroBlackbox: useMacro,
         macroName: sramMacroName,
         initialMemory: initialMemory,
         name: name,
@@ -1312,7 +1655,7 @@ class MemoryFactory {
         name: name,
       ).rdata;
     }
-    if (target == MemoryTarget.asicSram) {
+    if (target == MemoryTarget.asicSram || target == MemoryTarget.asicSram1p) {
       return AsicSramSpMacro(
         clk: clk,
         addr: addr,

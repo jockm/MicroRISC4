@@ -102,6 +102,7 @@ class AsicTop extends Module {
       bootRomBase: baseCfg.bootRomBase,
       bootRomWords: baseCfg.bootRomWords,
       sramMacroName: baseCfg.sramMacroName,
+      sramInterleaved: baseCfg.sramInterleaved,
       clkFreqMhz: baseCfg.clkFreqMhz,
       cpuVersionMajor: baseCfg.cpuVersionMajor,
       cpuVersionMinor: baseCfg.cpuVersionMinor,

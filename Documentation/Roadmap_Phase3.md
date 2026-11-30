@@ -33,7 +33,7 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 
 ## 2. Phase 3 Execution Order & Detailed Checklist
 
-> **Discipline:** Follow the exact execution order **E.1 → E.2 → G → F → H**. Record verified ROHD/Verilator tests, FPGA resource/`nextpnr` $F_{\max}$, and ORFS area/power/slack/error metrics on every item, and confirm before starting each new item.
+> **Discipline:** Follow the exact execution order **E.1 → E.2.1 → CL5 → E.2.2–E.2.3 → G → F → H**. Record verified ROHD/Verilator tests, FPGA resource/`nextpnr` $F_{\max}$, and ORFS area/power/slack/error metrics on every item, and confirm before starting each new item. All existing `ulx3s-*` targets are preserved intact for ULX3S users while **Colorlight 5A-75 rev 8.0 (`cl5-*`)** becomes the primary live FPGA development board.
 
 ### Track E.1: Tiny Tapeout MicroRISC4 (`Mr4TinyTop` — Real Packaged 130 nm Silicon)
 *Goal: Produce a shuttle-ready, affordable (`~$500–$700`) 2×2 Tiny Tapeout MicroRISC4 ASIC on `sky130hd` / `ihp-sg13g2` that boots real programs via off-chip QSPI PSRAM/Flash and UART.*
@@ -58,9 +58,28 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 ### Track E.2: Full 130 nm Multi-Core Shuttle Chip with Real Hard SRAM Macros
 *Goal: Replace the standalone flop RAM with genuine, silicon-proven 130 nm SRAM macros (`sky130` OpenRAM and `ihp-sg13g2` foundry 1P SRAM) and verify full post-route gate-level timing closure.*
 
-- [ ] **E.2.1 Single-Port (`1P`) SRAM Adapter & Interleaved Wrapper (`memory_factory.dart`)**
-  - Add a clean `AsicSinglePortSramAdapter` in `hdl/mr4/lib/memory_factory.dart` wrapping foundry 1-port (`1P`) macros (such as IHP's `RM_IHPSG13_1P_1024x16` / `2048x16`) into the `DualPortMemory` interface — via either 2-bank odd/even interleaving or Port-B-priority arbitration with 1-cycle IF stall when Port A & Port B collide — with zero ISA changes.
-  - Verify cycle-exact hazard/collision behavior in `make test-rohd` and Verilator.
+- [x] **E.2.1 Single-Port (`1P`) SRAM Adapter & Interleaved Wrapper (`memory_factory.dart`)**
+  - Added `MemoryTarget.asicSram1p`, `CpuConfig.sramInterleaved`, `DualPortMemory.portAStall`, and `AsicSinglePortSramAdapter` in `hdl/mr4/lib/memory_factory.dart` wrapping foundry 1-port (`1P`) SRAM macros (`AsicSramSpMacro`, ready for IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` / `4096x16`) into MicroRISC4's dual-port CPU interface with zero ISA changes:
+    - **Single-bank 1P (`sramInterleaved: false`):** Port B priority arbitration asserting `port_a_stall = port_a_en & port_b_en`, holding `portAAddr`/`portAEn` cleanly in `CpuCore` for 1-cycle retry; gated `ramBEn` eliminates spurious stalls during MMIO/external accesses.
+    - **2-bank even/odd interleaved (`sramInterleaved: true`):** splits memory across even/odd banks (`addr[0]`) for zero-stall parallel opposite-bank Port A + Port B access; collision-safe 2nd-stage pipeline registers (`aGrantQ1`/`bReadQ1`) support both `readLatency = 1` and `readLatency = 2`.
+    - Integrated cleanly with `DualPortRamWithBootRom` (zero Port A stalls while executing from `AsicBootRom`) and `generate_asic.dart` (`--mem-target sram1p [--sram-interleaved]`).
+  - Verified **54/54 `make test-rohd` PASS** (including 4 new tests in `hdl/mr4/test/sram_1p_adapter_test.dart`: single-bank latency 1/2 collision & hazard safety, 2-bank opposite-bank zero-stall & same-bank stall, full `CpuCore` memory-intensive loop across all 4 `(latency × interleaved)` modes proving strict stall reduction, and `AsicTop` + `DualPortRamWithBootRom` cold-boot) plus Yosys `check -assert` PASS on both 1-bank and 2-bank `sram1p` `mr4_asic_top.sv` (`0` FPGA primitives, `0` `$readmemh`).
+
+---
+
+### Track CL5: Colorlight 5A-75 rev 8.0 Primary FPGA Board Bring-Up (`cl5-*`)
+*Goal: Bring up the Lattice ECP5-25F Colorlight 5A-75 rev 8.0 as the primary live FPGA development platform using `cl5-*` Makefile targets (preserving all existing `ulx3s-*` targets untouched). J19 USB-UART wiring: `DATA_LED-` = TX (`T6`), `KEY+` = RX (`R7`).*
+
+- [ ] **CL5.1 Minimal Programming & Blinky Sanity Test (`cl5-blinky`)**
+  - Add Colorlight 5A-75 rev 8.0 LPF (`hdl/mr4/boards/cl5/cl5_v8.lpf`) and minimal LED blinky test target (`make cl5-blinky`) to confirm end-to-end `yosys` → `nextpnr-ecp5` → `ecppack` → board programming works reliably.
+- [ ] **CL5.2 Standalone J19 UART Hardware Verification (`cl5-uart-test`)**
+  - Build a minimal standalone UART test bitstream (`make cl5-uart-test`) driving TX on `T6` (`DATA_LED-`) and receiving RX on `R7` (`KEY+`) to verify live serial banner + echo at standard baud rate over the J19 USB-UART adapter.
+- [ ] **CL5.3 Full Colorlight 5A-75 rev 8.0 MicroRISC4 Board Top & `cl5-*` Targets**
+  - Implement `Cl5Top` (`hdl/mr4/lib/cl5_top.dart`), `hdl/mr4/bin/generate_cl5.dart`, and full `Makefile` targets with the `cl5-` prefix (`generate-cl5`, `cl5-bit`, `cl5-timing`, `cl5-prog`, `cl5-flash`, `cl5-term`), sized cleanly for ECP5-25F (24K LUT4, 56 DP16KD, 25 MHz PLL, optional SDRAM / multi-core configurations), while keeping all `ulx3s-*` targets completely intact.
+
+---
+
+### Track E.2 (Continued): Real 130 nm Hard SRAM Macros & Shuttle Cluster
 - [ ] **E.2.2 Real 130 nm Hard SRAM Macro Integration (`sky130hd` OpenRAM & `ihp-sg13g2` Foundry SRAM)**
   - Wire `sky130_sram_2kbyte_1rw1r_32x512_8` (OpenRAM 1RW+1R dual-port) for `sky130hd` and `RM_IHPSG13_1P_1024x16_c2_bm_bist` (or `2048x16`) for `ihp-sg13g2` into ORFS (`asic/mr4_sram/` + `asic/mr4_tile/`) via `ADDITIONAL_LEFS`/`LIBS`/`GDS` with `ASIC_MEM_TARGET=sram`.
   - Verify dramatic area/power reduction vs. flop-RAM builds and record real macro-inclusive $F_{\max}$, area, IR drop, and power on both 130 nm PDKs.

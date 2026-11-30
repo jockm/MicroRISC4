@@ -70,8 +70,9 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 ### Track CL5: Colorlight 5A-75 rev 8.0 Primary FPGA Board Bring-Up (`cl5-*`)
 *Goal: Bring up the Lattice ECP5-25F Colorlight 5A-75 rev 8.0 as the primary live FPGA development platform using `cl5-*` Makefile targets (preserving all existing `ulx3s-*` targets untouched). J19 USB-UART wiring: `DATA_LED-` = TX (`T6`), `KEY+` = RX (`R7`).*
 
-- [ ] **CL5.1 Minimal Programming & Blinky Sanity Test (`cl5-blinky`)**
-  - Add Colorlight 5A-75 rev 8.0 LPF (`hdl/mr4/boards/cl5/cl5_v8.lpf`) and minimal LED blinky test target (`make cl5-blinky`) to confirm end-to-end `yosys` → `nextpnr-ecp5` → `ecppack` → board programming works reliably.
+- [x] **CL5.1 Minimal Programming & Blinky Sanity Test (`cl5-blinky`)**
+  - Added Colorlight 5A-75B rev 8.0 (`LFE5U-25F-6BG256C`) constraints (`hdl/mr4/boards/cl5/{cl5_v8.lpf,cl5_blinky.lpf}`), minimal 25 MHz blinky (`cl5_blinky.sv`, `T6` = `DATA_LED-` @ `~1.49 Hz`), and `Makefile` targets (`cl5-detect`, `cl5-blinky`, `cl5-blinky-prog`, `CL5_CABLE=ft2232` for ESP-Prog).
+  - Verified build (`2 LUT4`, `24 TRELLIS_FF`, `0 DPR16X4`, `0 DP16KD`, `0 IOLOGIC`, **`295.42 MHz`** `nextpnr-ecp5`) AND **live hardware pass** on Colorlight 5A-75B rev 8.0 (`idcode 0x41111043`, `LFE5U-25`, green LED blinking cleanly).
 - [ ] **CL5.2 Standalone J19 UART Hardware Verification (`cl5-uart-test`)**
   - Build a minimal standalone UART test bitstream (`make cl5-uart-test`) driving TX on `T6` (`DATA_LED-`) and receiving RX on `R7` (`KEY+`) to verify live serial banner + echo at standard baud rate over the J19 USB-UART adapter.
 - [ ] **CL5.3 Full Colorlight 5A-75 rev 8.0 MicroRISC4 Board Top & `cl5-*` Targets**

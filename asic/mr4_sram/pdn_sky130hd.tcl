@@ -28,5 +28,5 @@ add_pdn_connect -grid {grid} -layers {met1 met4}
 add_pdn_connect -grid {grid} -layers {met4 met5}
 
 # Connect OpenRAM SRAM macro met4 power rings (vccd1/vssd1) up to met5 stripes
-define_pdn_grid -macro -default -name {sram_macro} -voltage_domains {CORE} -halo {5.0 5.0}
+define_pdn_grid -macro -default -name {sram_macro} -voltage_domains {CORE} -halo {2.0 2.0}
 add_pdn_connect -grid {sram_macro} -layers {met4 met5}

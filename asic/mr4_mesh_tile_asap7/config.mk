@@ -40,3 +40,4 @@ export DIE_AREA              ?= 0 0 96 215
 export CORE_AREA             ?= 4 4 92 211
 export MAX_ROUTING_LAYER     ?= M6
 export MAX_CLK_ROUTING_LAYER ?= M6
+export IO_CONSTRAINTS        ?= $(MR4_MESH_TILE_DIR)/io_constraints.tcl

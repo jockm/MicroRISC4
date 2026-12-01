@@ -34,6 +34,7 @@ export MACRO_PLACE_CHANNEL    ?= 10 10
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
 # 4x4 grid of 96 x 215 um tiles + routing channels = 520 x 1000 um (~0.52 mm^2 die!)
-export DIE_AREA  ?= 0 0 520 1000
-export CORE_AREA ?= 8 8 512 992
-export PDN_TCL   ?= $(MR4_MESH16_DIR)/pdn_asap7.tcl
+export DIE_AREA            ?= 0 0 520 1000
+export CORE_AREA           ?= 8 8 512 992
+export PDN_TCL             ?= $(MR4_MESH16_DIR)/pdn_asap7.tcl
+export MACRO_PLACEMENT_TCL ?= $(MR4_MESH16_DIR)/macro_placement.tcl

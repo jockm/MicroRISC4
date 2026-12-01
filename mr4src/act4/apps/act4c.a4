@@ -8,7 +8,7 @@ const u16 ACT4C_PATH_BYTES = 64;
 const u16 ACT4C_IO_WORDS = 64;
 const u16 ACT4C_SOURCE_BYTES = 16384;
 // Keep the worker return stack clear of the resident compiler's BSS.
-const u16 ACT4C_MAX_TOKENS = 1984;
+const u16 ACT4C_MAX_TOKENS = 1920;
 const u16 ACT4C_MAX_FILES = 16;
 const u16 ACT4C_MAX_SYMBOLS = 256;
 const u16 ACT4C_SYMBOL_HASH_SLOTS = 512;
@@ -3109,6 +3109,33 @@ void act4c_codegen_statement(void) {
             act4c_codegen_inline_asm();
         } else if (act4c_codegen_is_type_start(act4c_parse_pos) != 0) {
             act4c_codegen_local_declaration();
+        } else if (act4c_at_text("*") != 0) {
+            act4c_parse_pos++;
+            if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
+                act4c_parse_fail("dereference assignment target must be a variable");
+            }
+            target_token = act4c_parse_pos;
+            act4c_parse_pos++;
+            if (act4c_codegen_find_param(target_token) == 0xFFFF
+                && act4c_codegen_find_local(target_token) == 0xFFFF) {
+                index_token = act4c_find_symbol(target_token);
+                if (index_token == 0xFFFF
+                    || act4c_symbol_kind[index_token] != 2
+                    || (act4c_symbol_flags[index_token] & 16) != 0) {
+                    act4c_parse_fail(
+                        "dereference assignment target must be a variable");
+                }
+            }
+            if (act4c_at_text("=") == 0) {
+                act4c_parse_fail(
+                    "only simple dereference assignment is supported in Stage 4");
+            }
+            act4c_parse_pos++;
+            act4c_codegen_load_simple(target_token);
+            act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+            act4c_codegen_expression();
+            act4c_emit_text("LD      R2, R1\r\nRCALL   _ACT4_APOP_R1\r\nLD      R0, R1\r\nLD      R1, R2\r\nLD      (R0), R1\r\n");
+            act4c_expect_text(";");
         } else if (act4c_at_text("++") != 0 || act4c_at_text("--") != 0) {
             operation = act4c_at_text("++");
             act4c_parse_pos++;

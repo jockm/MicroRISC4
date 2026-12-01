@@ -294,7 +294,7 @@ with normalized boolean results. It also supports indexed reads and simple
 and compound assignments, plus prefix/postfix increments and decrements, for
 global `u16` arrays using a single-token scalar index. Scalar-variable
 address-of and scalar-pointer dereference reads are also supported.
-The resident compiler's token capacity is currently 1984 to keep its BSS
+The resident compiler's token capacity is currently 1920 to keep its BSS
 separate from the worker return stack.
 Complete Stage 4 as small slices. Finish and validate one slice before
 starting the next; each slice should add a focused resident/host fixture and
@@ -306,7 +306,8 @@ update this checklist.
   scalar index.
 - [x] Indexed compound assignments and prefix/postfix increment/decrement.
 - [x] Address-of scalar variables and scalar-pointer dereference reads.
-- [ ] Dereference stores and compound assignments.
+- [x] Simple assignments through scalar pointer dereferences.
+- [ ] Compound assignments and prefix/postfix updates through pointers.
 - [ ] Pointer arithmetic and expression-based pointer lvalues.
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.

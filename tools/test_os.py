@@ -739,6 +739,7 @@ def test_os_resident_compiler_array_smoke(_args):
             "  u16 *pointer = &value;\n"
             "  u16 original = 0;\n"
             "  u16 dereferenced = 0;\n"
+            "  u16 stored_local = 0;\n"
             "  u16 global_read = 0;\n"
             "  values[index] += 2;\n"
             "  values[index] -= 1;\n"
@@ -758,7 +759,10 @@ def test_os_resident_compiler_array_smoke(_args):
             "  changed = values[0];\n"
             "  original = *pointer;\n"
             "  dereferenced = *pointer + 5;\n"
+            "  *pointer = original + 16;\n"
+            "  stored_local = value;\n"
             "  pointer = &global_value;\n"
+            "  *pointer = global_value + 4;\n"
             "  global_read = *pointer;\n"
             "}\n"
         )
@@ -806,7 +810,7 @@ def test_os_resident_compiler_array_smoke(_args):
         for ch in command + "\r":
             sim.rx_queue.append(ord(ch))
         completed = run_until_prompt(
-            sim, uart_out, 100000000, worker=worker
+            sim, uart_out, 150000000, worker=worker
         )
         output = "".join(uart_out[start:])
         assert completed, (
@@ -856,7 +860,7 @@ def test_os_resident_compiler_array_smoke(_args):
 
         def run_compiled(
             binary: Path, listing: Path
-        ) -> tuple[int, int, int, int, int, int, int]:
+        ) -> tuple[int, int, int, int, int, int, int, int]:
             compiled = mr4sim.MicroRISC4Sim(core_id=0)
             compiled.load_binary(str(binary), offset=0x0400)
             compiled.load_symbols(str(listing))
@@ -881,12 +885,15 @@ def test_os_resident_compiler_array_smoke(_args):
                 compiled.mem[compiled.sym_to_addr["_main_changed"]],
                 compiled.mem[compiled.sym_to_addr["_main_original"]],
                 compiled.mem[compiled.sym_to_addr["_main_dereferenced"]],
+                compiled.mem[compiled.sym_to_addr["_main_stored_local"]],
                 compiled.mem[compiled.sym_to_addr["_main_global_read"]],
             )
 
         resident_values = run_compiled(resident_bin, resident_lst)
         host_values = run_compiled(host_bin, host_lst)
-        assert resident_values == host_values == (7, 5, 8, 5, 13, 18, 37), (
+        assert resident_values == host_values == (
+            7, 5, 8, 5, 13, 18, 29, 41
+        ), (
             f"Resident/host array results differed: "
             f"{resident_values=} {host_values=}"
         )

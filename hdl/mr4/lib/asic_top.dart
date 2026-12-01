@@ -97,6 +97,8 @@ class AsicTop extends Module {
       enableNoc: false,
       enableSdramCache: false,
       isPipelined: baseCfg.isPipelined,
+      enable5Stage: baseCfg.enable5Stage,
+      btbEntries: baseCfg.btbEntries,
       memReadLatency: baseCfg.memReadLatency,
       memoryTarget: baseCfg.memoryTarget,
       bootRomBase: baseCfg.bootRomBase,

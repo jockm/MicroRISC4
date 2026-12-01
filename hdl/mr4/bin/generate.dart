@@ -25,6 +25,8 @@ void main(List<String> args) async {
   int? resetHoldBits;
   var enableSpi = false;
   var mathMode = 'none'; // none | core0 | all
+  var enable5Stage = false;
+  var btbEntries = 0;
 
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--hex' && i + 1 < args.length) {
@@ -58,6 +60,10 @@ void main(List<String> args) async {
       enableSpi = true;
     } else if (args[i] == '--enable-math' && i + 1 < args.length) {
       mathMode = args[++i].toLowerCase();
+    } else if (args[i] == '--enable-5stage') {
+      enable5Stage = true;
+    } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
+      btbEntries = int.tryParse(args[++i]) ?? btbEntries;
     }
   }
   final enableCore0Math =
@@ -72,7 +78,9 @@ void main(List<String> args) async {
     '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
     '${sdramCache ? ', sdramCache=on, cacheLines=$cacheLines' : ''}'
     '${enableSpi ? ', spi=on' : ''}'
-    '${enableCore0Math ? ', math=$mathMode' : ''})...',
+    '${enableCore0Math ? ', math=$mathMode' : ''}'
+    '${enable5Stage ? ', pipe=5stage' : ''}'
+    '${btbEntries > 0 ? ', btb=$btbEntries' : ''})...',
   );
 
   final clk25 = Logic(name: 'clk_25mhz');
@@ -89,6 +97,8 @@ void main(List<String> args) async {
     enableSpi: enableSpi,
     enableNoc: nocCores >= 2,
     enableSdramCache: sdramCache,
+    enable5Stage: enable5Stage,
+    btbEntries: btbEntries,
     clkFreqMhz: clkFreqMhz,
     cacheLines: cacheLines,
     nocChannels: nocChannels,

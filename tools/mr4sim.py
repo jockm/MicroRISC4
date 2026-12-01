@@ -663,15 +663,62 @@ class ExecutionProfiler:
         self.load_use_dist2 = 0
         self.pipe_1cyc_sram_cycles = 0
         self.pipe_2cyc_bram_cycles = 0
+        # Track G.2: 5-stage pipeline + exact 16/32-entry 2-bit IF-BTB model
+        self.pipe5_1cyc_nobtb_cycles = 0
+        self.pipe5_2cyc_nobtb_cycles = 0
+        self.pipe5_1cyc_btb16_cycles = 0
+        self.pipe5_2cyc_btb16_cycles = 0
+        self.pipe5_2cyc_btb32_cycles = 0
+        self.btb16_hits = 0
+        self.btb16_misses = 0
+        self.btb32_hits = 0
+        self.btb32_misses = 0
+        # BTB entry: [valid, tag, slot, target, cnt(0..3)]
+        self._btb16 = [[False, 0, 0, 0, 0] for _ in range(16)]
+        self._btb32 = [[False, 0, 0, 0, 0] for _ in range(32)]
         self.async_traps = 0
+
+    def _step_btb(self, table, aw: int, pc: int, slot: int, is_branch: bool, taken: bool, target: int) -> bool:
+        """Exact mirror of CpuCore IF-BTB 2-bit saturating predictor.
+        Returns True iff this instruction causes a branch misprediction flush."""
+        mask = (1 << aw) - 1
+        idx = pc & mask
+        tag = pc >> aw
+        ent = table[idx]
+        pred_taken = ent[0] and (ent[1] == tag) and (ent[2] == slot) and ((ent[4] >> 1) == 1)
+        pred_target = ent[3]
+        if is_branch:
+            mispredict = (taken != pred_taken) or (taken and pred_taken and target != pred_target)
+            if taken:
+                ent[0] = True
+                ent[1] = tag
+                ent[2] = slot
+                ent[3] = target
+                ent[4] = 3 if pred_taken else 2
+            elif pred_taken:
+                ent[4] = 2 if ent[4] == 3 else 1
+            return mispredict
+        elif taken:
+            # TRAP / ERET / slot-1 fault: always flushes, never allocates BTB
+            return True
+        elif pred_taken:
+            ent[0] = False
+            ent[4] = 0
+            return True
+        return False
 
     def record_async_trap(self):
         self.async_traps += 1
         self.counts["trap"] += 1
         self.hw_cycles += 3
         self.hw_branch_flush_cycles += 3
-        self.pipe_1cyc_sram_cycles += 2
-        self.pipe_2cyc_bram_cycles += 3
+        self.pipe_1cyc_sram_cycles += 3
+        self.pipe_2cyc_bram_cycles += 4
+        self.pipe5_1cyc_nobtb_cycles += 4
+        self.pipe5_2cyc_nobtb_cycles += 5
+        self.pipe5_1cyc_btb16_cycles += 4
+        self.pipe5_2cyc_btb16_cycles += 5
+        self.pipe5_2cyc_btb32_cycles += 5
         self._load_dest_2 = None
         self._load_dest_1 = None
 
@@ -694,7 +741,7 @@ class ExecutionProfiler:
             return (rl,)
         return ()
 
-    def record(self, opcode: int, rr: int, rl: int, slot: int, branch_taken: bool):
+    def record(self, opcode: int, rr: int, rl: int, slot: int, branch_taken: bool, pc: int = 0, target: int = 0):
         self.total_insts += 1
         if slot == 0:
             self.slot0_insts += 1
@@ -783,13 +830,38 @@ class ExecutionProfiler:
                 hw_cyc = 4
                 self.hw_branch_flush_cycles += 3
 
+        is_btb_branch = (
+            opcode in (OP_JMP_Z, OP_JMP_M)
+            or (opcode == OP_JMP_SPECIAL and rr in (SUB_JMP, SUB_LINK))
+        )
+        mis16 = self._step_btb(self._btb16, 4, pc, slot, is_btb_branch, taken_cf, target)
+        mis32 = self._step_btb(self._btb32, 5, pc, slot, is_btb_branch, taken_cf, target)
+        if is_btb_branch:
+            if mis16:
+                self.btb16_misses += 1
+            else:
+                self.btb16_hits += 1
+            if mis32:
+                self.btb32_misses += 1
+            else:
+                self.btb32_hits += 1
+
+        # Base load-use stall cycles for 5-stage (load launches in M, +1 cycle vs 4-stage)
+        p5_1_base = 1 + (2 if hit1 else (1 if hit2 else 0))
+        p5_2_base = 1 + (3 if hit1 else (2 if hit2 else 0))
+
         if taken_cf:
-            p1_cyc += 2
-            p2_cyc += 3
+            p1_cyc += 3
+            p2_cyc += 4
 
         self.hw_cycles += hw_cyc
         self.pipe_1cyc_sram_cycles += p1_cyc
         self.pipe_2cyc_bram_cycles += p2_cyc
+        self.pipe5_1cyc_nobtb_cycles += p5_1_base + (4 if taken_cf else 0)
+        self.pipe5_2cyc_nobtb_cycles += p5_2_base + (5 if taken_cf else 0)
+        self.pipe5_1cyc_btb16_cycles += p5_1_base + (4 if mis16 else 0)
+        self.pipe5_2cyc_btb16_cycles += p5_2_base + (5 if mis16 else 0)
+        self.pipe5_2cyc_btb32_cycles += p5_2_base + (5 if mis32 else 0)
 
         if taken_cf:
             self._load_dest_2 = None
@@ -811,6 +883,11 @@ class ExecutionProfiler:
         cpi_cur = self.hw_cycles / n
         cpi_p2 = self.pipe_2cyc_bram_cycles / n
         cpi_p1 = self.pipe_1cyc_sram_cycles / n
+        cpi_p5_2_no = self.pipe5_2cyc_nobtb_cycles / n
+        cpi_p5_2_b16 = self.pipe5_2cyc_btb16_cycles / n
+        cpi_p5_2_b32 = self.pipe5_2cyc_btb32_cycles / n
+        cpi_p5_1_b16 = self.pipe5_1cyc_btb16_cycles / n
+        br_total = max(1, self.btb16_hits + self.btb16_misses)
         return {
             "total_insts": self.total_insts,
             "slot0_insts": self.slot0_insts,
@@ -832,6 +909,12 @@ class ExecutionProfiler:
             "pipe_2cyc_bram_ipc_gain": cpi_cur / cpi_p2 if cpi_p2 else 1.0,
             "pipe_1cyc_sram_cpi": cpi_p1,
             "pipe_1cyc_sram_ipc_gain": cpi_cur / cpi_p1 if cpi_p1 else 1.0,
+            "pipe5_2cyc_nobtb_cpi": cpi_p5_2_no,
+            "pipe5_2cyc_btb16_cpi": cpi_p5_2_b16,
+            "pipe5_2cyc_btb32_cpi": cpi_p5_2_b32,
+            "pipe5_1cyc_btb16_cpi": cpi_p5_1_b16,
+            "btb16_acc_pct": 100.0 * self.btb16_hits / br_total,
+            "btb32_acc_pct": 100.0 * self.btb32_hits / br_total,
         }
 
     def format_report(self, title: str = "MicroRISC4 Execution Profile") -> str:
@@ -844,8 +927,12 @@ class ExecutionProfiler:
             f"Current CpuCore FSM (local BRAM): {s['hw_cycles']:,} cycles | CPI = {s['hw_cpi']:.3f}",
             f"  Cycle breakdown: Load stalls {s['hw_load_stall_pct']:.1f}% | Branch flushes {s['hw_branch_flush_pct']:.1f}% | PUSH8 bubbles {s['hw_push8_bubble_pct']:.1f}% | NOP slots {s['hw_nop_pct']:.1f}%",
             f"Load-Use Hazards: dist-1 = {s['load_use_dist1']:,} ({s['load_use_dist1_pct']:.1f}% of loads), dist-2 = {s['load_use_dist2']:,}",
-            f"Projected 4-Stage Pipeline (2-cyc BRAM): CPI = {s['pipe_2cyc_bram_cpi']:.3f} ({s['pipe_2cyc_bram_ipc_gain']:.2f}x IPC)",
-            f"Projected 4-Stage Pipeline (1-cyc SRAM): CPI = {s['pipe_1cyc_sram_cpi']:.3f} ({s['pipe_1cyc_sram_ipc_gain']:.2f}x IPC)",
+            f"4-Stage Pipeline (2-cyc BRAM, no BTB)  : CPI = {s['pipe_2cyc_bram_cpi']:.3f} ({s['pipe_2cyc_bram_ipc_gain']:.2f}x vs FSM)",
+            f"4-Stage Pipeline (1-cyc SRAM, no BTB)  : CPI = {s['pipe_1cyc_sram_cpi']:.3f} ({s['pipe_1cyc_sram_ipc_gain']:.2f}x vs FSM)",
+            f"5-Stage Pipeline (2-cyc BRAM, no BTB)  : CPI = {s['pipe5_2cyc_nobtb_cpi']:.3f}",
+            f"5-Stage Pipeline (2-cyc BRAM, BTB-16)  : CPI = {s['pipe5_2cyc_btb16_cpi']:.3f} (BTB-16 acc {s['btb16_acc_pct']:.1f}%)",
+            f"5-Stage Pipeline (2-cyc BRAM, BTB-32)  : CPI = {s['pipe5_2cyc_btb32_cpi']:.3f} (BTB-32 acc {s['btb32_acc_pct']:.1f}%)",
+            f"5-Stage Pipeline (1-cyc SRAM, BTB-16)  : CPI = {s['pipe5_1cyc_btb16_cpi']:.3f}",
             "Instruction mix:",
         ]
         for k in self.CATEGORIES:
@@ -1346,7 +1433,7 @@ class MicroRISC4Sim:
                 self.epc = self.r[0]
                 self._branch_to((self.trap_base + (15 << 4)) & ADDR_MASK)
                 if self.profiler is not None:
-                    self.profiler.record(OP_JMP_SPECIAL, SUB_TRAP, 0, current_slot, True)
+                    self.profiler.record(OP_JMP_SPECIAL, SUB_TRAP, 0, current_slot, True, current_pc, self.pc)
                 return
 
             if rr == SUB_JMP:
@@ -1376,7 +1463,7 @@ class MicroRISC4Sim:
                 self._branch_to(target_slot)
 
         if self.profiler is not None:
-            self.profiler.record(opcode, rr, rl, current_slot, branch_taken)
+            self.profiler.record(opcode, rr, rl, current_slot, branch_taken, current_pc, self.pc)
 
     def interactive_cli(self):
         """Interactive debugger command loop ((m4db))."""

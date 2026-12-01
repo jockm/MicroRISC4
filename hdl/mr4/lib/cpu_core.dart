@@ -51,6 +51,22 @@ class CpuCore extends Module {
   }) {
     assert(config.memReadLatency == 1 || config.memReadLatency == 2,
         'memReadLatency must be 1 (ASIC SRAM) or 2 (ECP5 TdpBram)');
+    assert(
+        config.btbEntries == 0 ||
+            config.btbEntries == 16 ||
+            config.btbEntries == 32,
+        'btbEntries must be 0 (disabled), 16, or 32');
+
+    final use5Stage = config.enable5Stage;
+    final useBtb = config.btbEntries > 0;
+    final btbEntries = config.btbEntries;
+    final btbAw = btbEntries == 32 ? 5 : 4;
+    final btbTagHi = (config.enableSdramCache && config.memWords < 65536)
+        ? 15
+        : (config.addrWidth > btbAw ? config.addrWidth - 1 : btbAw);
+    final btbTagWidth = btbTagHi - btbAw + 1;
+    // BTB SmallRam entry layout: {target[15:0], slot[0], tag[btbTagWidth-1:0]}
+    final btbEntryWidth = 16 + 1 + btbTagWidth;
 
     clk = addInput('clk', clk);
     rstN = addInput('rst_n', rstN);
@@ -399,6 +415,30 @@ class CpuCore extends Module {
     final idPcQ = Logic(name: 'id_pc_q', width: 16);
     final idSlotQ = Logic(name: 'id_slot_q');
 
+    // Optional Compact IF-BTB + 2-Bit Saturating Branch Predictor (Track G.2)
+    final paPred1Q = useBtb ? Logic(name: 'pa_pred1_q', width: 18) : null;
+    final paPred2Q = (useBtb && config.memReadLatency == 2)
+        ? Logic(name: 'pa_pred2_q', width: 18)
+        : null;
+    final extIfPredQ =
+        (useBtb && useExtCache) ? Logic(name: 'ext_if_pred_q', width: 18) : null;
+    final idPredTakenQ = useBtb ? Logic(name: 'id_pred_taken_q') : null;
+    final idPredSlotQ = useBtb ? Logic(name: 'id_pred_slot_q') : null;
+    final idPredTargetQ =
+        useBtb ? Logic(name: 'id_pred_target_q', width: 16) : null;
+    final suppressNextBtbQ = useBtb ? Logic(name: 'suppress_next_btb_q') : null;
+    final btbValid = useBtb
+        ? List.generate(btbEntries, (i) => Logic(name: 'btb_valid_$i'))
+        : const <Logic>[];
+    final btbCnt = useBtb
+        ? List.generate(btbEntries, (i) => Logic(name: 'btb_cnt_$i', width: 2))
+        : const <Logic>[];
+    final btbRamWeSig = useBtb ? Logic(name: 'btb_ram_we') : null;
+    final btbRamWaddrSig =
+        useBtb ? Logic(name: 'btb_ram_waddr', width: btbAw) : null;
+    final btbRamWdataSig =
+        useBtb ? Logic(name: 'btb_ram_wdata', width: btbEntryWidth) : null;
+
     // External I-Cache fetch FSM (when useExtCache == true)
     final extIfStQ = Logic(name: 'ext_if_st_q', width: 2);
     final extIfAddrQ = Logic(name: 'ext_if_addr_q', width: 16);
@@ -409,6 +449,9 @@ class CpuCore extends Module {
     final exPcQ = Logic(name: 'ex_pc_q', width: 16);
     final exPcPlus1Q = Logic(name: 'ex_pc_plus1_q', width: 16);
     final exSlotQ = Logic(name: 'ex_slot_q');
+    final exPredTakenQ = useBtb ? Logic(name: 'ex_pred_taken_q') : null;
+    final exPredTargetQ =
+        useBtb ? Logic(name: 'ex_pred_target_q', width: 16) : null;
     final exOpQ = Logic(name: 'ex_op_q', width: 4);
     final exRrQ = Logic(name: 'ex_rr_q', width: 2);
     final exRlQ = Logic(name: 'ex_rl_q', width: 2);
@@ -417,14 +460,16 @@ class CpuCore extends Module {
     final exValRQ = Logic(name: 'ex_val_r_q', width: 16);
     final exValLQ = Logic(name: 'ex_val_l_q', width: 16);
     final exShadowLQ = Logic(name: 'ex_shadow_l_q', width: 16);
-    // Pre-selected adder operands & pure-FF WB->EX forwarding selects (1 LUT4 before CCU2C!)
+    // Pre-selected adder operands & pure-FF forwarding selects (1 LUT4 before adder!)
     final exAddAQ = Logic(name: 'ex_add_a_q', width: 16);
     final exAddBQ = Logic(name: 'ex_add_b_q', width: 16);
     final exFwdRQ = Logic(name: 'ex_fwd_r_q');
     final exFwdLQ = Logic(name: 'ex_fwd_l_q');
     final exFwdShadowLQ = Logic(name: 'ex_fwd_shadow_l_q');
     final exFwdAddAQ = Logic(name: 'ex_fwd_add_a_q');
-    final exFwdAddBQ = Logic(name: 'ex_fwd_add_b_q');
+    final exFwdAddBQ = use5Stage ? null : Logic(name: 'ex_fwd_add_b_q');
+    final exFwdAddBPosQ = use5Stage ? Logic(name: 'ex_fwd_add_b_pos_q') : null;
+    final exFwdAddBNegQ = use5Stage ? Logic(name: 'ex_fwd_add_b_neg_q') : null;
 
     // Pre-decoded EX control flags (pure FFs -> zero decode LUTs before ALU/stall!)
     final exUseRegLAsAddAQ = Logic(name: 'ex_use_regl_add_a_q');
@@ -449,7 +494,64 @@ class CpuCore extends Module {
     final exWbIdxQ = Logic(name: 'ex_wb_idx_q', width: 2);
     final exNeedsMemIdleQ = Logic(name: 'ex_needs_mem_idle_q');
 
-    // Stage 3 -> Stage 4 (EX/WB Pipeline Registers: unified single commit & forward source)
+    // Optional Stage 3 -> Stage 4 (EX -> BR/MEM Pipeline Registers, Track G.2)
+    // Decouples 16-bit EX adder from Port B launch, Branch/Flush fanout, and RF commit!
+    final mValidQ = use5Stage ? Logic(name: 'm_valid_q') : null;
+    final mWbEnQ = use5Stage ? Logic(name: 'm_wb_en_q') : null;
+    final mWbIdxQ = use5Stage ? Logic(name: 'm_wb_idx_q', width: 2) : null;
+    final mDataQ = use5Stage ? Logic(name: 'm_data_q', width: 16) : null;
+    final mDataInvQ = use5Stage ? Logic(name: 'm_data_inv_q', width: 16) : null;
+    final mXchgQ = (use5Stage && config.enableShadowRegs)
+        ? Logic(name: 'm_xchg_q')
+        : null;
+    final mShadowDataQ = (use5Stage && config.enableShadowRegs)
+        ? Logic(name: 'm_shadow_data_q', width: 16)
+        : null;
+    final mIsLoadQ = use5Stage ? Logic(name: 'm_is_load_q') : null;
+    final mIsStoreQ = use5Stage ? Logic(name: 'm_is_store_q') : null;
+    final mIsPushQ = use5Stage ? Logic(name: 'm_is_push_q') : null;
+    final mLoadDestQ =
+        use5Stage ? Logic(name: 'm_load_dest_q', width: 2) : null;
+    final mLoadDestMaskQ =
+        use5Stage ? Logic(name: 'm_load_dest_mask_q', width: 4) : null;
+    final mEffRQ = use5Stage ? Logic(name: 'm_eff_r_q', width: 16) : null;
+    final mEffLQ = use5Stage ? Logic(name: 'm_eff_l_q', width: 16) : null;
+    final mIsExtStoreQ =
+        (use5Stage && useExtCache) ? Logic(name: 'm_is_ext_store_q') : null;
+    final mBrMispredictQ =
+        use5Stage ? Logic(name: 'm_br_mispredict_q') : null;
+    final mBrTargetQ =
+        use5Stage ? Logic(name: 'm_br_target_q', width: 16) : null;
+    final mBrSlotQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_br_slot_q') : null;
+    final mIsTrapOrIllegalQ = (use5Stage && hasEpc)
+        ? Logic(name: 'm_is_trap_or_illegal_q')
+        : null;
+    final mPcPlus1Q =
+        (use5Stage && hasEpc) ? Logic(name: 'm_pc_plus1_q', width: 16) : null;
+    final mBtbUpdEnQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_en_q') : null;
+    final mBtbUpdIsBranchQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_is_br_q') : null;
+    final mBtbUpdTakenQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_taken_q') : null;
+    final mBtbUpdPredTakenQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_pred_q') : null;
+    final mBtbUpdTargetMismatchQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_tmis_q') : null;
+    final mBtbUpdIdxQ = (use5Stage && useBtb)
+        ? Logic(name: 'm_btb_upd_idx_q', width: btbAw)
+        : null;
+    final mBtbUpdTagQ = (use5Stage && useBtb)
+        ? Logic(name: 'm_btb_upd_tag_q', width: btbTagWidth)
+        : null;
+    final mBtbUpdSlotQ =
+        (use5Stage && useBtb) ? Logic(name: 'm_btb_upd_slot_q') : null;
+    final mBtbUpdTargetQ = (use5Stage && useBtb)
+        ? Logic(name: 'm_btb_upd_target_q', width: 16)
+        : null;
+
+    // Final Stage Pipeline Registers (WB: commits to architectural & shadow RF)
     final wbValidQ = Logic(name: 'wb_valid_q');
     final wbWbEnQ = Logic(name: 'wb_wb_en_q');
     final wbWbIdxQ = Logic(name: 'wb_wb_idx_q', width: 2);
@@ -477,25 +579,45 @@ class CpuCore extends Module {
     final memIsWait2 = memStQ.eq(Const(_memWait2, width: 2));
     final memIsWb = memIsWbQ;
 
-    // Pairwise 4-input LUT4s: h0, h1, h2 in Level 1 -> exHold in Level 2!
-    final loadHaz01 =
-        (exRegMaskQ[0] & memDestMaskQ[0]) | (exRegMaskQ[1] & memDestMaskQ[1]);
-    final loadHaz23 =
-        (exRegMaskQ[2] & memDestMaskQ[2]) | (exRegMaskQ[3] & memDestMaskQ[3]);
-    final memCtrlStall = memIsWb | (memBusy & exNeedsMemIdleQ);
+    // In 5-stage mode, a Load currently in Stage 4 (M) has not yet raised memBusyQ /
+    // memDestMaskQ, so we OR mLoadDestMaskQ into activeLoadMask and block exNeedsMemIdleQ
+    // on mIsLoadQ (plus external stores and EPC-sensitive ctrl-flow behind a store).
+    final activeLoadMask =
+        use5Stage ? (memDestMaskQ | mLoadDestMaskQ!) : memDestMaskQ;
+    final loadHaz01 = (exRegMaskQ[0] & activeLoadMask[0]) |
+        (exRegMaskQ[1] & activeLoadMask[1]);
+    final loadHaz23 = (exRegMaskQ[2] & activeLoadMask[2]) |
+        (exRegMaskQ[3] & activeLoadMask[3]);
+    final mPendingMemBlock = use5Stage
+        ? (mIsLoadQ! |
+            (useExtCache ? mIsExtStoreQ! : Const(0)) |
+            (mIsStoreQ! &
+                ((hasEpc ? exIsEretQ : Const(0)) |
+                    exIsTrapQ |
+                    exIllegalSlot1Q)))
+        : Const(0);
+    final memCtrlStall =
+        memIsWb | ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ);
     final exStall = loadHaz01 | loadHaz23 | memCtrlStall;
+
+    // In 5-stage mode, branch flush comes strictly from pure FF mBrMispredictQ!
+    final mBrFlush = use5Stage ? mBrMispredictQ! : Const(0);
 
     // Async Hardware Trap 14 (taken cleanly at a Slot-0 EX boundary when mem idle)
     final crossTrapTake = config.enableCrossTraps
-        ? (crossTrapReq & (~memBusy) & exValidQ & (~exSlotQ))
+        ? (crossTrapReq &
+            (~memBusy) &
+            (use5Stage ? ((~mIsLoadQ!) & (~mIsStoreQ!) & (~mBrFlush)) : Const(1)) &
+            exValidQ &
+            (~exSlotQ))
         : Const(0);
     extTrapAckOut <= crossTrapTake;
 
     // exHold is strictly 2 LUT4 levels from pure FFs (ZERO crossTrap/flush!)
     final exHold = exValidQ & exStall;
-    final exFire = exValidQ & (~exStall) & (~crossTrapTake);
-    // When memBusy == 0 (_memIdle), memIsWb == 0 and memDestMaskQ == 0, so
-    // exStall is identically 0 -> bypasses exStall off _memIdle and exTakeBranch!
+    final exFire = exValidQ & (~exStall) & (~crossTrapTake) & (~mBrFlush);
+    // When memBusy == 0 (_memIdle) in 4-stage mode, memIsWb == 0 and memDestMaskQ == 0,
+    // so exStall is identically 0 -> bypasses exStall off _memIdle and exTakeBranch!
     final exFireIdle = exValidQ & (~crossTrapTake);
 
     // Pulse UART RX Pop on the exact cycle Port B latches a valid rxData
@@ -514,13 +636,20 @@ class CpuCore extends Module {
     }
 
     // =========================================================================
-    // Stage 3 (EX): Pure-FF WB->EX Forwarding + 16-bit ALU + Branch Resolution
+    // Stage 3 (EX): Pure-FF Single-Source Forwarding + 16-bit ALU + Branch Eval
+    //   - 4-stage: forwards from wbDataQ (Stage 4 WB)
+    //   - 5-stage: forwards from mDataQ  (Stage 4 BR/MEM), with mDataInvQ pre-inverted!
     // =========================================================================
+    final exFwdSrcData = use5Stage ? mDataQ! : wbDataQ;
+    final exFwdSrcShadow = use5Stage
+        ? (config.enableShadowRegs ? mShadowDataQ! : mDataQ!)
+        : wbShadowDataQ;
     final wbFwdValid = wbValidQ & wbWbEnQ;
-    final effR = mux(exFwdRQ, wbDataQ, exValRQ);
-    final effL = mux(exFwdLQ, wbDataQ, exValLQ);
+    final mFwdValid = use5Stage ? (mValidQ! & mWbEnQ!) : Const(0);
+    final effR = mux(exFwdRQ, exFwdSrcData, exValRQ);
+    final effL = mux(exFwdLQ, exFwdSrcData, exValLQ);
     final effShadowL = config.enableShadowRegs
-        ? mux(exFwdShadowLQ, wbShadowDataQ, exShadowLQ)
+        ? mux(exFwdShadowLQ, exFwdSrcShadow, exShadowLQ)
         : effL;
     final effEpc = hasEpc
         ? mux(portBEn & portBWe & isMmioEpc, portBWdata, epcQ)
@@ -531,19 +660,25 @@ class CpuCore extends Module {
     Logic rotr1(Logic v) => [v[0], v.slice(15, 1)].swizzle();
     Logic asr1(Logic v) => [v[15], v.slice(15, 1)].swizzle();
 
-    // Unified 16-bit Add/Sub Carry Chain: strictly ONE LUT4 level before CCU2C!
-    // (exFwdAddAQ, exFwdAddBQ, exArithSubQ, exAddAQ, exAddBQ, wbDataQ are ALL pure FFs!)
-    final addA = mux(exFwdAddAQ, wbDataQ, exAddAQ);
-    final addBInv = mux(
-      exFwdAddBQ,
-      mux(exArithSubQ, ~wbDataQ, wbDataQ),
-      exAddBQ,
-    );
+    // Unified 16-bit Add/Sub Carry Chain: strictly ONE mux level before adder!
+    // In 5-stage mode, pre-inverted mDataInvQ removes the inverter + sub-mux before bit 0.
+    final addA = mux(exFwdAddAQ, exFwdSrcData, exAddAQ);
+    final addBInv = use5Stage
+        ? mux(
+            exFwdAddBPosQ!,
+            mDataQ!,
+            mux(exFwdAddBNegQ!, mDataInvQ!, exAddBQ),
+          )
+        : mux(
+            exFwdAddBQ!,
+            mux(exArithSubQ, ~wbDataQ, wbDataQ),
+            exAddBQ,
+          );
     final arithSum17 =
         [addA, exArithSubQ].swizzle() + [addBInv, exArithSubQ].swizzle();
     final arithRes = arithSum17.slice(16, 1);
 
-    // Fast (non-adder) EX results computed in parallel with CCU2C
+    // Fast (non-adder) EX results computed in parallel with 16-bit adder
     final isExLdReg = exOpQ.eq(Const(MicroRISC4Constants.opLdReg, width: 4));
     final isExLdImm4 = exOpQ.eq(Const(MicroRISC4Constants.opLdImm4, width: 4));
     final isExOr = exOpQ.eq(Const(MicroRISC4Constants.opOr, width: 4));
@@ -595,7 +730,7 @@ class CpuCore extends Module {
       ),
     );
 
-    // Late-select WB data: arithRes passes through strictly ONE 2:1 mux into wbDataQ!
+    // Late-select Stage-4 result: arithRes passes through strictly ONE 2:1 mux!
     final crossTrapClobbersR0 = hasEpc ? Const(0) : crossTrapTake;
     final nonArithWbData = mux(
       memIsWb,
@@ -608,7 +743,7 @@ class CpuCore extends Module {
       nonArithWbData,
     );
 
-    // Next-cycle WB metadata (used in ID/EX to pre-compute pure-FF forwarding flags!)
+    // Next-cycle Stage-4 (M in 5-stage, WB in 4-stage) forwarding metadata
     final nextWbEn = memIsWb | crossTrapClobbersR0 | (exFire & exWbEnQ);
     final nextWbIdx = mux(
       memIsWb,
@@ -623,23 +758,20 @@ class CpuCore extends Module {
             (~exIllegalSlot1Q))
         : Const(0);
 
-    // Branch / Jump / Trap / ERET Resolution in EX (every branch has exNeedsMemIdleQ=1,
-    // so memBusy==0 guarantees exStall==0 -> zero loadHazard path into flush!)
+    // Branch / Jump / Trap / ERET Resolution & BTB Misprediction Check in EX
     final effLZero = effL.eq(Const(0, width: 16));
     final exIsEretFire = hasEpc ? exIsEretQ : Const(0);
-    final exTakeBranch = exFireIdle &
-        (~memBusy) &
-        (exIllegalSlot1Q |
-            exIsEretFire |
-            exIsJmpQ |
-            exIsLinkQ |
-            exIsTrapQ |
-            (exIsJmpZQ & effLZero) |
-            (exIsJmpMQ & effL[15]));
-    final flush = crossTrapTake | exTakeBranch;
+    final exIsSpecialRedirect = exIllegalSlot1Q | exIsEretFire | exIsTrapQ;
+    final exIsBtbBranch = exIsJmpQ | exIsLinkQ | exIsJmpZQ | exIsJmpMQ;
+    final exActualTaken = exIsSpecialRedirect |
+        exIsJmpQ |
+        exIsLinkQ |
+        (exIsJmpZQ & effLZero) |
+        (exIsJmpMQ & effL[15]);
 
     final exTrapTarget = computeTrapTarget(effL.slice(3, 0));
     final crossTrapTarget = computeTrapTarget(crossTrapNum);
+    final exRegBranchTarget = mux(exIsJmpZQ | exIsJmpMQ, effR, effL);
     final exBranchTarget = mux(
       exIllegalSlot1Q,
       trapAlignFaultConst,
@@ -649,14 +781,74 @@ class CpuCore extends Module {
         mux(
           exIsTrapQ,
           exTrapTarget,
-          mux(exIsJmpZQ | exIsJmpMQ, effR, effL),
+          exRegBranchTarget,
         ),
       ),
     );
-    final redirectTarget =
-        mux(crossTrapTake, crossTrapTarget, exBranchTarget);
 
-    // External SDRAM-cached store detector (checks effR BEFORE 16-bit CCU2C!)
+    // When BTB is enabled, compare actual (taken, target) against predicted:
+    //   - pred=1, actual=0 at slot 0 non-PUSH8 -> redirect to (exPcQ, slot 1)!
+    //   - pred=1, actual=0 at slot 1 or PUSH8  -> redirect to (exPcPlus1Q, slot 0)
+    //   - pred=0, actual=1 (or target mismatch)-> redirect to (exBranchTarget, slot 0)
+    final exTargetMismatch =
+        useBtb ? (~exRegBranchTarget.eq(exPredTargetQ!)) : Const(0);
+    final exMispredict = useBtb
+        ? (exIsSpecialRedirect |
+            (exActualTaken ^ exPredTakenQ!) |
+            (exActualTaken & exPredTakenQ & exTargetMismatch))
+        : exActualTaken;
+    final exFallthroughSlot = (~exSlotQ) & (~exIsPush8Q);
+    final exFallthroughTarget =
+        mux(exFallthroughSlot, exPcQ, exPcPlus1Q);
+    final exRedirectTarget = useBtb
+        ? mux(exActualTaken, exBranchTarget, exFallthroughTarget)
+        : exBranchTarget;
+    final exRedirectSlot =
+        useBtb ? ((~exActualTaken) & exFallthroughSlot) : Const(0);
+
+    // 4-stage resolves flush/redirect combinationally in EX;
+    // 5-stage registers exMispredict/exRedirectTarget into pure FFs for Stage 4 (BR/MEM)!
+    final exTakeBranch = exFireIdle & (~memBusy) & exMispredict;
+    final flush = use5Stage
+        ? (mBrFlush | crossTrapTake)
+        : (crossTrapTake | exTakeBranch);
+    final redirectTarget = use5Stage
+        ? mux(crossTrapTake, crossTrapTarget, mBrTargetQ!)
+        : mux(crossTrapTake, crossTrapTarget, exRedirectTarget);
+    final redirectSlot = useBtb
+        ? (use5Stage
+            ? ((~crossTrapTake) & mBrSlotQ!)
+            : ((~crossTrapTake) & exRedirectSlot))
+        : Const(0);
+
+    // BTB update controls (from Stage 4 pure FFs in 5-stage, or EX in 4-stage)
+    final btbUpdEn = useBtb
+        ? (use5Stage
+            ? mBtbUpdEnQ!
+            : (exFireIdle & (~memBusy) & (exIsBtbBranch | exPredTakenQ!)))
+        : Const(0);
+    final btbUpdIsBranch =
+        useBtb ? (use5Stage ? mBtbUpdIsBranchQ! : exIsBtbBranch) : Const(0);
+    final btbUpdTaken =
+        useBtb ? (use5Stage ? mBtbUpdTakenQ! : exActualTaken) : Const(0);
+    final btbUpdPredTaken =
+        useBtb ? (use5Stage ? mBtbUpdPredTakenQ! : exPredTakenQ!) : Const(0);
+    final btbUpdTargetMismatch = useBtb
+        ? (use5Stage ? mBtbUpdTargetMismatchQ! : exTargetMismatch)
+        : Const(0);
+    final btbUpdIdx = useBtb
+        ? (use5Stage ? mBtbUpdIdxQ! : exPcQ.slice(btbAw - 1, 0))
+        : Const(0, width: btbAw);
+    final btbUpdTag = useBtb
+        ? (use5Stage ? mBtbUpdTagQ! : exPcQ.slice(btbTagHi, btbAw))
+        : Const(0, width: btbTagWidth);
+    final btbUpdSlot =
+        useBtb ? (use5Stage ? mBtbUpdSlotQ! : exSlotQ) : Const(0);
+    final btbUpdTarget = useBtb
+        ? (use5Stage ? mBtbUpdTargetQ! : exRegBranchTarget)
+        : Const(0, width: 16);
+
+    // External SDRAM-cached store detector (checks effR BEFORE 16-bit adder!)
     final isExtPoke = useExtCache ? isExtAddr(effR) : Const(0);
     final isExtPredec = useExtCache
         ? (isExtAddr(effR) | effR.eq(Const(0, width: 16)))
@@ -666,7 +858,7 @@ class CpuCore extends Module {
         : Const(0);
 
     // =========================================================================
-    // Stage 1 (IF) & Stage 2 (ID/RF): 8-Entry Prefetch Queue + Pure-FF FWFT Head
+    // Stage 1 (IF) & Stage 2 (ID/RF): Prefetch Queue + Optional IF-BTB
     // =========================================================================
     final iqEmpty = iqCntQ.eq(Const(0, width: iqCw));
     final iqNotEmpty = ~iqEmpty;
@@ -675,9 +867,50 @@ class CpuCore extends Module {
     //   depth=4 (latency=1) -> < 2 (<=1 + up to 2 in-flight + 1 new = 4 <= 4)
     final iqHasRoom = (~iqCntQ[iqAw - 1]) & (~iqCntQ[iqAw]);
 
+    // Compact IF-BTB Lookup (1W1R DPR16X4 / AsicSmallRam + valid/2-bit cnt FFs)
+    Logic btbHit = Const(0);
+    Logic btbRdSlot = Const(0);
+    Logic btbRdTarget = Const(0, width: 16);
+    if (useBtb) {
+      final btbRdIdx = portAAddr.slice(btbAw - 1, 0);
+      btbRamWeSig! <=
+          (btbUpdEn &
+              btbUpdIsBranch &
+              btbUpdTaken &
+              ((~btbUpdPredTaken) | btbUpdTargetMismatch));
+      btbRamWaddrSig! <= btbUpdIdx;
+      btbRamWdataSig! <= [btbUpdTarget, btbUpdSlot, btbUpdTag].swizzle();
+      final btbRamRdata = MemoryFactory.createSmallRam(
+        target: config.memoryTarget,
+        clk: clk,
+        waddr: btbRamWaddrSig,
+        wdata: btbRamWdataSig,
+        we: btbRamWeSig,
+        raddr: btbRdIdx,
+        addrWidth: btbAw,
+        dataWidth: btbEntryWidth,
+        name: '${name}_btb_ram',
+      );
+      final btbRdTag = btbRamRdata.slice(btbTagWidth - 1, 0);
+      btbRdSlot = btbRamRdata[btbTagWidth];
+      btbRdTarget =
+          btbRamRdata.slice(btbTagWidth + 16, btbTagWidth + 1);
+      final btbRdValid = _muxTree(btbRdIdx, btbValid);
+      final btbRdTaken = _muxTree(btbRdIdx, [for (final c in btbCnt) c[1]]);
+      btbHit = (~suppressNextBtbQ!) &
+          btbRdValid &
+          btbRdTaken &
+          btbRdTag.eq(portAAddr.slice(btbTagHi, btbAw));
+    }
+    final btbFetchBundle =
+        useBtb ? [btbHit, btbRdSlot, btbRdTarget].swizzle() : null;
+
     // Note: If(flush, ...) directly clears iqCntQ/iqWrPtrQ/iqRdPtrQ/idValidQ,
     // so paRespValid/icRespPush/idAdvance/iqPop do NOT need ~flush in their cones!
     final paRespValid = config.memReadLatency == 2 ? paV2Q : paV1Q;
+    final paRespPred = useBtb
+        ? (config.memReadLatency == 2 ? paPred2Q! : paPred1Q!)
+        : null;
     final extIfIsIdle = extIfStQ.eq(Const(_extIfIdle, width: 2));
     final extIfIsReq = extIfStQ.eq(Const(_extIfReq, width: 2));
     final extIfIsWait = extIfStQ.eq(Const(_extIfWait, width: 2));
@@ -688,6 +921,9 @@ class CpuCore extends Module {
     final ifPushValid = paRespValid | icRespPush;
     final ifPushData =
         useExtCache ? mux(icRespPush, icRespDataIn, portARdata) : portARdata;
+    final ifPushPred = useBtb
+        ? (useExtCache ? mux(icRespPush, extIfPredQ!, paRespPred!) : paRespPred!)
+        : null;
 
     // 8x16 1W1R Backing Prefetch Queue (DPR16X4 on ECP5, pure flop regfile on ASIC)
     final iqPushSig = Logic(name: 'iq_push');
@@ -702,6 +938,19 @@ class CpuCore extends Module {
       dataWidth: 16,
       name: '${name}_iq_ram',
     );
+    final iqPredRdata = useBtb
+        ? MemoryFactory.createSmallRam(
+            target: config.memoryTarget,
+            clk: clk,
+            waddr: iqWrPtrQ,
+            wdata: ifPushPred!,
+            we: iqPushSig,
+            raddr: iqRdPtrQ,
+            addrWidth: iqAw,
+            dataWidth: 18,
+            name: '${name}_iq_pred_ram',
+          )
+        : null;
 
     // ID decodes strictly from pure flip-flop idWordQ (ZERO DPR16X4 on ID path!)
     final idAdvance = idValidQ & (~exHold);
@@ -756,7 +1005,10 @@ class CpuCore extends Module {
 
     // FWFT refill control for idWordQ / iqRam:
     // bypassDirect & iqPush depend ONLY on pure IF FFs (ZERO EX/exHold path into DPR16X4.WRE!)
-    final idConsumesWord = idSlotQ | idIsPush8;
+    final idInstPredTaken = useBtb
+        ? (idPredTakenQ! & (idSlotQ.eq(idPredSlotQ!) | idIsPush8))
+        : Const(0);
+    final idConsumesWord = idSlotQ | idIsPush8 | idInstPredTaken;
     final idWordDone = idAdvance & idConsumesWord;
     final idNeedsRefill = (~idValidQ) | idWordDone;
     final bypassDirect = (~idValidQ) & iqEmpty & ifPushValid;
@@ -773,8 +1025,11 @@ class CpuCore extends Module {
     final idIsStore = (~idIllegalSlot1) & (idIsPoke | idIsPush);
     final idIsCtrlFlow =
         idIsJmpZ | idIsJmpM | (idIsSpecial & (~idIsPush8)) | idIsEret;
-    final idNeedsMemIdle =
-        idIllegalSlot1 | idIsLoad | idIsStore | idIsCtrlFlow;
+    final idNeedsMemIdle = idIllegalSlot1 |
+        idIsLoad |
+        idIsStore |
+        idIsCtrlFlow |
+        (useBtb ? idInstPredTaken : Const(0));
 
     // Register Usage Flags for Exact Load-Use & WAW Interlock
     final idUsesR = (~idIllegalSlot1) &
@@ -822,7 +1077,7 @@ class CpuCore extends Module {
             (idWbEn & idWbIdx.eq(Const(k, width: 2))),
     ].swizzle();
 
-    // Balanced 4:1 Register-File Read Muxes + Pure-FF WB->ID Bypass
+    // Balanced 4:1 Register-File Read Muxes + Pure-FF M->ID & WB->ID Bypass
     Logic getReg(Logic idx) => mux(
           idx[1],
           mux(idx[0], r[3], r[2]),
@@ -833,12 +1088,22 @@ class CpuCore extends Module {
           mux(idx[0], shadowR[3], shadowR[2]),
           mux(idx[0], shadowR[1], shadowR[0]),
         );
-    final idRegR = mux(wbFwdValid & wbWbIdxQ.eq(idRr), wbDataQ, getReg(idRr));
-    final idRegL = mux(wbFwdValid & wbWbIdxQ.eq(idRl), wbDataQ, getReg(idRl));
-    final idShadowL = config.enableShadowRegs
+    final idRegRWb = mux(wbFwdValid & wbWbIdxQ.eq(idRr), wbDataQ, getReg(idRr));
+    final idRegLWb = mux(wbFwdValid & wbWbIdxQ.eq(idRl), wbDataQ, getReg(idRl));
+    final idRegR = use5Stage
+        ? mux(mFwdValid & mWbIdxQ!.eq(idRr), mDataQ!, idRegRWb)
+        : idRegRWb;
+    final idRegL = use5Stage
+        ? mux(mFwdValid & mWbIdxQ!.eq(idRl), mDataQ!, idRegLWb)
+        : idRegLWb;
+    final idShadowLWb = config.enableShadowRegs
         ? mux(wbValidQ & wbXchgQ & wbWbIdxQ.eq(idRl), wbShadowDataQ,
             getShadowReg(idRl))
         : Const(0, width: 16);
+    final idShadowL = (use5Stage && config.enableShadowRegs)
+        ? mux(mValidQ! & mXchgQ! & mWbIdxQ!.eq(idRl), mShadowDataQ!,
+            idShadowLWb)
+        : idShadowLWb;
 
     // Pre-selected adder operands & pure-FF forwarding flags latched into ID/EX
     final idAddA = mux(idUseRegLAsAddA, idRegL, idRegR);
@@ -850,12 +1115,16 @@ class CpuCore extends Module {
     final idFwdShadowL = nextWbXchg & nextWbIdx.eq(idRl);
     final idFwdAddA = nextWbEn & nextWbIdx.eq(idAddAIdx);
     final idFwdAddB = (~idUseOneAsAddB) & nextWbEn & nextWbIdx.eq(idRl);
+    final idFwdAddBPos = idFwdAddB & (~idArithSub);
+    final idFwdAddBNeg = idFwdAddB & idArithSub;
     final exAddAIdx = mux(exUseRegLAsAddAQ, exRlQ, exRrQ);
 
     // IF Address Sequencing Helpers (zero +1 adder on flush!)
     final portAAddrPlus1 = portAAddr + 1;
+    final nextPortAAddr =
+        useBtb ? mux(btbHit, btbRdTarget, portAAddrPlus1) : portAAddrPlus1;
     final isExtPortA = useExtCache ? isExtAddr(portAAddr) : Const(0);
-    final isExtPortAPlus1 = useExtCache ? isExtAddr(portAAddrPlus1) : Const(0);
+    final isExtNextPortA = useExtCache ? isExtAddr(nextPortAAddr) : Const(0);
     final isExtRedirect = useExtCache ? isExtAddr(redirectTarget) : Const(0);
     final localInFlight = portAEn |
         paV1Q |
@@ -879,6 +1148,17 @@ class CpuCore extends Module {
       portAEn: Const(0, width: 1),
       paV1Q: Const(0, width: 1),
       if (config.memReadLatency == 2) paV2Q: Const(0, width: 1),
+      if (useBtb) paPred1Q!: Const(0, width: 18),
+      if (useBtb && config.memReadLatency == 2) paPred2Q!: Const(0, width: 18),
+      if (useBtb && useExtCache) extIfPredQ!: Const(0, width: 18),
+      if (useBtb) idPredTakenQ!: Const(0, width: 1),
+      if (useBtb) idPredSlotQ!: Const(0, width: 1),
+      if (useBtb) idPredTargetQ!: Const(0, width: 16),
+      if (useBtb) suppressNextBtbQ!: Const(0, width: 1),
+      if (useBtb)
+        for (final v in btbValid) v: Const(0, width: 1),
+      if (useBtb)
+        for (final c in btbCnt) c: Const(0, width: 2),
       iqWrPtrQ: Const(0, width: iqAw),
       iqRdPtrQ: Const(0, width: iqAw),
       iqCntQ: Const(0, width: iqCw),
@@ -894,6 +1174,8 @@ class CpuCore extends Module {
       exPcQ: trapTableBaseConst,
       exPcPlus1Q: Const((config.trapTableBase + 1) & 0xFFFF, width: 16),
       exSlotQ: Const(0, width: 1),
+      if (useBtb) exPredTakenQ!: Const(0, width: 1),
+      if (useBtb) exPredTargetQ!: Const(0, width: 16),
       exOpQ: Const(0, width: 4),
       exRrQ: Const(0, width: 2),
       exRlQ: Const(0, width: 2),
@@ -908,7 +1190,9 @@ class CpuCore extends Module {
       exFwdLQ: Const(0, width: 1),
       if (config.enableShadowRegs) exFwdShadowLQ: Const(0, width: 1),
       exFwdAddAQ: Const(0, width: 1),
-      exFwdAddBQ: Const(0, width: 1),
+      if (!use5Stage) exFwdAddBQ!: Const(0, width: 1),
+      if (use5Stage) exFwdAddBPosQ!: Const(0, width: 1),
+      if (use5Stage) exFwdAddBNegQ!: Const(0, width: 1),
       exUseRegLAsAddAQ: Const(0, width: 1),
       exUseOneAsAddBQ: Const(0, width: 1),
       exArithSubQ: Const(0, width: 1),
@@ -929,8 +1213,36 @@ class CpuCore extends Module {
       exWbEnQ: Const(0, width: 1),
       exWbIdxQ: Const(0, width: 2),
       exNeedsMemIdleQ: Const(0, width: 1),
+      // Optional Stage 4 (BR/MEM) pipeline registers (mDataQ/mDataInvQ/mShadowDataQ
+      // omit sync-reset just like wbDataQ to keep 1 single mux after the 16-bit adder!)
+      if (use5Stage) mValidQ!: Const(0, width: 1),
+      if (use5Stage) mWbEnQ!: Const(0, width: 1),
+      if (use5Stage) mWbIdxQ!: Const(0, width: 2),
+      if (use5Stage && config.enableShadowRegs) mXchgQ!: Const(0, width: 1),
+      if (use5Stage) mIsLoadQ!: Const(0, width: 1),
+      if (use5Stage) mIsStoreQ!: Const(0, width: 1),
+      if (use5Stage) mIsPushQ!: Const(0, width: 1),
+      if (use5Stage) mLoadDestQ!: Const(0, width: 2),
+      if (use5Stage) mLoadDestMaskQ!: Const(0, width: 4),
+      if (use5Stage) mEffRQ!: Const(0, width: 16),
+      if (use5Stage) mEffLQ!: Const(0, width: 16),
+      if (use5Stage && useExtCache) mIsExtStoreQ!: Const(0, width: 1),
+      if (use5Stage) mBrMispredictQ!: Const(0, width: 1),
+      if (use5Stage) mBrTargetQ!: trapTableBaseConst,
+      if (use5Stage && useBtb) mBrSlotQ!: Const(0, width: 1),
+      if (use5Stage && hasEpc) mIsTrapOrIllegalQ!: Const(0, width: 1),
+      if (use5Stage && hasEpc) mPcPlus1Q!: Const(0, width: 16),
+      if (use5Stage && useBtb) mBtbUpdEnQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdIsBranchQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdTakenQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdPredTakenQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdTargetMismatchQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdIdxQ!: Const(0, width: btbAw),
+      if (use5Stage && useBtb) mBtbUpdTagQ!: Const(0, width: btbTagWidth),
+      if (use5Stage && useBtb) mBtbUpdSlotQ!: Const(0, width: 1),
+      if (use5Stage && useBtb) mBtbUpdTargetQ!: Const(0, width: 16),
       // WB stage registers (wbDataQ / wbShadowDataQ are gated by wbValidQ/wbWbEnQ/exFwd*Q
-      // which all reset to 0, avoiding a sync-reset LUT after the 16-bit CCU2C adder!)
+      // which all reset to 0, avoiding a sync-reset LUT after the 16-bit adder!)
       wbValidQ: Const(0, width: 1),
       wbWbEnQ: Const(0, width: 1),
       wbWbIdxQ: Const(0, width: 2),
@@ -955,7 +1267,7 @@ class CpuCore extends Module {
       txStrobe < 0,
 
       // =======================================================================
-      // Stage 4 (WB): Commit Architectural & Shadow Register File (1 LUT4!)
+      // Final Stage (WB): Commit Architectural & Shadow Register File (1 LUT4!)
       // =======================================================================
       If(wbValidQ & wbWbEnQ, then: [
         ..._writeReg(r, wbWbIdxQ, wbDataQ),
@@ -970,76 +1282,217 @@ class CpuCore extends Module {
         If(crossTrapTake, then: [
           epcQ < exPcQ,
         ], orElse: [
-          If(exFire & (exIllegalSlot1Q | exIsTrapQ), then: [
-            epcQ < exPcPlus1Q,
-          ], orElse: [
-            If(portBEn & portBWe & isMmioEpc, then: [
-              epcQ < portBWdata,
-            ]),
-          ]),
+          If(
+            use5Stage
+                ? mIsTrapOrIllegalQ!
+                : (exFire & (exIllegalSlot1Q | exIsTrapQ)),
+            then: [
+              epcQ < (use5Stage ? mPcPlus1Q! : exPcPlus1Q),
+            ],
+            orElse: [
+              If(portBEn & portBWe & isMmioEpc, then: [
+                epcQ < portBWdata,
+              ]),
+            ],
+          ),
         ]),
 
       // =======================================================================
-      // Stage 3 -> Stage 4 (EX / MEM -> WB Pipeline Latch, 1 LUT4 after CCU2C!)
+      // Stage 3 -> Stage 4 (-> Stage 5 in 5-stage mode) Pipeline Latches
       // =======================================================================
-      wbValidQ < (memIsWb | crossTrapClobbersR0 | exFire),
-      wbWbEnQ < nextWbEn,
-      wbWbIdxQ < nextWbIdx,
-      wbDataQ < nextWbData,
-      if (config.enableShadowRegs) wbXchgQ < nextWbXchg,
-      if (config.enableShadowRegs) wbShadowDataQ < effL,
+      if (use5Stage) ...[
+        // Stage 4 (M) -> Stage 5 (WB) pure-FF advance
+        wbValidQ < mValidQ!,
+        wbWbEnQ < mWbEnQ!,
+        wbWbIdxQ < mWbIdxQ!,
+        wbDataQ < mDataQ!,
+        if (config.enableShadowRegs) wbXchgQ < mXchgQ!,
+        if (config.enableShadowRegs) wbShadowDataQ < mShadowDataQ!,
+
+        // Stage 3 (EX / memIsWb / crossTrap) -> Stage 4 (BR/MEM) latch
+        mValidQ < (memIsWb | crossTrapClobbersR0 | exFire),
+        mWbEnQ < nextWbEn,
+        mWbIdxQ < nextWbIdx,
+        mDataQ < nextWbData,
+        mDataInvQ! < ~nextWbData,
+        if (config.enableShadowRegs) mXchgQ! < nextWbXchg,
+        if (config.enableShadowRegs) mShadowDataQ! < effL,
+
+        // Port B & Branch control registered cleanly for Stage 4 (BR/MEM)
+        mIsLoadQ! < (exFire & exIsLoadQ),
+        mIsStoreQ! < (exFire & exIsStoreQ),
+        mIsPushQ! < exIsPushQ,
+        mLoadDestQ! < exRrQ,
+        mLoadDestMaskQ! <
+            mux(
+              exFire & exIsLoadQ,
+              [
+                exRrQ.eq(Const(3, width: 2)),
+                exRrQ.eq(Const(2, width: 2)),
+                exRrQ.eq(Const(1, width: 2)),
+                exRrQ.eq(Const(0, width: 2)),
+              ].swizzle(),
+              Const(0, width: 4),
+            ),
+        mEffRQ! < effR,
+        mEffLQ! < effL,
+        if (useExtCache) mIsExtStoreQ! < (exFire & exIsStoreQ & exIsExtStore),
+        mBrMispredictQ! < (exFire & exMispredict),
+        mBrTargetQ! < exRedirectTarget,
+        if (useBtb) mBrSlotQ! < exRedirectSlot,
+        if (hasEpc)
+          mIsTrapOrIllegalQ! < (exFire & (exIllegalSlot1Q | exIsTrapQ)),
+        if (hasEpc) mPcPlus1Q! < exPcPlus1Q,
+        if (useBtb) ...[
+          mBtbUpdEnQ! < (exFire & (exIsBtbBranch | exPredTakenQ!)),
+          mBtbUpdIsBranchQ! < exIsBtbBranch,
+          mBtbUpdTakenQ! < exActualTaken,
+          mBtbUpdPredTakenQ! < exPredTakenQ!,
+          mBtbUpdTargetMismatchQ! < exTargetMismatch,
+          mBtbUpdIdxQ! < exPcQ.slice(btbAw - 1, 0),
+          mBtbUpdTagQ! < exPcQ.slice(btbTagHi, btbAw),
+          mBtbUpdSlotQ! < exSlotQ,
+          mBtbUpdTargetQ! < exRegBranchTarget,
+        ],
+      ] else ...[
+        // 4-stage: Stage 3 (EX / MEM) -> Stage 4 (WB) Pipeline Latch
+        wbValidQ < (memIsWb | crossTrapClobbersR0 | exFire),
+        wbWbEnQ < nextWbEn,
+        wbWbIdxQ < nextWbIdx,
+        wbDataQ < nextWbData,
+        if (config.enableShadowRegs) wbXchgQ < nextWbXchg,
+        if (config.enableShadowRegs) wbShadowDataQ < effL,
+      ],
+
+      // Compact BTB Valid + 2-Bit Saturating Counter Updates (Track G.2)
+      if (useBtb)
+        for (var k = 0; k < btbEntries; k++)
+          If(btbUpdEn & btbUpdIdx.eq(Const(k, width: btbAw)), then: [
+            If(btbUpdIsBranch, then: [
+              If(btbUpdTaken, then: [
+                btbValid[k] < 1,
+                btbCnt[k] <
+                    mux(
+                      btbUpdPredTaken,
+                      Const(3, width: 2), // saturate to strong taken (2'b11)
+                      Const(2, width: 2), // allocate / promote to weak taken (2'b10)
+                    ),
+              ], orElse: [
+                If(btbUpdPredTaken, then: [
+                  btbCnt[k] <
+                      mux(
+                        btbCnt[k].eq(Const(3, width: 2)),
+                        Const(2, width: 2), // 11 -> 10 (keeps loop re-entry predicted!)
+                        Const(1, width: 2), // 10 -> 01 (demote to weak not-taken)
+                      ),
+                ]),
+              ]),
+            ], orElse: [
+              // Stale non-branch BTB hit (e.g. self-modifying code) -> invalidate
+              If(btbUpdPredTaken, then: [
+                btbValid[k] < 0,
+                btbCnt[k] < Const(0, width: 2),
+              ]),
+            ]),
+          ]),
 
       // =======================================================================
       // Parallel Non-Blocking Port B Memory / MMIO / DCache State Machine
+      //   - 4-stage: launches from EX (arithRes for PUSH)
+      //   - 5-stage: launches strictly from Stage 4 pure FFs (ZERO EX adder!)
       // =======================================================================
       Case(memStQ, [
         CaseItem(Const(_memIdle, width: 2), [
-          If(exFireIdle & exIsLoadQ, then: [
-            portBAddr < effL,
-            portBWe < 0,
-            portBEn < 1,
-            memDestQ < exRrQ,
-            memDestMaskQ < [
-              exRrQ.eq(Const(3, width: 2)),
-              exRrQ.eq(Const(2, width: 2)),
-              exRrQ.eq(Const(1, width: 2)),
-              exRrQ.eq(Const(0, width: 2)),
-            ].swizzle(),
-            if (useExtCache) memIsExtWrQ < 0,
-            memStQ < Const(_memWait1, width: 2),
-            memBusyQ < 1,
-            memIsWbQ < 0,
-          ], orElse: [
-            If(exFireIdle & exIsStoreQ, then: [
-              portBAddr < mux(exIsPushQ, arithRes, effR),
-              portBWdata < effL,
-              portBWe < 1,
-              portBEn < 1,
-              if (config.enableUart)
-                If(
-                  mux(
-                    exIsPushQ,
-                    effR.eq(Const(0x0010, width: 16)),
-                    effR.eq(Const(MicroRISC4Constants.addrUartTx, width: 16)),
-                  ),
-                  then: [
-                    txData < effL.slice(7, 0),
-                    txStrobe < 1,
-                  ],
-                ),
-              if (useExtCache)
-                If(exIsExtStore, then: [
-                  memIsExtWrQ < 1,
-                  memDestMaskQ < Const(0, width: 4),
-                  memStQ < Const(_memWait1, width: 2),
-                  memBusyQ < 1,
-                  memIsWbQ < 0,
-                ]),
-            ], orElse: [
-              portBEn < 0,
+          if (use5Stage)
+            If(mIsLoadQ!, then: [
+              portBAddr < mEffLQ!,
               portBWe < 0,
+              portBEn < 1,
+              memDestQ < mLoadDestQ!,
+              memDestMaskQ < mLoadDestMaskQ!,
+              if (useExtCache) memIsExtWrQ < 0,
+              memStQ < Const(_memWait1, width: 2),
+              memBusyQ < 1,
+              memIsWbQ < 0,
+            ], orElse: [
+              If(mIsStoreQ!, then: [
+                portBAddr < mux(mIsPushQ!, mDataQ!, mEffRQ!),
+                portBWdata < mEffLQ!,
+                portBWe < 1,
+                portBEn < 1,
+                if (config.enableUart)
+                  If(
+                    mux(
+                      mIsPushQ!,
+                      mEffRQ!.eq(Const(0x0010, width: 16)),
+                      mEffRQ!.eq(
+                          Const(MicroRISC4Constants.addrUartTx, width: 16)),
+                    ),
+                    then: [
+                      txData < mEffLQ!.slice(7, 0),
+                      txStrobe < 1,
+                    ],
+                  ),
+                if (useExtCache)
+                  If(mIsExtStoreQ!, then: [
+                    memIsExtWrQ < 1,
+                    memDestMaskQ < Const(0, width: 4),
+                    memStQ < Const(_memWait1, width: 2),
+                    memBusyQ < 1,
+                    memIsWbQ < 0,
+                  ]),
+              ], orElse: [
+                portBEn < 0,
+                portBWe < 0,
+              ]),
+            ])
+          else
+            If(exFireIdle & exIsLoadQ, then: [
+              portBAddr < effL,
+              portBWe < 0,
+              portBEn < 1,
+              memDestQ < exRrQ,
+              memDestMaskQ < [
+                exRrQ.eq(Const(3, width: 2)),
+                exRrQ.eq(Const(2, width: 2)),
+                exRrQ.eq(Const(1, width: 2)),
+                exRrQ.eq(Const(0, width: 2)),
+              ].swizzle(),
+              if (useExtCache) memIsExtWrQ < 0,
+              memStQ < Const(_memWait1, width: 2),
+              memBusyQ < 1,
+              memIsWbQ < 0,
+            ], orElse: [
+              If(exFireIdle & exIsStoreQ, then: [
+                portBAddr < mux(exIsPushQ, arithRes, effR),
+                portBWdata < effL,
+                portBWe < 1,
+                portBEn < 1,
+                if (config.enableUart)
+                  If(
+                    mux(
+                      exIsPushQ,
+                      effR.eq(Const(0x0010, width: 16)),
+                      effR.eq(Const(MicroRISC4Constants.addrUartTx, width: 16)),
+                    ),
+                    then: [
+                      txData < effL.slice(7, 0),
+                      txStrobe < 1,
+                    ],
+                  ),
+                if (useExtCache)
+                  If(exIsExtStore, then: [
+                    memIsExtWrQ < 1,
+                    memDestMaskQ < Const(0, width: 4),
+                    memStQ < Const(_memWait1, width: 2),
+                    memBusyQ < 1,
+                    memIsWbQ < 0,
+                  ]),
+              ], orElse: [
+                portBEn < 0,
+                portBWe < 0,
+              ]),
             ]),
-          ]),
         ]),
 
         // _memWait1: Cycle 1 of Port B BRAM read (or DCache req handshake)
@@ -1118,7 +1571,7 @@ class CpuCore extends Module {
           ],
         ]),
 
-        // _memWb: Load word captured into WB stage; return to IDLE
+        // _memWb: Load word captured into WB/M stage; return to IDLE
         CaseItem(Const(_memWb, width: 2), [
           portBEn < 0,
           portBWe < 0,
@@ -1131,7 +1584,7 @@ class CpuCore extends Module {
 
       // =======================================================================
       // Stage 2 -> Stage 3 (ID/RF -> EX Pipeline Latch & Stall Forward Capture)
-      // Decoupled: ONLY 1-bit exValidQ sees flush; all 149 data/ctrl FFs depend
+      // Decoupled: ONLY 1-bit exValidQ sees flush; all data/ctrl FFs depend
       // strictly on local 1-bit exHold (zero flush/crossTrap/idValid on CE!).
       // =======================================================================
       If(flush, then: [
@@ -1143,8 +1596,8 @@ class CpuCore extends Module {
       ]),
 
       If(exHold, then: [
-        // Capture any active WB->EX forwarded values while EX is stalled
-        // so retiring WB data is never lost across stall cycles!
+        // Capture any active Stage-4->EX forwarded values while EX is stalled
+        // so retiring M/WB data is never lost across stall cycles!
         exValRQ < effR,
         exValLQ < effL,
         if (config.enableShadowRegs) exShadowLQ < effShadowL,
@@ -1155,11 +1608,23 @@ class CpuCore extends Module {
         if (config.enableShadowRegs)
           exFwdShadowLQ < (nextWbXchg & nextWbIdx.eq(exRlQ)),
         exFwdAddAQ < (nextWbEn & nextWbIdx.eq(exAddAIdx)),
-        exFwdAddBQ < ((~exUseOneAsAddBQ) & nextWbEn & nextWbIdx.eq(exRlQ)),
+        if (!use5Stage)
+          exFwdAddBQ! < ((~exUseOneAsAddBQ) & nextWbEn & nextWbIdx.eq(exRlQ)),
+        if (use5Stage)
+          exFwdAddBPosQ! <
+              ((~exUseOneAsAddBQ) &
+                  (~exArithSubQ) &
+                  nextWbEn &
+                  nextWbIdx.eq(exRlQ)),
+        if (use5Stage)
+          exFwdAddBNegQ! <
+              ((~exUseOneAsAddBQ) & exArithSubQ & nextWbEn & nextWbIdx.eq(exRlQ)),
       ], orElse: [
         exPcQ < idPcQ,
         exPcPlus1Q < idPcPlus1,
         exSlotQ < idSlotQ,
+        if (useBtb) exPredTakenQ! < idInstPredTaken,
+        if (useBtb) exPredTargetQ! < idPredTargetQ!,
         exOpQ < idOp,
         exRrQ < idRr,
         exRlQ < idRl,
@@ -1174,7 +1639,9 @@ class CpuCore extends Module {
         exFwdLQ < idFwdL,
         if (config.enableShadowRegs) exFwdShadowLQ < idFwdShadowL,
         exFwdAddAQ < idFwdAddA,
-        exFwdAddBQ < idFwdAddB,
+        if (!use5Stage) exFwdAddBQ! < idFwdAddB,
+        if (use5Stage) exFwdAddBPosQ! < idFwdAddBPos,
+        if (use5Stage) exFwdAddBNegQ! < idFwdAddBNeg,
         exUseRegLAsAddAQ < idUseRegLAsAddA,
         exUseOneAsAddBQ < idUseOneAsAddB,
         exArithSubQ < idArithSub,
@@ -1205,8 +1672,13 @@ class CpuCore extends Module {
         iqRdPtrQ < Const(0, width: iqAw),
         iqCntQ < Const(0, width: iqCw),
         idValidQ < 0,
+        if (useBtb) idPredTakenQ! < 0,
+        if (useBtb) suppressNextBtbQ! < redirectSlot,
         idPcQ < redirectTarget,
-        idSlotQ < Const(MicroRISC4Constants.slotByte0, width: 1),
+        idSlotQ <
+            (useBtb
+                ? redirectSlot
+                : Const(MicroRISC4Constants.slotByte0, width: 1)),
         paV1Q < 0,
         if (config.memReadLatency == 2) paV2Q < 0,
         portAAddr < redirectTarget,
@@ -1241,6 +1713,15 @@ class CpuCore extends Module {
         // suppresses paV1Q and holds portAAddr/portAEn=1 to retry next cycle.)
         paV1Q < (ramPortAStall != null ? (portAEn & (~ramPortAStall)) : portAEn),
         if (config.memReadLatency == 2) paV2Q < paV1Q,
+        if (useBtb) ...[
+          If(
+            ramPortAStall != null ? (portAEn & (~ramPortAStall)) : portAEn,
+            then: [
+              paPred1Q! < btbFetchBundle!,
+            ],
+          ),
+          if (config.memReadLatency == 2) paPred2Q! < paPred1Q!,
+        ],
 
         // Prefetch Queue pointers & count
         If(iqPush, then: [
@@ -1257,17 +1738,24 @@ class CpuCore extends Module {
           ]),
         ]),
 
-        // Pure-FF FWFT Head Register Refill (idWordQ / idValidQ)
+        // Pure-FF FWFT Head Register Refill (idWordQ / idValidQ / idPred*Q)
         If(idNeedsRefill, then: [
           If(iqNotEmpty, then: [
             idWordQ < iqRamRdata,
             idValidQ < 1,
+            if (useBtb) idPredTakenQ! < iqPredRdata![17],
+            if (useBtb) idPredSlotQ! < iqPredRdata![16],
+            if (useBtb) idPredTargetQ! < iqPredRdata!.slice(15, 0),
           ], orElse: [
             If(bypassDirect, then: [
               idWordQ < ifPushData,
               idValidQ < 1,
+              if (useBtb) idPredTakenQ! < ifPushPred![17],
+              if (useBtb) idPredSlotQ! < ifPushPred![16],
+              if (useBtb) idPredTargetQ! < ifPushPred!.slice(15, 0),
             ], orElse: [
               idValidQ < 0,
+              if (useBtb) idPredTakenQ! < 0,
             ]),
           ]),
         ]),
@@ -1276,7 +1764,10 @@ class CpuCore extends Module {
         If(idAdvance, then: [
           If(idConsumesWord, then: [
             idSlotQ < Const(MicroRISC4Constants.slotByte0, width: 1),
-            idPcQ < idPcPlus1,
+            idPcQ <
+                (useBtb
+                    ? mux(idInstPredTaken, idPredTargetQ!, idPcPlus1)
+                    : idPcPlus1),
           ], orElse: [
             idSlotQ < Const(MicroRISC4Constants.slotByte1, width: 1),
           ]),
@@ -1299,18 +1790,21 @@ class CpuCore extends Module {
           ]),
 
         // Port A / Fetch Address Invariant:
-        //  - portAEn == 1: portAAddr is being read now -> next un-fetched is portAAddr + 1
-        //                  (unless ramPortAStall == 1, in which case hold & retry next cycle)
+        //  - portAEn == 1: portAAddr is being read now -> next un-fetched is
+        //                  nextPortAAddr (btbTarget on BTB hit, else portAAddr + 1),
+        //                  unless ramPortAStall == 1 (hold & retry next cycle)
         //  - portAEn == 0: portAAddr IS the next un-fetched PC
         If(portAEn, then: [
           if (ramPortAStall != null)
             If(~ramPortAStall, then: [
-              portAAddr < portAAddrPlus1,
-              portAEn < ((~extIfActive) & (~isExtPortAPlus1) & iqHasRoom),
+              portAAddr < nextPortAAddr,
+              portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
+              if (useBtb) suppressNextBtbQ! < 0,
             ])
           else ...[
-            portAAddr < portAAddrPlus1,
-            portAEn < ((~extIfActive) & (~isExtPortAPlus1) & iqHasRoom),
+            portAAddr < nextPortAAddr,
+            portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
+            if (useBtb) suppressNextBtbQ! < 0,
           ],
         ], orElse: [
           If((~extIfActive) & iqHasRoom, then: [
@@ -1318,9 +1812,11 @@ class CpuCore extends Module {
               If(isExtPortA, then: [
                 If(~localInFlight, then: [
                   extIfAddrQ < portAAddr,
+                  if (useBtb) extIfPredQ! < btbFetchBundle!,
+                  if (useBtb) suppressNextBtbQ! < 0,
                   extIfStQ < Const(_extIfReq, width: 2),
                   extIfDropQ < 0,
-                  portAAddr < portAAddrPlus1,
+                  portAAddr < nextPortAAddr,
                   portAEn < 0,
                 ]),
               ], orElse: [
@@ -1334,6 +1830,20 @@ class CpuCore extends Module {
         ]),
       ]),
     ]);
+  }
+
+  /// Balanced binary mux tree selecting one element from a power-of-2 list.
+  static Logic _muxTree(Logic sel, List<Logic> items) {
+    if (items.length == 1) return items[0];
+    var cur = items;
+    for (var bit = 0; bit < sel.width; bit++) {
+      final next = <Logic>[];
+      for (var i = 0; i < cur.length; i += 2) {
+        next.add(mux(sel[bit], cur[i + 1], cur[i]));
+      }
+      cur = next;
+    }
+    return cur[0];
   }
 
   static List<Conditional> _writeReg(

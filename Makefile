@@ -53,6 +53,8 @@ ULX3S_PACKAGE          ?= CABGA381
 ULX3S_CLOCK_MHZ        ?= 48
 ULX3S_ENABLE_SPI       ?= 0
 ULX3S_ENABLE_MATH      ?= 0
+ULX3S_ENABLE_5STAGE    ?= 0
+ULX3S_BTB_ENTRIES      ?= 0
 ULX3S_LPF              := $(ROHD_DIR)/boards/ulx3s/ulx3s_v20.lpf
 ULX3S_TOP              := Ulx3sTop
 ULX3S_SV               := ulx3s_top_rohd.sv
@@ -70,6 +72,8 @@ CL5_NOC_CHANNELS       ?= 1
 CL5_NOC_FIFO_DEPTH     ?= 16
 CL5_CLOCK_MHZ          ?= 48
 CL5_ENABLE_MATH        ?= 0
+CL5_ENABLE_5STAGE      ?= 0
+CL5_BTB_ENTRIES        ?= 0
 CL5_DEVICE             ?= 25k
 CL5_PACKAGE            ?= CABGA256
 CL5_SPEED              ?= 6
@@ -100,6 +104,8 @@ ASIC_CLOCK_MHZ         ?= 100
 ASIC_UART_DIVISOR      ?= 868
 ASIC_ENABLE_SPI        ?= 0
 ASIC_ENABLE_MATH       ?= 0
+ASIC_ENABLE_5STAGE     ?= 0
+ASIC_BTB_ENTRIES       ?= 0
 ASIC_PLATFORM          ?= nangate45
 ORFS_USE_DOCKER        ?= 1
 ORFS_DOCKER_IMAGE      ?= openroad/orfs:latest
@@ -379,6 +385,8 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 		$(if $(filter 1,$(ULX3S_SDRAM_CACHE)),--sdram-cache --cache-lines "$(ULX3S_CACHE_LINES)",) \
 		$(if $(filter 1,$(ULX3S_ENABLE_SPI)),--enable-spi,) \
 		$(if $(filter-out 0 none,$(ULX3S_ENABLE_MATH)),--enable-math "$(ULX3S_ENABLE_MATH)",) \
+		$(if $(filter 1,$(ULX3S_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ULX3S_BTB_ENTRIES)),--btb-entries "$(ULX3S_BTB_ENTRIES)",) \
 		$(if $(ULX3S_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
 
@@ -517,6 +525,8 @@ generate-cl5: setup | $(CL5_BLD)
 		--noc-channels "$(CL5_NOC_CHANNELS)" \
 		--noc-fifo-depth "$(CL5_NOC_FIFO_DEPTH)" \
 		$(if $(filter-out 0 none,$(CL5_ENABLE_MATH)),--enable-math "$(CL5_ENABLE_MATH)",) \
+		$(if $(filter 1,$(CL5_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(CL5_BTB_ENTRIES)),--btb-entries "$(CL5_BTB_ENTRIES)",) \
 		$(if $(CL5_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
 
@@ -591,7 +601,9 @@ generate-asic: setup | $(ASIC_BLD)
 		--clk-mhz "$(ASIC_CLOCK_MHZ)" \
 		--uart-divisor "$(ASIC_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_SPI)),--enable-spi,) \
-		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-check: generate-asic
@@ -664,7 +676,9 @@ generate-asic-tile: setup | $(ASIC_TILE_BLD)
 		--num-tiles "$(ASIC_TILE_CORES)" \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_QUAD_TOP)" \
-		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-tile-check: generate-asic-tile
@@ -877,7 +891,9 @@ generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 		--clk-mhz "$(ASIC_SRAM_CLOCK_MHZ)" \
 		--uart-divisor "$(ASIC_SRAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_SPI)),--enable-spi,) \
-		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-sram-check: generate-asic-sram
@@ -1006,7 +1022,9 @@ generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
 		--num-tiles "$(ASIC_TILE_CORES)" \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_QUAD_TOP)" \
-		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,)
+		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-tile-sram-check: generate-asic-tile-sram
@@ -1145,7 +1163,9 @@ generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 		--mem-words "$(FAKERAM_MEM_WORDS)" \
 		--mem-latency "$(FAKERAM_MEM_LATENCY)" \
 		--clk-mhz "$(FAKERAM_CLOCK_MHZ)" \
-		--uart-divisor "$(FAKERAM_UART_DIVISOR)"
+		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-fakeram-check: generate-asic-fakeram
@@ -1203,6 +1223,8 @@ generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
 		--mem-latency 2 \
 		--clk-mhz 2500 \
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		--num-tiles 4 \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_QUAD_TOP)"

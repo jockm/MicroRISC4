@@ -30,6 +30,8 @@ void main(List<String> args) async {
   var topName = 'mr4_quad_top';
   int? uartDivisor;
   var enableMath = false;
+  var enable5Stage = false;
+  var btbEntries = 0;
   var sramInterleaved = false;
   var sramPdk = SramPdk.generic;
   String? sramMacroName;
@@ -61,6 +63,10 @@ void main(List<String> args) async {
       uartDivisor = int.tryParse(args[++i]);
     } else if (args[i] == '--enable-math') {
       enableMath = true;
+    } else if (args[i] == '--enable-5stage') {
+      enable5Stage = true;
+    } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
+      btbEntries = int.tryParse(args[++i]) ?? btbEntries;
     } else if (args[i] == '--sram-interleaved') {
       sramInterleaved = true;
     } else if (args[i] == '--sram-pdk' && i + 1 < args.length) {
@@ -108,6 +114,8 @@ void main(List<String> args) async {
     enableNoc: true,
     enableSdramCache: false,
     isPipelined: true,
+    enable5Stage: enable5Stage,
+    btbEntries: btbEntries,
     memReadLatency: memLatency,
     memoryTarget: target,
     bootRomBase: bootRomBase,
@@ -128,6 +136,8 @@ void main(List<String> args) async {
     'nocFifo=$nocFifoDepth, idWidth=$idWidth'
     '${romWords != null ? ', bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w' : ', bootRom=none'}'
     '${enableMath ? ', math=on' : ''}'
+    '${enable5Stage ? ', pipe=5stage' : ''}'
+    '${btbEntries > 0 ? ', btb=$btbEntries' : ''}'
     '${uartDivisor != null ? ', uartDiv=$uartDivisor' : ''})...',
   );
 

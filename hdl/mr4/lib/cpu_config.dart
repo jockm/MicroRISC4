@@ -20,6 +20,8 @@ class CpuConfig {
   final bool enableNoc;
   final bool enableSdramCache;
   final bool isPipelined;
+  final bool enable5Stage;
+  final int btbEntries;
   final int memReadLatency;
   final MemoryTarget memoryTarget;
   final int bootRomBase;
@@ -55,6 +57,8 @@ class CpuConfig {
     this.enableNoc = false,
     this.enableSdramCache = false,
     this.isPipelined = true,
+    this.enable5Stage = false,
+    this.btbEntries = 0,
     this.memReadLatency = 2,
     this.memoryTarget = MemoryTarget.fpgaEcp5,
     this.bootRomBase = 0x0100,

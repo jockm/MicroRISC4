@@ -133,6 +133,8 @@ class Mr4Tile extends Module {
       enableNoc: true,
       enableSdramCache: false,
       isPipelined: true,
+      enable5Stage: baseCfg.enable5Stage,
+      btbEntries: baseCfg.btbEntries,
       memReadLatency: baseCfg.memReadLatency,
       memoryTarget: baseCfg.memoryTarget,
       bootRomBase: baseCfg.bootRomBase,

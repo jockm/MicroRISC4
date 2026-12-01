@@ -1,0 +1,138 @@
+// ==============================================================================
+// FILE: mr4src/act4/csp_demo.a4
+// Bare-Metal Multi-Core CSP Demo (Track F.3)
+//
+// Identical binary runs on all cores (Core 0 = master, Cores 1..N-1 = workers):
+//   - Core 0 discovers N = csp_num_cores(), sends each worker k:
+//       1. Data word (10 + k) on `chan(k)`
+//       2. Priority doorbell (100 + k) on `mbox(k)`
+//     Then collects both replies per worker using `select` (RX FIFO + MBOX +
+//     non-blocking `default:` idle counter) and prints the verified total!
+//   - Workers k = 1..N-1 receive both messages via `select` and reply:
+//       - RX FIFO reply to `chan(0)`: (data * 2)
+//       - MBOX doorbell reply to `mbox(0)`: (doorbell + 1000)
+// ==============================================================================
+
+import "csp.a4";
+
+u16 uart_tx_stat @ 0x000E;
+u16 uart_tx_data @ 0x000F;
+
+void putc_hw(u16 c) {
+    while ((uart_tx_stat & 1) != 0) {}
+    uart_tx_data = c;
+}
+
+void puts_hw(u16 *s) {
+    u16 i = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        putc_hw(ch);
+        i++;
+    }
+}
+
+void put_dec(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    if (v == 0) {
+        putc_hw(48);
+        return;
+    }
+    while (v > 0) {
+        buf[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        putc_hw(buf[n]);
+    }
+}
+
+void worker_main(void) {
+    chan master_rx = chan(0);
+    chan master_mb = mbox(0);
+    u16 got = 0;
+    u16 v = 0;
+    u16 m = 0;
+
+    while (got < 2) {
+        select {
+            case v = recv(CHAN_RX): {
+                send(master_rx, v + v);
+                got++;
+            }
+            case m = recv(CHAN_MBOX): {
+                send(master_mb, m + 1000);
+                got++;
+            }
+        }
+    }
+    while (true) {}
+}
+
+void master_main(void) {
+    u16 n = csp_num_cores();
+    u16 k = 1;
+    u16 rx_sum = 0;
+    u16 mb_sum = 0;
+    u16 rx_got = 0;
+    u16 mb_got = 0;
+    u16 idle_polls = 0;
+    u16 v = 0;
+    u16 m = 0;
+    chan w = chan(1);
+    chan wm = mbox(1);
+
+    // Send 1 data word + 1 priority MBOX doorbell to each worker 1..N-1
+    while (k < n) {
+        w = chan(k);
+        wm = mbox(k);
+        select {
+            case send(w, 10 + k): {
+                send(wm, 100 + k);
+            }
+        }
+        k++;
+    }
+
+    // Collect (N-1) RX replies + (N-1) MBOX replies using non-blocking select
+    while ((rx_got < (n - 1)) || (mb_got < (n - 1))) {
+        select {
+            case v = recv(CHAN_RX): {
+                rx_sum = rx_sum + v;
+                rx_got++;
+            }
+            case m = recv(CHAN_MBOX): {
+                mb_sum = mb_sum + m;
+                mb_got++;
+            }
+            default: {
+                idle_polls++;
+            }
+        }
+    }
+
+    puts_hw("CSP_DEMO N=");
+    put_dec(n);
+    puts_hw(" RX=");
+    put_dec(rx_sum);
+    puts_hw(" MB=");
+    put_dec(mb_sum);
+    puts_hw("\r\n");
+
+    while (true) {}
+}
+
+void main(void) {
+    if (csp_cpuid() == 0) {
+        master_main();
+    } else {
+        worker_main();
+    }
+}

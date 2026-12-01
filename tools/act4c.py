@@ -73,7 +73,8 @@ TOKEN_TYPES = [
 KEYWORDS = {
     "u16", "void", "type", "func", "const", "if", "else", "while",
     "return", "break", "continue", "asm", "trap", "sizeof", "import",
-    "getbyte", "setbyte", "true", "false"
+    "getbyte", "setbyte", "true", "false",
+    "chan", "mbox", "send", "recv", "select", "case", "default", "spawn"
 }
 
 class Token:
@@ -148,7 +149,7 @@ class TypeDesc:
     def word_size(self, structs: Dict[str, 'StructDef']) -> int:
         if self.is_pointer or self.is_func_ptr:
             sz = 1
-        elif self.base_type == 'u16':
+        elif self.base_type in ('u16', 'chan'):
             sz = 1
         elif self.base_type == 'void':
             sz = 0
@@ -301,6 +302,46 @@ class GetByteExpr(Expr):
         self.base_expr = base_expr
         self.index_expr = index_expr
 
+# --- First-Class CSP Primitives (Track F.3) ---
+
+class ChanCtorExpr(Expr):
+    """chan(core_expr) -> core & 0xFF; mbox(core_expr) -> (core & 0xFF) | 0x8000."""
+    def __init__(self, core_expr: Expr, is_mbox: bool = False):
+        self.core_expr = core_expr
+        self.is_mbox = is_mbox
+
+class SendStmt(ASTNode):
+    """send(ch_expr, val_expr); -> Hardware NoC TX_DATA or MBOX_SEND (Trap 14)."""
+    def __init__(self, ch_expr: Expr, val_expr: Expr):
+        self.ch_expr = ch_expr
+        self.val_expr = val_expr
+
+class RecvExpr(Expr):
+    """recv(ch_expr) -> blocking Hardware NoC RX_DATA or MBOX_DATA pop."""
+    def __init__(self, ch_expr: Expr):
+        self.ch_expr = ch_expr
+
+class SpawnExpr(Expr):
+    """spawn(path_str) -> MR4OS SYS_SPAWN worker chan, or spawn(fn) -> fiber_spawn(fn)."""
+    def __init__(self, arg_expr: Expr):
+        self.arg_expr = arg_expr
+
+class SelectCase(ASTNode):
+    """Single guarded arm inside `select { ... }`: kind is 'recv' or 'send'."""
+    def __init__(self, kind: str, ch_expr: Expr, val_expr: Optional[Expr],
+                 target_lval: Optional[Expr], body: List[ASTNode]):
+        self.kind = kind
+        self.ch_expr = ch_expr
+        self.val_expr = val_expr
+        self.target_lval = target_lval
+        self.body = body
+
+class SelectStmt(ASTNode):
+    """select { case [x =] recv(ch): ... case send(ch, v): ... [default: ...] }."""
+    def __init__(self, cases: List[SelectCase], default_body: Optional[List[ASTNode]] = None):
+        self.cases = cases
+        self.default_body = default_body
+
 # ==============================================================================
 # Recursive Descent Parser
 # ==============================================================================
@@ -344,7 +385,7 @@ class Parser:
                 self.parse_type_def()
             elif self.match("CONST"):
                 nodes.append(self.parse_const_decl())
-            elif self.match("U16", "VOID") or (self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
+            elif self.match("U16", "VOID") or (self.match("CHAN") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
                 node = self.parse_top_level_decl()
                 if node:
                     nodes.append(node)
@@ -416,6 +457,9 @@ class Parser:
         if self.match("U16"):
             self.consume("U16")
             base = "u16"
+        elif self.match("CHAN"):
+            self.consume("CHAN")
+            base = "chan"
         elif self.match("VOID"):
             self.consume("VOID")
             base = "void"
@@ -559,6 +603,8 @@ class Parser:
     def is_decl_start(self) -> bool:
         if self.match("U16", "VOID", "FUNC"):
             return True
+        if self.match("CHAN") and self.peek(1).type != "LPAREN":
+            return True
         if self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR")):
             return True
         return False
@@ -586,6 +632,10 @@ class Parser:
             return self.parse_trap()
         if self.match("SETBYTE"):
             return self.parse_setbyte()
+        if self.match("SEND"):
+            return self.parse_send_stmt()
+        if self.match("SELECT"):
+            return self.parse_select()
 
         if self.match("INC", "DEC"):
             op_tok = self.consume(self.cur().type)
@@ -608,11 +658,90 @@ class Parser:
             self.consume("SEMI")
             return AssignStmt(expr, op_tok.value, val_expr)
 
-        if isinstance(expr, CallExpr):
+        if isinstance(expr, (CallExpr, RecvExpr, SpawnExpr)):
             self.consume("SEMI")
             return CallStmt(expr)
 
         raise CompilerError(f"Invalid statement expression: {expr}", self.cur())
+
+    def parse_send_stmt(self) -> SendStmt:
+        self.consume("SEND")
+        self.consume("LPAREN")
+        ch_expr = self.parse_expr()
+        self.consume("COMMA")
+        val_expr = self.parse_expr()
+        self.consume("RPAREN")
+        self.consume("SEMI")
+        return SendStmt(ch_expr, val_expr)
+
+    def _parse_select_arm_body(self) -> List[ASTNode]:
+        body: List[ASTNode] = []
+        if self.match("LBRACE"):
+            self.consume("LBRACE")
+            while not self.match("RBRACE"):
+                body.append(self.parse_stmt())
+            self.consume("RBRACE")
+        else:
+            while not self.match("CASE", "DEFAULT", "RBRACE", "EOF"):
+                body.append(self.parse_stmt())
+        return body
+
+    def parse_select(self) -> SelectStmt:
+        self.consume("SELECT")
+        self.consume("LBRACE")
+        cases: List[SelectCase] = []
+        default_body: Optional[List[ASTNode]] = None
+
+        while not self.match("RBRACE"):
+            if self.match("COMMENT"):
+                self.consume("COMMENT")
+                continue
+            if self.match("CASE"):
+                self.consume("CASE")
+                if self.match("SEND"):
+                    self.consume("SEND")
+                    self.consume("LPAREN")
+                    ch_expr = self.parse_expr()
+                    self.consume("COMMA")
+                    val_expr = self.parse_expr()
+                    self.consume("RPAREN")
+                    self.consume("COLON")
+                    body = self._parse_select_arm_body()
+                    cases.append(SelectCase("send", ch_expr, val_expr, None, body))
+                elif self.match("RECV"):
+                    self.consume("RECV")
+                    self.consume("LPAREN")
+                    ch_expr = self.parse_expr()
+                    self.consume("RPAREN")
+                    self.consume("COLON")
+                    body = self._parse_select_arm_body()
+                    cases.append(SelectCase("recv", ch_expr, None, None, body))
+                else:
+                    # `case lval = recv(ch_expr):`
+                    target_lval = self.parse_unary_or_postfix()
+                    self.consume("ASSIGN", "Expected '=' before recv(...) in select case")
+                    self.consume("RECV", "Expected recv(...) after '=' in select case")
+                    self.consume("LPAREN")
+                    ch_expr = self.parse_expr()
+                    self.consume("RPAREN")
+                    self.consume("COLON")
+                    body = self._parse_select_arm_body()
+                    cases.append(SelectCase("recv", ch_expr, None, target_lval, body))
+            elif self.match("DEFAULT"):
+                if default_body is not None:
+                    raise CompilerError("Duplicate 'default' branch in select", self.cur())
+                self.consume("DEFAULT")
+                self.consume("COLON")
+                default_body = self._parse_select_arm_body()
+            else:
+                raise CompilerError(
+                    f"Expected 'case' or 'default' inside select, got '{self.cur().value}'",
+                    self.cur(),
+                )
+        self.consume("RBRACE")
+        if not cases and default_body is None:
+            raise CompilerError("Empty select statement", self.cur())
+        return SelectStmt(cases, default_body)
 
     def parse_if(self) -> IfStmt:
         self.consume("IF")
@@ -853,6 +982,34 @@ class Parser:
             self.consume("RPAREN")
             return IntLit(typ.word_size(self.structs))
 
+        if self.match("CHAN") and self.peek(1).type == "LPAREN":
+            self.consume("CHAN")
+            self.consume("LPAREN")
+            c_expr = self.parse_expr()
+            self.consume("RPAREN")
+            return ChanCtorExpr(c_expr, is_mbox=False)
+
+        if self.match("MBOX"):
+            self.consume("MBOX")
+            self.consume("LPAREN")
+            c_expr = self.parse_expr()
+            self.consume("RPAREN")
+            return ChanCtorExpr(c_expr, is_mbox=True)
+
+        if self.match("RECV"):
+            self.consume("RECV")
+            self.consume("LPAREN")
+            ch_expr = self.parse_expr()
+            self.consume("RPAREN")
+            return RecvExpr(ch_expr)
+
+        if self.match("SPAWN"):
+            self.consume("SPAWN")
+            self.consume("LPAREN")
+            arg_expr = self.parse_expr()
+            self.consume("RPAREN")
+            return SpawnExpr(arg_expr)
+
         if self.match("TRUE"):
             self.consume("TRUE")
             return IntLit(1)
@@ -899,6 +1056,9 @@ class Parser:
     def eval_const(self, node: Any) -> int:
         if isinstance(node, IntLit):
             return node.val
+        if isinstance(node, ChanCtorExpr):
+            core_val = self.eval_const(node.core_expr) & 0x00FF
+            return (core_val | 0x8000) if node.is_mbox else core_val
         if isinstance(node, VarRef) and node.name in self.constants:
             return self.constants[node.name]
         if isinstance(node, UnaryOp):
@@ -947,6 +1107,10 @@ class CodeGen:
         self.loop_stack: List[Tuple[str, str]] = []
         self.trap_bindings: Dict[int, str] = {}
         self.bss_entries: List[Tuple[str, int]] = []
+        self.uses_csp_send: bool = False
+        self.uses_csp_recv: bool = False
+        self.uses_csp_try_recv: bool = False
+        self.uses_csp_spawn: bool = False
 
     def new_label(self, prefix: str = "L") -> str:
         self.label_counter += 1
@@ -1187,6 +1351,135 @@ class CodeGen:
             self.emit("RRET")
             self.emit_raw("")
 
+        # First-Class CSP Runtime Helpers (emitted lazily only when referenced)
+        if self.uses_csp_send:
+            self.emit_raw("; --- CSP Hardware NoC Send (R1=ch [b15:mbox, b7:0:dst], R2=val) ---")
+            self.emit_raw("_ACT4_CSP_SEND:")
+            self.emit("RPUSH   R0")
+            self.emit("LOAD16  R3, 0x00FF")
+            self.emit("AND     R3, R1")
+            self.emit("LOAD16  R0, 0x0021")           # NOC_DST_CORE
+            self.emit("LD      (R0), R3")
+            self.emit_raw("_ACT4_CSP_SEND_WAIT:")
+            self.emit("LOAD16  R0, 0x0023")           # NOC_STAT
+            self.emit("LD      R3, (R0)")
+            self.emit("LD      R0, 4")                # bit 2 = tx_ready
+            self.emit("AND     R3, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_SEND_WAIT")
+            self.emit("JMP.Z   R0, R3")
+            self.emit("LOAD16  R0, _ACT4_CSP_SEND_MBOX")
+            self.emit("JMP.M   R0, R1")               # b15=1 -> MBOX Trap 14 doorbell
+            self.emit("LOAD16  R0, 0x0020")           # NOC_TX_DATA
+            self.emit("LD      (R0), R2")
+            self.emit("RRET")
+            self.emit_raw("_ACT4_CSP_SEND_MBOX:")
+            self.emit("LOAD16  R0, 0x0025")           # NOC_MBOX_SEND
+            self.emit("LD      (R0), R2")
+            self.emit("RRET")
+            self.emit_raw("")
+
+        if self.uses_csp_recv:
+            self.emit_raw("; --- CSP Hardware NoC Blocking Recv (R1=ch [b15:mbox] -> R1=word) ---")
+            self.emit_raw("_ACT4_CSP_RECV:")
+            self.emit("RPUSH   R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_RECV_MB_WAIT")
+            self.emit("JMP.M   R0, R1")
+            self.emit_raw("_ACT4_CSP_RECV_RX_WAIT:")
+            self.emit("LOAD16  R0, 0x0023")           # NOC_STAT
+            self.emit("LD      R2, (R0)")
+            self.emit("LD      R0, 1")                # bit 0 = rx_not_empty
+            self.emit("AND     R2, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_RECV_RX_WAIT")
+            self.emit("JMP.Z   R0, R2")
+            self.emit("LOAD16  R0, 0x0022")           # NOC_RX_DATA
+            self.emit("LD      R1, (R0)")
+            self.emit("RRET")
+            self.emit_raw("_ACT4_CSP_RECV_MB_WAIT:")
+            self.emit("LOAD16  R0, 0x0023")           # NOC_STAT
+            self.emit("LD      R2, (R0)")
+            self.emit("LOAD16  R0, 0x0010")           # bit 4 = mbox_valid
+            self.emit("AND     R2, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_RECV_MB_WAIT")
+            self.emit("JMP.Z   R0, R2")
+            self.emit("LOAD16  R0, 0x0026")           # NOC_MBOX_DATA
+            self.emit("LD      R1, (R0)")
+            self.emit("RRET")
+            self.emit_raw("")
+
+        if self.uses_csp_try_recv:
+            self.emit_raw("; --- CSP Non-Blocking Try-Recv for select (R1=ch -> R2=ready, R1=word) ---")
+            self.emit_raw("_ACT4_CSP_TRY_RECV:")
+            self.emit("RPUSH   R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_TRY_MBOX")
+            self.emit("JMP.M   R0, R1")
+            self.emit("LOAD16  R0, 0x0023")           # NOC_STAT
+            self.emit("LD      R2, (R0)")
+            self.emit("LD      R0, 1")                # bit 0 = rx_not_empty
+            self.emit("AND     R2, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_TRY_EMPTY")
+            self.emit("JMP.Z   R0, R2")
+            self.emit("LOAD16  R0, 0x0022")           # NOC_RX_DATA
+            self.emit("LD      R1, (R0)")
+            self.emit("LD0     R2")
+            self.emit("INC     R2")
+            self.emit("RRET")
+            self.emit_raw("_ACT4_CSP_TRY_MBOX:")
+            self.emit("LOAD16  R0, 0x0023")           # NOC_STAT
+            self.emit("LD      R2, (R0)")
+            self.emit("LOAD16  R0, 0x0010")           # bit 4 = mbox_valid
+            self.emit("AND     R2, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_TRY_EMPTY")
+            self.emit("JMP.Z   R0, R2")
+            self.emit("LOAD16  R0, 0x0026")           # NOC_MBOX_DATA
+            self.emit("LD      R1, (R0)")
+            self.emit("LD0     R2")
+            self.emit("INC     R2")
+            self.emit("RRET")
+            self.emit_raw("_ACT4_CSP_TRY_EMPTY:")
+            self.emit("LD0     R2")
+            self.emit("RRET")
+            self.emit_raw("")
+
+        if self.uses_csp_spawn:
+            self.emit_raw("; --- CSP MR4OS Worker Spawn (R1=asciz path/args -> R1=worker chan or 0) ---")
+            self.emit_raw("_ACT4_CSP_SPAWN:")
+            self.emit("RPUSH   R0")
+            self.emit("RPUSH   R1")                   # save string ptr
+            self.emit("LD      R2, R1")               # scan ptr
+            self.emit("LD0     R3")                   # word_len
+            self.emit_raw("_ACT4_CSP_SPAWN_LEN:")
+            self.emit("LD      R1, (R2)")
+            self.emit("INC     R2")
+            self.emit("INC     R3")
+            self.emit("LOAD16  R0, 0x00FF")
+            self.emit("AND     R0, R1")
+            self.emit("LOAD16  R1, _ACT4_CSP_SPAWN_CALL")
+            self.emit("JMP.Z   R1, R0")
+            self.emit("DEC     R2")
+            self.emit("LD      R1, (R2)")
+            self.emit("INC     R2")
+            self.emit("LOAD16  R0, 0xFF00")
+            self.emit("AND     R0, R1")
+            self.emit("LOAD16  R1, _ACT4_CSP_SPAWN_CALL")
+            self.emit("JMP.Z   R1, R0")
+            self.emit("LOAD16  R0, _ACT4_CSP_SPAWN_LEN")
+            self.emit("JMP     R0")
+            self.emit_raw("_ACT4_CSP_SPAWN_CALL:")
+            self.emit("RPOP    R1")                   # R1 = string ptr
+            self.emit("LD      R2, R3")               # R2 = word_len
+            self.emit("LD0     R3")
+            self.emit("LD0     R0")
+            self.emit("INC     R0")
+            self.emit("TRAP    R0, 0x11")             # SYS_SPAWN -> R1=status, R2=pid
+            self.emit("LOAD16  R0, _ACT4_CSP_SPAWN_OK")
+            self.emit("JMP.Z   R0, R1")
+            self.emit("LD0     R1")
+            self.emit("RRET")
+            self.emit_raw("_ACT4_CSP_SPAWN_OK:")
+            self.emit("LD      R1, R2")
+            self.emit("RRET")
+            self.emit_raw("")
+
         self.emit_raw("; ==============================================================================")
         self.emit_raw("; Standard Runtime Library (placed before .bss so trailing zeros trim cleanly)")
         self.emit_raw("; ==============================================================================")
@@ -1267,6 +1560,13 @@ class CodeGen:
                 for item in node:
                     collect_refs(item)
                 return
+            if isinstance(node, SpawnExpr):
+                if isinstance(node.arg_expr, VarRef) and node.arg_expr.name in self.functions:
+                    if "fiber_spawn" in self.functions and "fiber_spawn" not in reachable:
+                        reachable.add("fiber_spawn")
+                        worklist.append("fiber_spawn")
+                collect_refs(node.arg_expr)
+                return
             if isinstance(node, VarRef):
                 if node.name in self.functions and node.name not in reachable:
                     reachable.add(node.name)
@@ -1300,6 +1600,9 @@ class CodeGen:
     def eval_const_init(self, expr: Any) -> int:
         if isinstance(expr, IntLit):
             return expr.val
+        if isinstance(expr, ChanCtorExpr):
+            v = self.eval_const_init(expr.core_expr) & 0x00FF
+            return (v | 0x8000) if expr.is_mbox else v
         if isinstance(expr, VarRef) and expr.name in self.constants:
             return self.constants[expr.name]
         return 0
@@ -1342,7 +1645,7 @@ class CodeGen:
     def expr_contains_call(self, node: Any) -> bool:
         if node is None:
             return False
-        if isinstance(node, CallExpr):
+        if isinstance(node, (CallExpr, RecvExpr, SpawnExpr)):
             return True
         if isinstance(node, list):
             return any(self.expr_contains_call(x) for x in node)
@@ -1518,6 +1821,74 @@ class CodeGen:
 
         elif isinstance(stmt, TrapStmt):
             self.gen_trap_stmt(stmt)
+
+        elif isinstance(stmt, SendStmt):
+            self.gen_send(stmt.ch_expr, stmt.val_expr)
+
+        elif isinstance(stmt, SelectStmt):
+            self.gen_select(stmt)
+
+    def gen_send(self, ch_expr: Expr, val_expr: Expr):
+        if self.is_simple_expr(val_expr):
+            self.gen_expr(ch_expr)
+            self.gen_simple_into_reg(val_expr, "R2")
+        else:
+            self.gen_expr(ch_expr)
+            self.emit("RCALL   _ACT4_APUSH_R1")
+            self.gen_expr(val_expr)
+            self.emit("LD      R2, R1")
+            self.emit("RCALL   _ACT4_APOP_R1")
+        self.uses_csp_send = True
+        self.emit("RCALL   _ACT4_CSP_SEND")
+
+    def gen_select(self, stmt: SelectStmt):
+        lbl_poll = self.new_label("select_poll")
+        lbl_done = self.new_label("select_done")
+        self.emit_raw(f"{lbl_poll}:")
+        for case in stmt.cases:
+            lbl_next = self.new_label("select_next")
+            if case.kind == "recv":
+                self.gen_expr(case.ch_expr)
+                self.uses_csp_try_recv = True
+                self.emit("RCALL   _ACT4_CSP_TRY_RECV")
+                self.emit(f"LOAD16  R0, {lbl_next}")
+                self.emit("JMP.Z   R0, R2")
+                if case.target_lval is not None:
+                    if isinstance(case.target_lval, VarRef):
+                        self.gen_lvalue_addr(case.target_lval)
+                        self.emit("LD      (R0), R1")
+                    else:
+                        self.emit("RCALL   _ACT4_APUSH_R1")
+                        self.gen_lvalue_addr(case.target_lval)
+                        self.emit("LD      R2, R0")
+                        self.emit("RCALL   _ACT4_APOP_R1")
+                        self.emit("LD      (R2), R1")
+                for s in case.body:
+                    self.gen_stmt(s)
+                self.emit(f"LOAD16  R0, {lbl_done}")
+                self.emit("JMP     R0")
+                self.emit_raw(f"{lbl_next}:")
+            elif case.kind == "send":
+                self.emit("LOAD16  R0, 0x0023")       # NOC_STAT
+                self.emit("LD      R2, (R0)")
+                self.emit("LD      R0, 4")            # bit 2 = tx_ready
+                self.emit("AND     R2, R0")
+                self.emit(f"LOAD16  R0, {lbl_next}")
+                self.emit("JMP.Z   R0, R2")
+                assert case.val_expr is not None
+                self.gen_send(case.ch_expr, case.val_expr)
+                for s in case.body:
+                    self.gen_stmt(s)
+                self.emit(f"LOAD16  R0, {lbl_done}")
+                self.emit("JMP     R0")
+                self.emit_raw(f"{lbl_next}:")
+        if stmt.default_body is not None:
+            for s in stmt.default_body:
+                self.gen_stmt(s)
+        else:
+            self.emit(f"LOAD16  R0, {lbl_poll}")
+            self.emit("JMP     R0")
+        self.emit_raw(f"{lbl_done}:")
 
     def gen_trap_stmt(self, stmt: TrapStmt):
         self.gen_expr(stmt.vector_expr)
@@ -2040,6 +2411,36 @@ class CodeGen:
                 self.emit("LD      R2, R1")
                 self.emit("RCALL   _ACT4_APOP_R1")
                 self.emit("RCALL   _ACT4_GETBYTE")
+
+        elif isinstance(expr, ChanCtorExpr):
+            cval = self.get_const_val(expr.core_expr)
+            if cval is not None:
+                h = (cval & 0x00FF) | (0x8000 if expr.is_mbox else 0)
+                self.emit_load_const("R1", h)
+            else:
+                self.gen_expr(expr.core_expr)
+                self.emit("LOAD16  R2, 0x00FF")
+                self.emit("AND     R1, R2")
+                if expr.is_mbox:
+                    self.emit("LOAD16  R2, 0x8000")
+                    self.emit("OR      R1, R2")
+
+        elif isinstance(expr, RecvExpr):
+            self.gen_expr(expr.ch_expr)
+            self.uses_csp_recv = True
+            self.emit("RCALL   _ACT4_CSP_RECV")
+
+        elif isinstance(expr, SpawnExpr):
+            if isinstance(expr.arg_expr, VarRef) and expr.arg_expr.name in self.functions:
+                if "fiber_spawn" not in self.functions:
+                    raise CompilerError(
+                        f"spawn({expr.arg_expr.name}) requires importing \"fiber.a4\" (fiber_spawn)"
+                    )
+                self.gen_call(CallExpr(VarRef("fiber_spawn"), [expr.arg_expr]))
+            else:
+                self.gen_expr(expr.arg_expr)
+                self.uses_csp_spawn = True
+                self.emit("RCALL   _ACT4_CSP_SPAWN")
 
     def gen_binary(self, expr: BinaryOp):
         if expr.op in ("&&", "||"):

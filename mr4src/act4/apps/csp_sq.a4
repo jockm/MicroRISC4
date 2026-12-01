@@ -1,0 +1,18 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/csp_sq.a4
+// MR4OS Multi-Core CSP Worker App (loads at 0x0400 on a spawned worker core)
+// Receives [parent_core_id, x] directly over Hardware NoC via `recv(CHAN_RX)`,
+// computes x * x locally, sends result straight back via `send(parent, x * x)`,
+// and exits cleanly.
+// ==============================================================================
+
+import "sys.a4";
+import "csp.a4";
+
+void main(void) {
+    u16 parent_id = recv(CHAN_RX);
+    u16 x = recv(CHAN_RX);
+    chan parent = chan(parent_id);
+    send(parent, x * x);
+    sys_exit(0);
+}

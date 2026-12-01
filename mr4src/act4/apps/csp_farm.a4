@@ -1,0 +1,72 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/csp_farm.a4
+// MR4OS Multi-Core CSP Worker-Farm Demo (Track F.3)
+//
+// Demonstrates all five ACT4 CSP primitives running live on MR4OS:
+//   - `spawn("/bin/csp_sq.prg")` launches 2 worker cores concurrently
+//   - `chan` holds each worker's hardware NoC core handle
+//   - `send(w1, ...)` / `send(w2, ...)` dispatches jobs directly core-to-core
+//     (zero OS kernel involvement during data exchange!)
+//   - `select { case v = recv(CHAN_RX): ... default: ... }` collects parallel
+//     results as they arrive and prints `CSP FARM OK: 7^2 + 11^2 = 170`.
+// ==============================================================================
+
+import "sys.a4";
+import "csp.a4";
+
+void put_u16(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    if (v == 0) {
+        sys_putc(48);
+        return;
+    }
+    while (v > 0) {
+        buf[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        sys_putc(buf[n]);
+    }
+}
+
+void main(void) {
+    u16 me = csp_cpuid();
+    chan w1 = spawn("/bin/csp_sq.prg");
+    chan w2 = spawn("/bin/csp_sq.prg");
+    u16 done = 0;
+    u16 sum = 0;
+    u16 val = 0;
+    u16 polls = 0;
+
+    if (w1 == 0 || w2 == 0) {
+        sys_puts("CSP FARM ERR: spawn failed\r\n");
+        sys_exit(1);
+    }
+
+    // Dispatch jobs directly over Hardware Lean Ring / Mesh to both workers
+    send(w1, me);
+    send(w1, 7);
+    send(w2, me);
+    send(w2, 11);
+
+    // Collect both replies asynchronously via CSP select
+    while (done < 2) {
+        select {
+            case val = recv(CHAN_RX): {
+                sum = sum + val;
+                done++;
+            }
+            default: {
+                polls++;
+            }
+        }
+    }
+
+    sys_puts("CSP FARM OK: 7^2 + 11^2 = ");
+    put_u16(sum);
+    sys_puts("\r\n");
+    sys_exit(0);
+}

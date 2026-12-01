@@ -145,8 +145,18 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
     - **Verified 7 nm ASAP7 Hierarchical RTL-to-GDSII Closure (`io_constraints.tcl` 216 directional N/S/E/W pins + `macro_placement.tcl` deterministic 4×4 grid, `0` DRC violations & `4_rsz_lec` / `6_final_lec` PASS on both):**
       - **Hardened 7 nm 2D Mesh Tile (`asap7/mr4_mesh_tile_asap7`, `96×215 µm`, `1× fakeram7_2048x39` = `4 KB` + 5-port `Mr4MeshRouter`, `189 s`):** **`4,873 µm²`** (`27%` util, only `+315 µm²` / `+6.9%` over 1D ring tile!), **`1.639 GHz`** (`610.25 ps`), **`20.5 mW`** / tile (`0.181 mV` avg IR drop @ `0.77 V`), **`0` violations**, `4_rsz_lec` & `6_final_lec` PASS.
       - **Hierarchical 4×4 (16-Tile) 7 nm 2D Mesh Chip (`asap7/mr4_mesh16_top_asap7`, `520×1000 µm` = `0.52 mm²` die, `16` cores + `16× fakeram7_2048x39` = `64 KB` SRAM, `M8→M7→M6` PDN, `323 s`):** **`331,438 µm²`** (`0.331 mm²`, `67%` util), **`911.16 MHz`** inter-tile mesh (`1,097.50 ps` — **`14.6 GIPS`** peak aggregate throughput), **`330.3 mW`** total chip power (`16×20.5 mW` tiles + `2.34 mW` top, `0.039 mV` avg top IR drop), **`0` violations**, `4_rsz_lec` & `6_final_lec` PASS.
-- [ ] **F.3 First-Class CSP Primitives in ACT4 (`chan`, `send`, `recv`, `select`, `spawn`)**
-  - Add native CSP channel syntax and runtime lowering in `tools/act4c.py` mapping directly onto the Hardware Lean Ring / Mesh (`0x0020`–`0x002A`) and Hardware Trap 14 doorbells, with multi-core CSP demo apps and regression tests in `make os-test`.
+- [x] **F.3 First-Class CSP Primitives in ACT4 (`chan`, `send`, `recv`, `select`, `spawn`)**
+  - Added native first-class CSP syntax and lazy zero-bloat lowering in `tools/act4c.py` mapping directly onto the Hardware Lean Ring / 2D Mesh (`0x0020`–`0x002A`) and Hardware Trap 14 doorbells:
+    - **`chan` type & constructors (`chan(core)`, `mbox(core)`):** 16-bit channel handles (`bit 15 = 0` → data FIFO `NOC_TX_DATA`/`NOC_RX_DATA`; `bit 15 = 1` → priority doorbell `NOC_MBOX_SEND`/`NOC_MBOX_DATA` firing Hardware Trap 14, dispatched in 1 instruction via `JMP.M`). Supports compile-time `const chan` handles, variables, parameters, arrays, and globals.
+    - **`send(ch, val);` & `recv(ch)`:** Lazy `_ACT4_CSP_SEND` / `_ACT4_CSP_RECV` hardware MMIO lowering (zero kernel overhead during peer-to-peer communication; zero bytes emitted in non-CSP programs).
+    - **`select { case [x =] recv(ch): ... case send(ch, v): ... [default: ...] }`:** Multi-guard blocking or non-blocking CSP `select` polling RX FIFO (`NOC_STAT.b0`), MBOX (`NOC_STAT.b4`), and TX ready (`NOC_STAT.b2`) via `_ACT4_CSP_TRY_RECV`.
+    - **`spawn(arg)`:** Dual-tier lowering — `chan w = spawn("/bin/app.prg [args]")` invokes MR4OS `SYS_SPAWN` (`TRAP 1, 0x11` via `_ACT4_CSP_SPAWN`) returning the allocated worker core ID (`1..15`) directly as a live `chan` handle; `spawn(fn)` lowers directly to in-core cooperative `fiber_spawn(fn)` (`lib/fiber.a4`).
+  - Added `lib/csp.a4` (`CHAN_RX`, `CHAN_MBOX`, `csp_cpuid()`, `csp_num_cores()`, `csp_mbox_src()`, `csp_rx_count()`), bare-metal multi-core demo `mr4src/act4/csp_demo.a4`, MR4OS multi-core worker-farm apps `mr4src/act4/apps/csp_farm.a4` + `mr4src/act4/apps/csp_sq.a4`, and `make test-csp` (`tools/test_csp.py`).
+  - **Verified (`make test-csp`, 4/4 PASS):**
+    1. Existing non-CSP ACT4 OS/apps (`os_main.a4`, `ls.a4`, `ps.a4`, `fibers.a4`) compile cleanly with **zero** CSP helper overhead.
+    2. Bare-metal 4-core Hardware Lean Ring `csp_demo.a4` (`chan`, `mbox`, `send`, `recv`, `select` with RX/MBOX/send/`default:`): exact `'CSP_DEMO N=4 RX=72 MB=3306'`.
+    3. In-core cooperative fiber `spawn(fn)` lowering: exact `'ABab!'`.
+    4. End-to-end 4-core MR4OS live userland execution (`! csp_farm` spawning 2 workers via `spawn("/bin/csp_sq.prg")` + peer-to-peer hardware NoC `send`/`recv`/`select`): exact `'CSP FARM OK: 7^2 + 11^2 = 170'`.
 
 ---
 
@@ -156,7 +166,7 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 - [ ] **H.1 Fix `xi` Editor Bug & Refine MR4OS `/BIN` + `/WORK` Experience**
   - Reproduce and fix the `xi` bug encountered during live ULX3S-85F bring-up, add a regression test to `tools/test_os.py`, and polish shell ergonomics (e.g., default boot into `/WORK`, `/BIN/AUTOEXEC.DO` startup script support).
   **NOTE:** `xi` bug has been fixed, along with auto run file named `/BIN/BOOT.DO`, user boots into `/WORK`, and shell prompt shows currect directory. This should all be reviewed and tests updated as needed.
-  - [ ] **H.2 ACT4 Optimizing Backend (Register Caching & Peephole Pass)**
+- [ ] **H.2 ACT4 Optimizing Backend (Register Caching & Peephole Pass)**
   - Add a peephole optimizer and basic-block register-value tracker in `tools/act4c.py` to eliminate redundant loads/pushes, shrink `.PRG` binaries further, and improve real-world IPC across MR4OS and userland apps (verified bit-exact across 18/18 `make os-test` + ROHD co-sim).
 - [ ] **H.3 On-Board Self-Hosting Dev Workflow**
   - Build a compact on-board assembler (`ASM.PRG`) or MuL-assisted build script so small MicroRISC4 assembly programs can be edited in `xi`, assembled into `.PRG` files in `/WORK`, and executed directly on worker cores *on the live ULX3S-85F with no host PC required*. **NOTE:** There is now `asm.a4` in `mr4src/apps/`.  It needs to be reviewed and make sure there are adequate tests for it.

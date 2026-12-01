@@ -1,0 +1,36 @@
+// ==============================================================================
+// FILE: lib/csp.a4
+// MicroRISC4 ACT4 First-Class CSP Convenience Helpers (Track F.3)
+//
+// Channel Handle Encoding (16-bit `chan` value):
+//   - bit 15 = 0 (0x0000..0x00FF): Hardware NoC Data FIFO (`chan(core_id)`)
+//   - bit 15 = 1 (0x8000..0x80FF): Hardware NoC Priority MBOX (`mbox(core_id)`)
+// ==============================================================================
+
+const chan CHAN_RX   = chan(0);   // Local core RX FIFO endpoint (for recv/select)
+const chan CHAN_MBOX = mbox(0);   // Local core MBOX doorbell endpoint (for recv/select)
+
+u16 _csp_cpuid_mmio    @ 0x000D;
+u16 _csp_noc_stat_mmio @ 0x0023;
+u16 _csp_mbox_src_mmio @ 0x0027;
+u16 _csp_noc_info_mmio @ 0x002A;
+
+// Return this core's hardware CPUID (0..N-1).
+u16 csp_cpuid(void) {
+    return _csp_cpuid_mmio;
+}
+
+// Return total number of cores on the Hardware Lean Ring / 2D Mesh.
+u16 csp_num_cores(void) {
+    return _csp_noc_info_mmio & 0x00FF;
+}
+
+// Return source core ID of the most recently received MBOX doorbell.
+u16 csp_mbox_src(void) {
+    return _csp_mbox_src_mmio & 0x00FF;
+}
+
+// Return number of words currently queued in this core's RX FIFO.
+u16 csp_rx_count(void) {
+    return (_csp_noc_stat_mmio >> 8) & 0x00FF;
+}

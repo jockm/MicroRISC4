@@ -2407,6 +2407,10 @@ void act4c_codegen_load_pointer_address(u16 pointer_token) {
 
 void act4c_codegen_pointer_increment(u16 pointer_token, u16 increment) {
     act4c_codegen_load_pointer_address(pointer_token);
+    act4c_codegen_update_indirect(increment);
+}
+
+void act4c_codegen_update_indirect(u16 increment) {
     act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
     if (increment != 0) {
         act4c_emit_text("INC     R1\r\n");
@@ -3147,6 +3151,21 @@ void act4c_codegen_statement(void) {
             act4c_parse_pos += 5;
             act4c_expect_text(";");
             act4c_codegen_pointer_increment(target_token, operation);
+        } else if (act4c_parse_pos + 2
+                < act4c_function_body_end[act4c_codegen_function_id]
+            && act4c_at_text("(") != 0
+            && act4c_token_equals(act4c_parse_pos + 1, "*") != 0
+            && act4c_token_equals(act4c_parse_pos + 2, "(") != 0) {
+            act4c_parse_pos += 2;
+            act4c_codegen_expression();
+            act4c_expect_text(")");
+            if (act4c_at_text("++") == 0 && act4c_at_text("--") == 0) {
+                act4c_parse_fail("expected dereference increment operator");
+            }
+            operation = act4c_at_text("++");
+            act4c_parse_pos++;
+            act4c_expect_text(";");
+            act4c_codegen_update_indirect(operation);
         } else if (act4c_at_text("*") != 0) {
             act4c_parse_pos++;
             if (act4c_at_text("(") != 0) {
@@ -3185,6 +3204,12 @@ void act4c_codegen_statement(void) {
             act4c_parse_pos++;
             if (act4c_at_text("*") != 0) {
                 act4c_parse_pos++;
+                if (act4c_at_text("(") != 0) {
+                    act4c_codegen_expression();
+                    act4c_expect_text(";");
+                    act4c_codegen_update_indirect(operation);
+                    continue;
+                }
                 if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
                     act4c_parse_fail(
                         "dereference increment target must be a variable");

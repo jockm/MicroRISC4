@@ -292,18 +292,35 @@ shift, and bitwise compound assignments, plus prefix and postfix
 increment/decrement for scalar variables; and short-circuit logical `&&`/`||`
 with normalized boolean results. It also supports indexed reads and simple
 assignments for global `u16` arrays using a single-token scalar index.
-Host/resident tests check the operators, precedence, result values, indexed
-array access, and logical conditions in `if`/`while`; the remaining semantics
-below are not yet implemented.
+Complete Stage 4 as small slices. Finish and validate one slice before
+starting the next; each slice should add a focused resident/host fixture and
+update this checklist.
 
-- Add the remaining operators and extend compound assignment and
-  increment/decrement to supported lvalues; extend array indexing to pointer
-  and local arrays and arbitrary index expressions; implement pointers,
-  structures, member access, function pointers, `sizeof`, byte operations,
-  and string deduplication.
-- Add inline assembly, runtime traps, trap-bound functions, and vector-table
-  generation.
-- Add compile-time checks and diagnostics consistent with the host compiler.
+- [x] Scalar compound assignments, scalar prefix/postfix increment and
+  decrement, and short-circuit logical operators.
+- [x] Reads and simple assignments for global `u16` arrays with a single-token
+  scalar index.
+- [ ] Indexed compound assignments and prefix/postfix increment/decrement.
+- [ ] Address-of, dereference, and scalar pointer operations.
+- [ ] General index expressions; pointer and local-array indexing. This
+  depends on the pointer slice.
+- [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
+  coverage; add `setbyte` and edge cases).
+- [ ] Structure member access (`.` and `->`) and aggregate array indexing.
+- [ ] Function-pointer assignment, calls, and validation.
+- [ ] Complete inline-assembly coverage, then runtime traps, trap-bound
+  functions, and vector-table generation.
+- [ ] Host-compatible compile-time checks and negative/edge-case diagnostics,
+  including the current `column 19` diagnostic-output mismatch.
+
+**Validation plan:** the current
+[`os_resident_compiler_shell` test](../tools/test_os.py) combines imports,
+capacity/error cases, declarations, a large source fixture, resident and host
+compilation, and binary execution. Before the next semantic slice, split out a
+small fast-path test that boots once, compiles a minimal feature-specific
+fixture resident-side once, and compares its result with the host compiler.
+Keep the existing comprehensive test as a slower regression. Measure the new
+test's runtime before lowering step limits or claiming a speedup.
 
 **Exit criteria:** every language feature in the compatibility table has at
 least one positive fixture and relevant negative/edge-case tests.

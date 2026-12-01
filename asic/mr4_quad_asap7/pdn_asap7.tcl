@@ -20,8 +20,8 @@ add_pdn_stripe -grid {grid} -layer {M1} -width {0.018} -pitch {0.540} -offset {0
 add_pdn_stripe -grid {grid} -layer {M2} -width {0.018} -pitch {0.540} -offset {0} -followpins
 add_pdn_stripe -grid {grid} -layer {M5} -width {0.120} -pitch {10.0}  -offset {2.0}
 add_pdn_stripe -grid {grid} -layer {M6} -width {0.288} -pitch {12.0}  -offset {2.0}
-add_pdn_stripe -grid {grid} -layer {M7} -width {0.400} -pitch {16.0}  -offset {4.0}
-add_pdn_stripe -grid {grid} -layer {M8} -width {0.400} -pitch {16.0}  -offset {4.0}
+add_pdn_stripe -grid {grid} -layer {M7} -width {0.416} -pitch {16.0}  -offset {4.0}
+add_pdn_stripe -grid {grid} -layer {M8} -width {0.360} -pitch {16.0}  -offset {4.0}
 add_pdn_connect -grid {grid} -layers {M1 M2}
 add_pdn_connect -grid {grid} -layers {M2 M5}
 add_pdn_connect -grid {grid} -layers {M5 M6}

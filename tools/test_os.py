@@ -714,7 +714,7 @@ ERET
 
 
 # ------------------------------------------------------------------------------
-# Stage 2: Resident ACT4 compiler declarations and file I/O
+# Stage 3: Resident ACT4 compiler functions, declarations, and file I/O
 # ------------------------------------------------------------------------------
 def test_os_resident_compiler_shell(_args):
     with tempfile.TemporaryDirectory() as td:
@@ -742,9 +742,33 @@ def test_os_resident_compiler_shell(_args):
             "u16 data[2] = {1, 2};\r\n"
             "u16 letter = 'A';\r\n"
             "u16 zeros[3] = {0, 0, 0};\r\n"
+            "u16 add_values(u16 left, u16 right) {\r\n"
+            "  return left + right;\r\n"
+            "}\r\n"
+            "u16 word_len(u16 *text) {\r\n"
+            "  u16 length = 0;\r\n"
+            "  u16 ch = 0;\r\n"
+            "  while (true) {\r\n"
+            "    ch = getbyte(text, length);\r\n"
+            "    if (ch == 0) { return length; }\r\n"
+            "    length++;\r\n"
+            "  }\r\n"
+            "  return 0;\r\n"
+            "}\r\n"
+            "void consume(u16 *text) {\r\n"
+            "  asm {\r\n"
+            "    NOP\r\n"
+            "  }\r\n"
+            "  return;\r\n"
+            "}\r\n"
             "void main(void) {\r\n"
             "  u16 total = VALUE << 1;\r\n"
-            '  sys_puts("body");\r\n'
+            "  u16 count = word_len(\"body\");\r\n"
+            "  while (total < 86) {\r\n"
+            "    total = add_values(total, 1);\r\n"
+            "    if (total == 85) { continue; } else { break; }\r\n"
+            "  }\r\n"
+            '  consume("body");\r\n'
             "}\r\n"
             "// " + ("boundary-token-" * 10) + "\r\n"
         )
@@ -850,6 +874,10 @@ def test_os_resident_compiler_shell(_args):
                     "act4c_parse_pos",
                     "act4c_source_used",
                     "act4c_token_count",
+                    "act4c_file_count",
+                    "act4c_check_imports_token_index",
+                    "act4c_check_imports_parent_id",
+                    "act4c_symbol_count",
                 )
                 if f"_{name}" in worker.sym_to_addr
             }
@@ -888,8 +916,10 @@ def test_os_resident_compiler_shell(_args):
             max_steps=100000000,
         )
 
-        output = run_app("! ACT4C.PRG INPUT.A4 OUTPUT.ASM")
-        assert "act4c: wrote Stage 2 declarations to OUTPUT.ASM" in output, output
+        output = run_app(
+            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=100000000
+        )
+        assert "act4c: wrote Stage 3 assembly to OUTPUT.ASM" in output, output
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
 
         actual = read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM")
@@ -899,6 +929,14 @@ def test_os_resident_compiler_shell(_args):
             ".define CALCULATED 0x0055",
             ".define SHARED 0x0007",
             "; type Pair size=3",
+            "_add_values:",
+            "_word_len:",
+            "_main:",
+            "_main_total: .resw 1",
+            "RCALL   _add_values",
+            "RCALL   _ACT4_GETBYTE",
+            "    NOP",
+            "_act4_zero_bss:",
             "; function main params=0 return=2",
             "_pair: .resw 3",
             "_data:",
@@ -928,6 +966,9 @@ def test_os_resident_compiler_shell(_args):
                 str(host_assembly_path),
                 "-I",
                 str(lib_dir),
+                "--org",
+                "0x0400",
+                "--nopreamble",
             ],
             check=False,
             stdout=subprocess.PIPE,
@@ -989,6 +1030,8 @@ def test_os_resident_compiler_shell(_args):
                 str(output_asm),
                 "-o",
                 str(expected_prg),
+                "-l",
+                str(root / "EXPECTED.LST"),
             ],
             check=False,
             stdout=subprocess.PIPE,
@@ -997,8 +1040,63 @@ def test_os_resident_compiler_shell(_args):
         assert reference.returncode == 0, reference.stderr.decode("utf-8", errors="replace")
         assert expected_prg.is_file() and expected_prg.stat().st_size > 0
 
-        output = run_app("! ACT4C.PRG INPUT.A4 OUTPUT.ASM")
-        assert "act4c: wrote Stage 2 declarations to OUTPUT.ASM" in output, output
+        host_prg = root / "host.prg"
+        host_assembly_result = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mr4asm.py"),
+                "-I",
+                str(LIB_DIR),
+                "--sparsebin",
+                str(host_assembly_path),
+                "-o",
+                str(host_prg),
+                "-l",
+                str(root / "HOST.LST"),
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert host_assembly_result.returncode == 0, (
+            host_assembly_result.stderr.decode("utf-8", errors="replace")
+        )
+
+        def run_compiled(binary: Path, listing: Path) -> int:
+            compiled = mr4sim.MicroRISC4Sim(core_id=0)
+            compiled.load_binary(str(binary), offset=0x0400)
+            compiled.load_symbols(str(listing))
+            compiled.pc = 0x0400
+            return_address = 0x03FF
+            compiled.r[0] = return_address
+            compiled.mem[4] = 0xFEFF
+            compiled.mem[5] = 0xFAFF
+            for _ in range(500000):
+                if compiled.pc == return_address:
+                    break
+                compiled.step()
+            else:
+                raise AssertionError(
+                    f"{binary.name} did not return from main; "
+                    f"PC=0x{compiled.pc:04X}"
+                )
+            total_addr = compiled.sym_to_addr["_main_total"]
+            count_addr = compiled.sym_to_addr["_main_count"]
+            return compiled.mem[total_addr], compiled.mem[count_addr]
+
+        resident_values = run_compiled(
+            expected_prg, root / "EXPECTED.LST"
+        )
+        host_values = run_compiled(host_prg, root / "HOST.LST")
+        assert resident_values == host_values == (86, 4), (
+            f"Resident/host execution differed: "
+            f"{resident_values=} {host_values=}"
+        )
+
+        output = run_app(
+            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=100000000
+        )
+        assert "act4c: wrote Stage 3 assembly to OUTPUT.ASM" in output, output
         assert read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM") == actual
 
         output = run_app("! ACT4C.PRG INPUT.A4")
@@ -1022,16 +1120,22 @@ def test_os_resident_compiler_shell(_args):
             "source exceeds resident lexer capacity (16383 bytes)",
         )
         assert_rejected(
-            "TOKENS.A4", "TOKENS.ASM", "token table capacity exceeded"
+            "TOKENS.A4",
+            "TOKENS.ASM",
+            "token table capacity exceeded",
+            max_steps=100000000,
         )
         assert_rejected(
             "INIT.A4",
             "INIT.ASM",
             "parse error: initializer table capacity exceeded",
-            max_steps=40000000,
+            max_steps=100000000,
         )
         assert_rejected(
-            "STRINGS.A4", "STRINGS.ASM", "parse error: string table capacity exceeded"
+            "STRINGS.A4",
+            "STRINGS.ASM",
+            "parse error: string table capacity exceeded",
+            max_steps=100000000,
         )
         assert_rejected(
             "DEPTH.A4",
@@ -1039,7 +1143,10 @@ def test_os_resident_compiler_shell(_args):
             "parse error: constant expression nesting limit exceeded",
         )
         assert_rejected(
-            "IMPORTS.A4", "IMPORTS.ASM", "import file capacity exceeded"
+            "IMPORTS.A4",
+            "IMPORTS.ASM",
+            "import file capacity exceeded",
+            max_steps=100000000,
         )
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
 

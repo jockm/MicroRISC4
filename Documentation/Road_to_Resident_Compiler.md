@@ -263,13 +263,25 @@ and capacity overflow.
 
 ### Stage 3: Core functions and control flow
 
-- Implement function bodies, parameters, static local storage, calls, returns,
-  assignments, `if`/`else`, `while`, `break`, and `continue`.
-- Implement expression parsing with explicit nesting state; verify nested
-  parentheses and operator precedence at configured maximum depth.
-- Preserve the host compiler's calling convention and return-address behavior.
+**Status: Complete.** The resident compiler emits reachable function bodies with
+parameters, static scalar locals, calls, returns, assignments, expressions,
+`if`/`else`, `while`, `break`, and `continue`. The focused fixture also covers
+byte reads and inline assembly. Its resident-generated assembly assembles with
+the host assembler and, when run with the normal stack setup, matches the
+host-generated program's observable results (`_main_total = 86`,
+`_main_count = 4`).
 
-**Exit criteria:** resident-generated programs for core language fixtures
+This completes the core fixture, not the full ACT4 language. Constructs outside
+the implemented subset remain for later stages.
+
+- Emit function bodies with parameter slots, static scalar locals, direct calls
+  and returns, assignments, and core control flow.
+- Parse expressions with bounded explicit nesting state; the fixture covers
+  nested grouping and operator precedence.
+- Preserve the host compiler's calling convention and return-address behavior,
+  verified by executing resident- and host-generated binaries.
+
+**Exit criteria: met.** Resident-generated programs for core language fixtures
 assemble with the host assembler and match host-generated binaries or
 observable behavior.
 

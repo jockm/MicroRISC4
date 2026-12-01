@@ -178,9 +178,17 @@ FAKERAM_MEM_LATENCY    ?= 2
 FAKERAM_UART_DIVISOR   ?= 868
 ASIC_QUAD_ASAP7_BLD    := $(BUILD_DIR)/asic_quad_asap7
 
+# 2D Mesh / Torus NoC 4x4 (16-Tile) Hierarchical ASIC Cluster (Track F.2)
+ASIC_MESH16_BLD        := $(BUILD_DIR)/asic_mesh16_asap7
+ASIC_MESH_TOP          ?= mr4_mesh16_top
+ASIC_MESH_COLS         ?= 4
+ASIC_MESH_ROWS         ?= 4
+ASIC_MESH_TORUS        ?= 0
+
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
+VERILATOR      ?= verilator
 NEXTPNR_ECP5   ?= nextpnr-ecp5
 ECPPACK        ?= ecppack
 OPENFPGALOADER ?= openFPGALoader
@@ -205,6 +213,8 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         asic-tile-sram-flow asic-quad-sram-flow asic-quad-sram-gls \
         generate-asic-fakeram asic-fakeram-check asic-fakeram-sim asic-fakeram-flow \
         generate-asap7-quad asap7-quad-check asap7-quad-sim asap7-tile-flow asap7-quad-flow \
+        generate-asic-mesh asic-mesh-check asic-mesh-sim asic-mesh-verilator \
+        asap7-mesh-tile-flow asap7-mesh16-flow \
         asic-clean \
         dot-clean clean
 
@@ -1347,6 +1357,123 @@ asap7-quad-flow:
 		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	fi
 	@echo "==> 4-Tile 7nm ASAP7 GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_quad_top_asap7/base/"
+	@$(DOT_CLEAN_CMD)
+
+# ------------------------------------------------------------------------------
+# 2D Mesh / Torus NoC 4x4 (16-Tile) Hierarchical ASIC Cluster (Track F.2)
+# ------------------------------------------------------------------------------
+
+$(ASIC_MESH16_BLD):
+	mkdir -p $@
+
+generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
+	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_MESH16_BLD)/tile_boot.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_MESH16_BLD)/tile_boot.hex" -l "$(ASIC_MESH16_BLD)/tile_boot.lst"
+	@echo "==> Generating 7nm ASAP7 FakeRAM7 2D Mesh mr4_mesh_tile.sv + $(ASIC_MESH_COLS)x$(ASIC_MESH_ROWS) $(ASIC_MESH_TOP).sv..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic_mesh.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_MESH16_BLD)/tile_boot.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_MESH16_BLD)" \
+		--mem-target sram1p \
+		--sram-pdk asap7 \
+		--mem-words 2048 \
+		--mem-latency 2 \
+		--clk-mhz 2500 \
+		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		--mesh-cols "$(ASIC_MESH_COLS)" \
+		--mesh-rows "$(ASIC_MESH_ROWS)" \
+		$(if $(filter 1,$(ASIC_MESH_TORUS)),--torus,) \
+		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
+		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
+		--top-name "$(ASIC_MESH_TOP)"
+	@$(DOT_CLEAN_CMD)
+
+asic-mesh-check: generate-asic-mesh
+	@echo "==> Checking $(ASIC_MESH16_BLD)/mr4_mesh_tile.sv for forbidden FPGA primitives..."
+	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_MESH16_BLD)/mr4_mesh_tile.sv"; then \
+		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found!"; exit 1; \
+	fi
+	@echo "==> Running Yosys preflight on 7nm ASAP7 mr4_mesh_tile & $(ASIC_MESH_TOP)..."
+	@$(YOSYS) -l "$(ASIC_MESH16_BLD)/tile_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_MESH16_BLD)/mr4_mesh_tile.sv; hierarchy -check -top mr4_mesh_tile; proc; opt; check -assert; stat" | tail -n 25
+	@$(YOSYS) -l "$(ASIC_MESH16_BLD)/mesh16_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv; hierarchy -check -top $(ASIC_MESH_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@echo "==> [PASS] 4x4 2D Mesh tile & hierarchical top preflight clean!"
+	@$(DOT_CLEAN_CMD)
+
+asic-mesh-sim:
+	@"$(MAKE)" generate-asic-mesh FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4-state -DSYNTHESIS 4x4 (16-tile) 2D Mesh sim with $(IVERILOG)..."
+	@$(IVERILOG) -g2012 -DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		-o "$(ASIC_MESH16_BLD)/tb_mr4_mesh16.vvp" \
+		asic/mr4_fakeram/sim/fakeram_models.sv \
+		asic/mr4_mesh16_asap7/tb_mr4_mesh16.sv \
+		"$(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP)_sim.sv"
+	@echo "==> Running 4-state 4x4 (16-tile) 2D Mesh simulation ($(VVP))..."
+	@$(VVP) "$(ASIC_MESH16_BLD)/tb_mr4_mesh16.vvp"
+	@$(DOT_CLEAN_CMD)
+
+asic-mesh-verilator:
+	@"$(MAKE)" generate-asic-mesh FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4x4 (16-tile) 2D Mesh sim with $(VERILATOR) --binary --timing..."
+	@$(VERILATOR) --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
+		-DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		--top-module tb_mr4_mesh16 \
+		--Mdir "$(ASIC_MESH16_BLD)/obj_dir" \
+		-o Vtb_mr4_mesh16 \
+		asic/mr4_fakeram/sim/fakeram_models.sv \
+		asic/mr4_mesh16_asap7/tb_mr4_mesh16.sv \
+		"$(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP)_sim.sv"
+	@echo "==> Running Verilator 4x4 (16-tile) 2D Mesh simulation..."
+	@"$(ASIC_MESH16_BLD)/obj_dir/Vtb_mr4_mesh16"
+	@$(DOT_CLEAN_CMD)
+
+asap7-mesh-tile-flow: generate-asic-mesh
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Hardening 7nm ASAP7 2D Mesh mr4_mesh_tile macro in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_mesh_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_mesh_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	fi
+	@echo "==> Hardened 7nm mr4_mesh_tile abstracts ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base/"
+	@$(DOT_CLEAN_CMD)
+
+asap7-mesh16-flow:
+	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base"; \
+	if [ ! -f "$$TILE_OUT/mr4_mesh_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
+		echo "[FAIL] Hardened 7nm mr4_mesh_tile abstracts not found under $$TILE_OUT. Run 'make asap7-mesh-tile-flow' first."; exit 1; \
+	fi
+	@if [ ! -f "$(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv" ]; then \
+		"$(MAKE)" generate-asic-mesh; \
+	fi
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Assembling 4x4 (16-tile) 7nm ASAP7 $(ASIC_MESH_TOP) in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_mesh16_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_mesh16_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
+	@echo "==> 4x4 (16-Tile) 7nm ASAP7 2D Mesh GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.

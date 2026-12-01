@@ -8,7 +8,7 @@ const u16 ACT4C_PATH_BYTES = 64;
 const u16 ACT4C_IO_WORDS = 64;
 const u16 ACT4C_SOURCE_BYTES = 16384;
 // Keep the worker return stack clear of the resident compiler's BSS.
-const u16 ACT4C_MAX_TOKENS = 1920;
+const u16 ACT4C_MAX_TOKENS = 1792;
 const u16 ACT4C_MAX_FILES = 16;
 const u16 ACT4C_MAX_SYMBOLS = 256;
 const u16 ACT4C_SYMBOL_HASH_SLOTS = 512;
@@ -2392,6 +2392,30 @@ void act4c_codegen_array_element_address(u16 array_token, u16 index_token) {
     act4c_emit_text("\r\nADD     R1, R2\r\n");
 }
 
+void act4c_codegen_load_pointer_address(u16 pointer_token) {
+    u16 symbol_id = 0;
+    if (act4c_codegen_find_param(pointer_token) == 0xFFFF
+        && act4c_codegen_find_local(pointer_token) == 0xFFFF) {
+        symbol_id = act4c_find_symbol(pointer_token);
+        if (symbol_id == 0xFFFF || act4c_symbol_kind[symbol_id] != 2
+            || (act4c_symbol_flags[symbol_id] & 16) != 0) {
+            act4c_parse_fail("dereference target must be a variable");
+        }
+    }
+    act4c_codegen_load_simple(pointer_token);
+}
+
+void act4c_codegen_pointer_increment(u16 pointer_token, u16 increment) {
+    act4c_codegen_load_pointer_address(pointer_token);
+    act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
+    if (increment != 0) {
+        act4c_emit_text("INC     R1\r\n");
+    } else {
+        act4c_emit_text("DEC     R1\r\n");
+    }
+    act4c_emit_text("LD      (R0), R1\r\n");
+}
+
 void act4c_codegen_array_increment(u16 array_token, u16 index_token,
     u16 increment) {
     act4c_codegen_array_element_address(array_token, index_token);
@@ -3109,6 +3133,20 @@ void act4c_codegen_statement(void) {
             act4c_codegen_inline_asm();
         } else if (act4c_codegen_is_type_start(act4c_parse_pos) != 0) {
             act4c_codegen_local_declaration();
+        } else if (act4c_parse_pos + 5
+                < act4c_function_body_end[act4c_codegen_function_id]
+            && act4c_at_text("(") != 0
+            && act4c_token_equals(act4c_parse_pos + 1, "*") != 0
+            && act4c_token_type[act4c_parse_pos + 2] == ACT4C_T_IDENT
+            && act4c_token_equals(act4c_parse_pos + 3, ")") != 0
+            && (act4c_token_equals(act4c_parse_pos + 4, "++") != 0
+                || act4c_token_equals(act4c_parse_pos + 4, "--") != 0)
+            && act4c_token_equals(act4c_parse_pos + 5, ";") != 0) {
+            target_token = act4c_parse_pos + 2;
+            operation = act4c_token_equals(act4c_parse_pos + 4, "++");
+            act4c_parse_pos += 5;
+            act4c_expect_text(";");
+            act4c_codegen_pointer_increment(target_token, operation);
         } else if (act4c_at_text("*") != 0) {
             act4c_parse_pos++;
             if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
@@ -3116,22 +3154,12 @@ void act4c_codegen_statement(void) {
             }
             target_token = act4c_parse_pos;
             act4c_parse_pos++;
-            if (act4c_codegen_find_param(target_token) == 0xFFFF
-                && act4c_codegen_find_local(target_token) == 0xFFFF) {
-                index_token = act4c_find_symbol(target_token);
-                if (index_token == 0xFFFF
-                    || act4c_symbol_kind[index_token] != 2
-                    || (act4c_symbol_flags[index_token] & 16) != 0) {
-                    act4c_parse_fail(
-                        "dereference assignment target must be a variable");
-                }
-            }
             operation = act4c_codegen_assignment_operator(act4c_parse_pos);
             if (act4c_at_text("=") == 0 && operation == 0) {
                 act4c_parse_fail("unsupported dereference assignment operator");
             }
             act4c_parse_pos++;
-            act4c_codegen_load_simple(target_token);
+            act4c_codegen_load_pointer_address(target_token);
             act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
             if (operation != 0) {
                 act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
@@ -3150,6 +3178,18 @@ void act4c_codegen_statement(void) {
         } else if (act4c_at_text("++") != 0 || act4c_at_text("--") != 0) {
             operation = act4c_at_text("++");
             act4c_parse_pos++;
+            if (act4c_at_text("*") != 0) {
+                act4c_parse_pos++;
+                if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
+                    act4c_parse_fail(
+                        "dereference increment target must be a variable");
+                }
+                target_token = act4c_parse_pos;
+                act4c_parse_pos++;
+                act4c_expect_text(";");
+                act4c_codegen_pointer_increment(target_token, operation);
+                continue;
+            }
             if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
                 act4c_parse_fail("increment target must be a variable");
             }

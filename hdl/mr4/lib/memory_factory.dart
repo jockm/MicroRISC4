@@ -44,7 +44,15 @@ enum SramPdk {
 
   /// SkyWater 130 nm OpenRAM 1RW+1R dual-port SRAM
   /// (`sky130_sram_2kbyte_1rw1r_32x512_8`) via `MemoryTarget.asicSram`.
-  sky130Openram;
+  sky130Openram,
+
+  /// Nangate 45 nm ORFS FakeRAM single-port macro (`fakeram45_1024x32`)
+  /// via `MemoryTarget.asicSram1p` (Track G.1, 1+ GHz 2-cycle pipelined SRAM).
+  fakeram45,
+
+  /// ASAP7 7 nm ORFS FakeRAM single-port macro (`fakeram7_2048x39`)
+  /// via `MemoryTarget.asicSram1p` (Track G.1, 2.5-3+ GHz 2-cycle pipelined SRAM).
+  fakeram7;
 
   static SramPdk parse(String raw) {
     switch (raw.trim().toLowerCase()) {
@@ -63,9 +71,17 @@ enum SramPdk {
       case 'sky130-openram':
       case 'openram':
         return SramPdk.sky130Openram;
+      case 'nangate45':
+      case 'fakeram45':
+      case 'ng45':
+        return SramPdk.fakeram45;
+      case 'asap7':
+      case 'fakeram7':
+        return SramPdk.fakeram7;
       default:
         throw ArgumentError(
-          'Unknown SRAM PDK "$raw" (expected: generic, ihp-sg13g2, sky130hd)',
+          'Unknown SRAM PDK "$raw" '
+          '(expected: generic, ihp-sg13g2, sky130hd, nangate45, asap7)',
         );
     }
   }
@@ -1164,17 +1180,51 @@ class AsicSramSpMacro extends Module with SystemVerilog {
   final String? foundryCellName;
   final Uint16List mem;
 
-  static String resolveIhpFoundryCell(int depth, int dataWidth) {
-    if (dataWidth == 16 && depth == 1024) {
-      return 'RM_IHPSG13_1P_1024x16_c2_bm_bist';
+  static String resolveFoundryCell(SramPdk pdk, int depth, int dataWidth) {
+    if (pdk == SramPdk.ihpSg13g2) {
+      if (dataWidth == 16 && depth == 1024) {
+        return 'RM_IHPSG13_1P_1024x16_c2_bm_bist';
+      }
+      if (dataWidth == 16 && depth == 4096) {
+        return 'RM_IHPSG13_1P_4096x16_c3_bm_bist';
+      }
+      throw ArgumentError(
+        'SramPdk.ihpSg13g2 supports 1024x16 or 4096x16, got ${depth}x$dataWidth',
+      );
     }
-    if (dataWidth == 16 && depth == 4096) {
-      return 'RM_IHPSG13_1P_4096x16_c3_bm_bist';
+    if (pdk == SramPdk.fakeram45) {
+      if (dataWidth == 16 && depth == 1024) {
+        return 'fakeram45_1024x32';
+      }
+      throw ArgumentError(
+        'SramPdk.fakeram45 supports 1024x16 (wrapped on fakeram45_1024x32; '
+        'use interleaved=true for 2048x16), got ${depth}x$dataWidth',
+      );
     }
-    throw ArgumentError(
-      'SramPdk.ihpSg13g2 supports 1024x16 (RM_IHPSG13_1P_1024x16_c2_bm_bist) '
-      'or 4096x16 (RM_IHPSG13_1P_4096x16_c3_bm_bist), got ${depth}x$dataWidth',
-    );
+    if (pdk == SramPdk.fakeram7) {
+      if (dataWidth == 16 && depth == 2048) {
+        return 'fakeram7_2048x39';
+      }
+      throw ArgumentError(
+        'SramPdk.fakeram7 supports 2048x16 (wrapped on fakeram7_2048x39), '
+        'got ${depth}x$dataWidth',
+      );
+    }
+    throw ArgumentError('No foundry 1P cell mapping for $pdk');
+  }
+
+  static String _wrapperName(SramPdk pdk, int depth, int dataWidth, String? override) {
+    switch (pdk) {
+      case SramPdk.ihpSg13g2:
+        return 'mr4_ihp_sram_sp_${depth}x$dataWidth';
+      case SramPdk.fakeram45:
+        return 'mr4_fakeram45_sp_${depth}x$dataWidth';
+      case SramPdk.fakeram7:
+        return 'mr4_fakeram7_sp_${depth}x$dataWidth';
+      case SramPdk.generic:
+      case SramPdk.sky130Openram:
+        return override ?? 'mr4_sram_sp_${depth}x$dataWidth';
+    }
   }
 
   AsicSramSpMacro({
@@ -1191,12 +1241,12 @@ class AsicSramSpMacro extends Module with SystemVerilog {
     void Function(int addr, int data)? onWrite,
     super.name = 'asic_sram_sp_macro',
   })  : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength,
-        foundryCellName = (sramPdk == SramPdk.ihpSg13g2)
-            ? (macroName ?? resolveIhpFoundryCell(depth, dataWidth))
+        foundryCellName = (sramPdk == SramPdk.ihpSg13g2 ||
+                sramPdk == SramPdk.fakeram45 ||
+                sramPdk == SramPdk.fakeram7)
+            ? (macroName ?? resolveFoundryCell(sramPdk, depth, dataWidth))
             : null,
-        macroName = (sramPdk == SramPdk.ihpSg13g2)
-            ? 'mr4_ihp_sram_sp_${depth}x$dataWidth'
-            : (macroName ?? 'mr4_sram_sp_${depth}x$dataWidth'),
+        macroName = _wrapperName(sramPdk, depth, dataWidth, macroName),
         mem = Uint16List(depth) {
     if (initialMemory != null) {
       initialMemory.forEach((a, v) {
@@ -1252,6 +1302,97 @@ class AsicSramSpMacro extends Module with SystemVerilog {
 
   @override
   String definitionVerilog(String definitionType) {
+    if (sramPdk == SramPdk.fakeram45) {
+      final cell = foundryCellName!;
+      return '''
+module $definitionType (
+  input  logic clk,
+  input  logic [${addrWidth - 1}:0] addr,
+  input  logic [${dataWidth - 1}:0] wdata,
+  input  logic we,
+  input  logic en,
+  output logic [${dataWidth - 1}:0] rdata
+);
+`ifdef SYNTHESIS
+  // Nangate 45 nm ORFS FakeRAM single-port macro ($cell)
+  logic [31:0] rd_wide;
+  $cell u_sram (
+    .clk       (clk),
+    .ce_in     (en),
+    .we_in     (we),
+    .addr_in   (addr),
+    .wd_in     ({16'd0, wdata}),
+    .w_mask_in (32'h0000_FFFF),
+    .rd_out    (rd_wide)
+  );
+  assign rdata = rd_wide[15:0];
+`else
+  logic [${dataWidth - 1}:0] mem [0:${depth - 1}];
+  integer _init_i;
+  initial begin
+    for (_init_i = 0; _init_i < $depth; _init_i = _init_i + 1) begin
+      mem[_init_i] = $dataWidth'd0;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (en) begin
+      if (we) begin
+        mem[addr] <= wdata;
+      end else begin
+        rdata <= mem[addr];
+      end
+    end
+  end
+`endif
+endmodule
+''';
+    }
+
+    if (sramPdk == SramPdk.fakeram7) {
+      final cell = foundryCellName!;
+      return '''
+module $definitionType (
+  input  logic clk,
+  input  logic [${addrWidth - 1}:0] addr,
+  input  logic [${dataWidth - 1}:0] wdata,
+  input  logic we,
+  input  logic en,
+  output logic [${dataWidth - 1}:0] rdata
+);
+`ifdef SYNTHESIS
+  // ASAP7 7 nm ORFS FakeRAM single-port macro ($cell)
+  logic [38:0] rd_wide;
+  $cell u_sram (
+    .clk     (clk),
+    .ce_in   (en),
+    .we_in   (we),
+    .addr_in (addr),
+    .wd_in   ({23'd0, wdata}),
+    .rd_out  (rd_wide)
+  );
+  assign rdata = rd_wide[15:0];
+`else
+  logic [${dataWidth - 1}:0] mem [0:${depth - 1}];
+  integer _init_i;
+  initial begin
+    for (_init_i = 0; _init_i < $depth; _init_i = _init_i + 1) begin
+      mem[_init_i] = $dataWidth'd0;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (en) begin
+      if (we) begin
+        mem[addr] <= wdata;
+      end else begin
+        rdata <= mem[addr];
+      end
+    end
+  end
+`endif
+endmodule
+''';
+    }
+
     if (sramPdk == SramPdk.ihpSg13g2) {
       final cell = foundryCellName!;
       final bmAllOnes = "$dataWidth'h${'F' * ((dataWidth + 3) ~/ 4)}";

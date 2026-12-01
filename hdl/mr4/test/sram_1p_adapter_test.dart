@@ -579,4 +579,56 @@ _add_next:
       expect(sv, isNot(contains('EHXPLLL')));
     }
   });
+
+  test('SramPdk.fakeram45 & SramPdk.fakeram7 emit 2-cycle FakeRAM macro wrappers',
+      () async {
+    final ng45 = AsicTop(
+      clk: Logic(name: 'clk'),
+      rstN: Logic(name: 'rst_n'),
+      uartRxd: Logic(name: 'uart_rxd'),
+      uartDivisor: 16,
+      config: CpuConfig(
+        coreId: 0,
+        enableCpuid: false,
+        enableUart: true,
+        isPipelined: true,
+        memReadLatency: 2,
+        memoryTarget: MemoryTarget.asicSram1p,
+        sramPdk: SramPdk.fakeram45,
+        sramInterleaved: true,
+        bootRomBase: 0x0100,
+        bootRomWords: List<int>.filled(256, 0),
+        memWords: 2048,
+      ),
+    );
+    await ng45.build();
+    final sv45 = ng45.generateSynth();
+    expect(sv45, contains('module mr4_fakeram45_sp_1024x16'));
+    expect(sv45, contains('fakeram45_1024x32'));
+    expect(sv45, contains("32'h0000_FFFF"));
+
+    final a7 = AsicTop(
+      clk: Logic(name: 'clk'),
+      rstN: Logic(name: 'rst_n'),
+      uartRxd: Logic(name: 'uart_rxd'),
+      uartDivisor: 16,
+      config: CpuConfig(
+        coreId: 0,
+        enableCpuid: false,
+        enableUart: true,
+        isPipelined: true,
+        memReadLatency: 2,
+        memoryTarget: MemoryTarget.asicSram1p,
+        sramPdk: SramPdk.fakeram7,
+        sramInterleaved: false,
+        bootRomBase: 0x0100,
+        bootRomWords: List<int>.filled(256, 0),
+        memWords: 2048,
+      ),
+    );
+    await a7.build();
+    final sv7 = a7.generateSynth();
+    expect(sv7, contains('module mr4_fakeram7_sp_2048x16'));
+    expect(sv7, contains('fakeram7_2048x39'));
+  });
 }

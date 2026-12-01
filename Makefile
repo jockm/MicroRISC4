@@ -153,6 +153,22 @@ SKY130_SRAM_DIR        := $(ASIC_SRAM_BLD)/macros/sky130
 SKY130_SRAM_NAME       := sky130_sram_2kbyte_1rw1r_32x512_8
 SKY130_SRAM_URL        := https://raw.githubusercontent.com/VLSIDA/sky130_sram_macros/main/$(SKY130_SRAM_NAME)
 
+# 45 nm & 7 nm 2-Cycle Pipelined FakeRAM Flow + 7 nm 4-Tile Cluster (Track G.1)
+ASIC_FAKERAM_BLD       := $(BUILD_DIR)/asic_fakeram
+ASIC_FAKERAM_SV        := $(ASIC_FAKERAM_BLD)/mr4_asic_top.sv
+FAKERAM_PLATFORM       ?= $(if $(filter command line,$(origin ASIC_PLATFORM)),$(ASIC_PLATFORM),nangate45)
+ifeq ($(FAKERAM_PLATFORM),asap7)
+FAKERAM_INTERLEAVED    ?= 0
+FAKERAM_CLOCK_MHZ      ?= 2800
+else
+FAKERAM_INTERLEAVED    ?= 1
+FAKERAM_CLOCK_MHZ      ?= 1000
+endif
+FAKERAM_MEM_WORDS      ?= 2048
+FAKERAM_MEM_LATENCY    ?= 2
+FAKERAM_UART_DIVISOR   ?= 868
+ASIC_QUAD_ASAP7_BLD    := $(BUILD_DIR)/asic_quad_asap7
+
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
@@ -178,6 +194,8 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         generate-asic-sram asic-sram-check asic-sram-sim sky130-sram-fetch asic-sram-flow asic-sram-gls \
         generate-asic-tile-sram asic-tile-sram-check asic-quad-sram-sim \
         asic-tile-sram-flow asic-quad-sram-flow asic-quad-sram-gls \
+        generate-asic-fakeram asic-fakeram-check asic-fakeram-sim asic-fakeram-flow \
+        generate-asap7-quad asap7-quad-check asap7-quad-sim asap7-tile-flow asap7-quad-flow \
         asic-clean \
         dot-clean clean
 
@@ -252,6 +270,10 @@ help:
 	@echo "  make asic-tile-sram-flow     - Harden 130nm hard-SRAM mr4_tile macro & export LEF/LIB/GDS via ORFS Docker"
 	@echo "  make asic-quad-sram-flow     - Assemble 4-tile 130nm shuttle chip mr4_quad_top from hardened mr4_tile"
 	@echo "  make asic-quad-sram-gls      - Run hierarchical post-route GLS on routed 4-tile + tile 6_final.v netlists"
+	@echo "  make asic-fakeram-flow       - Run 2-cycle pipelined FakeRAM ORFS flow (FAKERAM_PLATFORM=nangate45|asap7, Track G.1)"
+	@echo "  make asic-fakeram-sim        - Run 4-state Icarus sim of 2-cycle FakeRAM RTL + behavioral FakeRAM models"
+	@echo "  make asap7-tile-flow         - Harden 7nm ASAP7 mr4_tile (fakeram7_2048x39, 2-cycle SRAM) via ORFS Docker"
+	@echo "  make asap7-quad-flow         - Assemble 4-tile 7nm ASAP7 mr4_quad_top (16KB FakeRAM7) from hardened tile"
 	@echo "  make asic-clean       - Clean cached ORFS outputs (ASIC_PLATFORM=nangate45|asap7|all, optional ASIC_DESIGN=...)"
 	@echo "  make dot-clean        - Remove macOS ._ metadata files (where dot_clean exists)"
 	@echo "  make clean            - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts"
@@ -1099,6 +1121,157 @@ asic-quad-sram-gls:
 		$$CELL_MODELS && \
 	echo "==> Running hierarchical 4-tile post-route Gate-Level Simulation ($(VVP))..." && \
 	$(VVP) "$(ASIC_TILE_SRAM_BLD)/tb_mr4_quad_sram_gls_$(ASIC_SRAM_PLATFORM).vvp"
+	@$(DOT_CLEAN_CMD)
+
+# ------------------------------------------------------------------------------
+# 45 nm & 7 nm 2-Cycle Pipelined FakeRAM GHz Closure + 7 nm Quad (Track G.1)
+# ------------------------------------------------------------------------------
+
+$(ASIC_FAKERAM_BLD) $(ASIC_QUAD_ASAP7_BLD):
+	mkdir -p $@
+
+generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
+	@echo "==> Assembling ASIC Boot ROM ($(ASIC_BOOT_PROGRAM)) -> $(ASIC_FAKERAM_BLD)/boot_rom.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_BOOT_PROGRAM)" --hex -o "$(ASIC_FAKERAM_BLD)/boot_rom.hex" -l "$(ASIC_FAKERAM_BLD)/boot_rom.lst"
+	@echo "==> Generating 2-cycle FakeRAM ASIC RTL ($(ASIC_FAKERAM_SV), platform=$(FAKERAM_PLATFORM))..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_FAKERAM_BLD)/boot_rom.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_FAKERAM_BLD)" \
+		--mem-target sram1p \
+		--sram-pdk "$(FAKERAM_PLATFORM)" \
+		$(if $(filter 1,$(FAKERAM_INTERLEAVED)),--sram-interleaved,) \
+		--mem-words "$(FAKERAM_MEM_WORDS)" \
+		--mem-latency "$(FAKERAM_MEM_LATENCY)" \
+		--clk-mhz "$(FAKERAM_CLOCK_MHZ)" \
+		--uart-divisor "$(FAKERAM_UART_DIVISOR)"
+	@$(DOT_CLEAN_CMD)
+
+asic-fakeram-check: generate-asic-fakeram
+	@echo "==> Running Yosys preflight on 2-cycle FakeRAM $(ASIC_FAKERAM_SV) ($(FAKERAM_PLATFORM))..."
+	@$(YOSYS) -l "$(ASIC_FAKERAM_BLD)/fakeram_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_FAKERAM_SV); hierarchy -check -top $(ASIC_TOP); proc; opt; check -assert; stat" | tail -n 30
+	@echo "==> [PASS] 2-cycle FakeRAM structural preflight clean ($(FAKERAM_PLATFORM))!"
+	@$(DOT_CLEAN_CMD)
+
+asic-fakeram-sim:
+	@"$(MAKE)" generate-asic-fakeram \
+		FAKERAM_PLATFORM="$(FAKERAM_PLATFORM)" \
+		FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4-state -DSYNTHESIS 2-cycle FakeRAM sim ($(FAKERAM_PLATFORM)) with $(IVERILOG)..."
+	@$(IVERILOG) -g2012 -DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		-o "$(ASIC_FAKERAM_BLD)/tb_fakeram_$(FAKERAM_PLATFORM).vvp" \
+		asic/mr4_fakeram/sim/fakeram_models.sv \
+		asic/mr4_sram/sim/tb_mr4_sram.sv \
+		"$(ASIC_FAKERAM_SV)"
+	@echo "==> Running 4-state 2-cycle FakeRAM simulation ($(VVP))..."
+	@$(VVP) "$(ASIC_FAKERAM_BLD)/tb_fakeram_$(FAKERAM_PLATFORM).vvp"
+	@$(DOT_CLEAN_CMD)
+
+asic-fakeram-flow: generate-asic-fakeram
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Running 2-cycle FakeRAM ORFS ($(FAKERAM_PLATFORM), target=$(ORFS_TARGET)) in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_fakeram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(FAKERAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_fakeram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(FAKERAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
+	@echo "==> FakeRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base/"
+	@$(DOT_CLEAN_CMD)
+
+generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
+	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_QUAD_ASAP7_BLD)/tile_boot.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_QUAD_ASAP7_BLD)/tile_boot.hex" -l "$(ASIC_QUAD_ASAP7_BLD)/tile_boot.lst"
+	@echo "==> Generating 7nm ASAP7 FakeRAM7 mr4_tile.sv + 4-tile mr4_quad_top.sv..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic_tile.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_QUAD_ASAP7_BLD)/tile_boot.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_QUAD_ASAP7_BLD)" \
+		--mem-target sram1p \
+		--sram-pdk asap7 \
+		--mem-words 2048 \
+		--mem-latency 2 \
+		--clk-mhz 2500 \
+		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		--num-tiles 4 \
+		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
+		--top-name "$(ASIC_QUAD_TOP)"
+	@$(DOT_CLEAN_CMD)
+
+asap7-quad-check: generate-asap7-quad
+	@echo "==> Running Yosys preflight on 7nm ASAP7 FakeRAM7 mr4_tile & mr4_quad_top..."
+	@$(YOSYS) -l "$(ASIC_QUAD_ASAP7_BLD)/tile_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_QUAD_ASAP7_BLD)/mr4_tile.sv; hierarchy -check -top mr4_tile; proc; opt; check -assert; stat" | tail -n 25
+	@$(YOSYS) -l "$(ASIC_QUAD_ASAP7_BLD)/quad_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_QUAD_ASAP7_BLD)/$(ASIC_QUAD_TOP).sv; hierarchy -check -top $(ASIC_QUAD_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@echo "==> [PASS] 7nm ASAP7 FakeRAM7 tile & quad preflight clean!"
+	@$(DOT_CLEAN_CMD)
+
+asap7-quad-sim:
+	@"$(MAKE)" generate-asap7-quad FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 4-state -DSYNTHESIS 7nm 4-tile FakeRAM7 sim with $(IVERILOG)..."
+	@$(IVERILOG) -g2012 -DSYNTHESIS -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		-o "$(ASIC_QUAD_ASAP7_BLD)/tb_mr4_quad_asap7.vvp" \
+		asic/mr4_fakeram/sim/fakeram_models.sv \
+		asic/mr4_quad_sram/tb_mr4_quad_sram.sv \
+		"$(ASIC_QUAD_ASAP7_BLD)/$(ASIC_QUAD_TOP)_sim.sv"
+	@echo "==> Running 4-state 7nm 4-tile FakeRAM7 simulation ($(VVP))..."
+	@$(VVP) "$(ASIC_QUAD_ASAP7_BLD)/tb_mr4_quad_asap7.vvp"
+	@$(DOT_CLEAN_CMD)
+
+asap7-tile-flow: generate-asap7-quad
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Hardening 7nm ASAP7 FakeRAM7 mr4_tile macro in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	fi
+	@echo "==> Hardened 7nm mr4_tile abstracts ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_tile_asap7/base/"
+	@$(DOT_CLEAN_CMD)
+
+asap7-quad-flow:
+	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_tile_asap7/base"; \
+	if [ ! -f "$$TILE_OUT/mr4_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
+		echo "[FAIL] Hardened 7nm mr4_tile abstracts not found under $$TILE_OUT. Run 'make asap7-tile-flow' first."; exit 1; \
+	fi
+	@if [ ! -f "$(ASIC_QUAD_ASAP7_BLD)/$(ASIC_QUAD_TOP).sv" ]; then \
+		"$(MAKE)" generate-asap7-quad; \
+	fi
+	@mkdir -p "$(ASIC_BLD)/orfs"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Assembling 4-tile 7nm ASAP7 mr4_quad_top in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_quad_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
+	@echo "==> 4-Tile 7nm ASAP7 GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_quad_top_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.

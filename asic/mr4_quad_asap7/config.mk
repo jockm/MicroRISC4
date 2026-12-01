@@ -33,7 +33,7 @@ export MACRO_PLACE_HALO       ?= 2 2
 export MACRO_PLACE_CHANNEL    ?= 8 8
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
-# 2x2 grid of 90 x 215 um tiles + channels = 220 x 470 um (~0.103 mm^2 die!)
-export DIE_AREA  ?= 0 0 220 470
-export CORE_AREA ?= 8 8 212 462
+# 2x2 grid of 90 x 215 um tiles + >=20 um rtl_macro_placer channels = 260 x 520 um (~0.135 mm^2 die!)
+export DIE_AREA  ?= 0 0 260 520
+export CORE_AREA ?= 8 8 252 512
 export PDN_TCL   ?= $(MR4_QUAD_A7_DIR)/pdn_asap7.tcl

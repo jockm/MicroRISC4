@@ -1204,13 +1204,13 @@ endef
 
 # First we make the os variables.
 OS_BIN_NAMES := os_main
-$(eval $(call bulk_define_vars,os,$(OS_APP_NAMES),bin))
+$(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
 OS_APP_NAMES := ls ps cat xi fibers mul asm act4c
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
-OS_APP_PRGS := $(foreach app,$(APP_TARGETS),$($(shell echo $(app) | tr '[:lower:]' '[:upper:]')_PRG))
+OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
 .PHONY: os-build sd-img sim-os os-test test-os clean-os
 

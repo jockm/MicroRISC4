@@ -216,24 +216,16 @@ small enough to run for every resident compiler change.
 - Prove that the resident application can read a source file and write a
   complete deterministic output file before adding language support.
 
-**Status: Complete.** [`mr4src/act4/apps/act4c.a4`](../mr4src/act4/apps/act4c.a4)
-builds as `ACT4C.PRG` and is installed in `/BIN` by the OS image target. Its
-two-path interface rejects missing/extra arguments, overlong paths, and
-case-insensitively identical paths. It reads in 64-word chunks, checks for
-read/close failures and word-count overflow, and writes a bounded Stage 1
-assembly smoke artifact in 128-byte chunks. The output explicitly states that
-the frontend is not implemented and includes the words read and a checksum so
-tests can prove the entire input was consumed. No output file is opened until
-the input has been completely read and closed.
+**Status: Complete (historical).** This stage established the
+[`mr4src/act4/apps/act4c.a4`](../mr4src/act4/apps/act4c.a4) application,
+two-path command interface, bounded chunked file I/O, and failure handling.
+At the end of Stage 1, the program emitted a smoke artifact that explicitly
+said the frontend was not implemented. Stage 2 has since replaced that output
+with declaration assembly.
 
-The resident integration test feeds it an input larger than one syscall
-transfer, verifies the exact output and deterministic overwrite, assembles that
-output with the host assembler, and checks usage, same-path, and missing-source
-failures. This stage establishes the resident application and I/O path only; it
-does not claim to compile ACT4 source.
-
-`make os-test` passed all 20 scenarios, including the resident compiler shell
-test.
+The Stage 1 resident test covered multi-transfer input, deterministic output,
+host-assembler acceptance, usage, same-path, and missing-source errors. The
+then-current `make os-test` passed all 20 scenarios.
 
 **Exit criteria:** the program runs under Mr4OS, handles files larger than one
 syscall transfer, and leaves no partial output presented as a successful
@@ -241,12 +233,30 @@ compile after an error.
 
 ### Stage 2: Lexer, tables, imports, and declarations
 
-- Implement the lexer, source locations, string/identifier pools, bounded
-  symbol/type tables, constant evaluation, and parser frame/stack primitives.
-- Add imports, duplicate suppression, and the supported include search rules.
-- Parse constants, primitive and aggregate types, globals, and function
-  signatures.
-- Emit constants, initialized data, BSS, and strings.
+**Status: In progress.** The resident frontend now tokenizes bounded
+multi-file input with source locations, resolves nested relative imports and
+`/LIB` fallback with duplicate suppression, and parses constants, primitive
+and aggregate types, global declarations, and function signatures. Constant
+expressions cover the current 16-bit arithmetic and bitwise subset. The output
+contains constant definitions, initialized data, BSS storage, string literals,
+and signature comments. Function bodies are only scanned for balanced braces
+and string literals; function code generation is not part of this stage.
+
+The focused resident integration test passes declaration, import, output
+assembly, deterministic overwrite, and malformed-parse checks. Remaining work
+is to broaden declaration/capacity fixtures and verify host/resident symbol and
+data agreement before declaring the stage complete.
+
+Implemented work:
+
+- Bound source, token, file, symbol, initializer, string, and expression-stack
+  capacities; report lexical and parse errors with source locations.
+- Resolve nested imports relative to the importing source, then through
+  `/LIB`, and suppress duplicate imports.
+- Parse constants and constant expressions; calculate aggregate sizes and
+  global storage sizes; collect function signatures and string literals.
+- Emit assembler-compatible constant definitions, initialized words, string
+  literals, and zero-initialized storage.
 
 **Exit criteria:** declaration-focused fixtures produce matching host/resident
 symbols and data, with explicit diagnostics for malformed syntax and capacity

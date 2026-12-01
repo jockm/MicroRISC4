@@ -732,11 +732,20 @@ def test_os_resident_compiler_shell(_args):
             'import "nested.a4";\r\n'
             'import "shared.a4";\r\n'
             'import "EXTRA.A4";\r\n'
+            "type Pair {\r\n"
+            "  u16 left;\r\n"
+            "  u16 right[2];\r\n"
+            "};\r\n"
             "const u16 VALUE = 0x2A;\r\n"
+            "const u16 CALCULATED = +(VALUE * 2 + 1);\r\n"
+            "Pair pair;\r\n"
             "u16 data[2] = {1, 2};\r\n"
             "u16 letter = 'A';\r\n"
+            "u16 zeros[3] = {0, 0, 0};\r\n"
+            'u16* message = "resident";\r\n'
             "void main(void) {\r\n"
             "  u16 total = VALUE << 1;\r\n"
+            '  sys_puts("body");\r\n'
             "}\r\n"
             "// " + ("boundary-token-" * 10) + "\r\n"
         )
@@ -747,6 +756,9 @@ def test_os_resident_compiler_shell(_args):
         assert len(source_bytes) > 128 and len(source_bytes) % 2 == 1
         (work / "INPUT.A4").write_bytes(source_bytes)
         (work / "INVALID.A4").write_bytes(b"void main(void) { ? }\r\n")
+        (work / "BAD.A4").write_text(
+            "const u16 BAD = 1 + ;\n", encoding="ascii"
+        )
         nested_text = 'import "shared.a4";\nu16 nested(void) {}\n'
         shared_text = "const u16 SHARED = 7;\n"
         extra_text = "u16 extra(void) {}\n"
@@ -799,70 +811,31 @@ def test_os_resident_compiler_shell(_args):
             return output
 
         output = run_app("! ACT4C.PRG INPUT.A4 OUTPUT.ASM")
-        assert "act4c: wrote Stage 2 lexer listing to OUTPUT.ASM" in output, output
+        assert "act4c: wrote Stage 2 declarations to OUTPUT.ASM" in output, output
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
 
-        token_kind = {
-            "COMMENT": 1,
-            "IDENT": 2,
-            "HEX_LIT": 3,
-            "BIN_LIT": 3,
-            "DEC_LIT": 3,
-            "STR_LIT": 4,
-            "CHAR_LIT": 5,
-            "EOF": 0,
-        }
-        operator_types = {
-            "ARROW", "LE", "GE", "EQ", "NE", "SHL_ASSIGN", "SHR_ASSIGN", "SHL",
-            "SHR", "LOG_AND", "LOG_OR", "INC", "DEC", "ADD_ASSIGN", "SUB_ASSIGN",
-            "MUL_ASSIGN", "DIV_ASSIGN", "MOD_ASSIGN", "AND_ASSIGN", "OR_ASSIGN",
-            "XOR_ASSIGN", "ASSIGN", "LT", "GT", "PLUS", "MINUS", "STAR", "SLASH",
-            "PERCENT", "AMP", "PIPE", "CARET", "TILDE", "BANG", "AT",
-        }
-        punctuation_types = {
-            "DOT", "LPAREN", "RPAREN", "LBRACE", "RBRACE", "LBRACKET",
-            "RBRACKET", "COMMA", "COLON", "SEMI",
-        }
-        host_sources = [source_text, nested_text, shared_text, extra_text]
-        token_records = []
-        token_count = 0
-        token_file_offset = 0
-        source_total_bytes = sum(len(text.encode("ascii")) for text in host_sources)
-        for file_id, file_source in enumerate(host_sources):
-            token_offset = 0
-            for token in act4c.tokenize(file_source, f"source-{file_id}.a4"):
-                if token.type == "EOF":
-                    token_start = len(file_source.encode("ascii"))
-                else:
-                    token_start = file_source.find(token.value, token_offset)
-                    assert token_start >= 0, token
-                    token_offset = token_start + len(token.value)
-                if token.type in token_kind:
-                    kind = token_kind[token.type]
-                elif token.type in operator_types:
-                    kind = 7
-                elif token.type in punctuation_types:
-                    kind = 8
-                else:
-                    kind = 6
-                token_records.append(
-                    f";T:{file_id:04X}:{kind:04X}:{token.line:04X}:{token.col:04X}:"
-                    f"{token_file_offset + token_start:04X}:{len(token.value):04X}\r\n"
-                )
-                token_count += 1
-            token_file_offset += len(file_source.encode("ascii")) + 1
-        expected = (
-            f"; ACT4C lexer listing; not compiled assembly.\r\n; bytes=0x{source_total_bytes:04X}"
-            f"; tokens=0x{token_count:04X}\r\n"
-            + "".join(token_records)
-            + '; Token fields are file,kind,line,column,offset,length in hex.\r\n'
-            + '.include "common.inc"\r\n.org 0x0400\r\nNOP\r\n'
-        ).encode("ascii")
         actual = read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM")
-        assert len(expected) > 128 and actual == expected, (
-            f"Resident compiler shell output mismatch ({len(actual)} vs "
-            f"{len(expected)} bytes); actual={actual!r}; expected={expected!r}"
-        )
+        assembly = actual.decode("ascii")
+        for expected_line in (
+            ".define VALUE 0x002A",
+            ".define CALCULATED 0x0055",
+            ".define SHARED 0x0007",
+            "; type Pair size=3",
+            "; function main params=0 return=2",
+            "_pair: .resw 3",
+            "_data:",
+            "    .word 0x0001",
+            "    .word 0x0002",
+            "_letter:",
+            "    .word 0x0041",
+            "_zeros: .resw 3",
+            "_message:",
+            "    .word _act4_str_0000",
+            '_act4_str_0000: .asciz "resident"',
+            '_act4_str_0001: .asciz "body"',
+        ):
+            assert expected_line in assembly, f"missing {expected_line!r} in {assembly!r}"
+        assert len(actual) > 128, f"Expected output to span multiple writes: {len(actual)}"
 
         output_asm = work / "OUTPUT.ASM"
         output_asm.write_bytes(actual)
@@ -886,8 +859,8 @@ def test_os_resident_compiler_shell(_args):
         assert expected_prg.is_file() and expected_prg.stat().st_size > 0
 
         output = run_app("! ACT4C.PRG INPUT.A4 OUTPUT.ASM")
-        assert "act4c: wrote Stage 2 lexer listing to OUTPUT.ASM" in output, output
-        assert read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM") == expected
+        assert "act4c: wrote Stage 2 declarations to OUTPUT.ASM" in output, output
+        assert read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM") == actual
 
         output = run_app("! ACT4C.PRG INPUT.A4")
         assert "usage: ACT4C.PRG <source.a4> <output.asm>" in output, output
@@ -901,6 +874,16 @@ def test_os_resident_compiler_shell(_args):
         assert "source and output paths must differ" in output, output
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
         assert read_fat32_file(sim.sd_card.image, "WORK/INPUT.A4") == source_bytes
+
+        output = run_app("! ACT4C.PRG BAD.A4 BAD.ASM")
+        assert "parse error: expected constant value" in output, output
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
+        try:
+            read_fat32_file(sim.sd_card.image, "WORK/BAD.ASM")
+        except AssertionError as error:
+            assert "path component not found" in str(error), error
+        else:
+            raise AssertionError("Output was created after a parse error")
 
         output = run_app("! ACT4C.PRG MISSING.A4 MISSING.ASM")
         assert "cannot open source file" in output, output

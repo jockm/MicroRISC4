@@ -740,6 +740,7 @@ def test_os_resident_compiler_array_smoke(_args):
             "  u16 original = 0;\n"
             "  u16 dereferenced = 0;\n"
             "  u16 stored_local = 0;\n"
+            "  u16 local_final = 0;\n"
             "  u16 global_read = 0;\n"
             "  values[index] += 2;\n"
             "  values[index] -= 1;\n"
@@ -759,10 +760,13 @@ def test_os_resident_compiler_array_smoke(_args):
             "  changed = values[0];\n"
             "  original = *pointer;\n"
             "  dereferenced = *pointer + 5;\n"
-            "  *pointer = original + 16;\n"
+            "  *pointer += 3;\n"
             "  stored_local = value;\n"
+            "  *pointer = original + 16;\n"
+            "  local_final = value;\n"
             "  pointer = &global_value;\n"
             "  *pointer = global_value + 4;\n"
+            "  *pointer *= 2;\n"
             "  global_read = *pointer;\n"
             "}\n"
         )
@@ -860,7 +864,7 @@ def test_os_resident_compiler_array_smoke(_args):
 
         def run_compiled(
             binary: Path, listing: Path
-        ) -> tuple[int, int, int, int, int, int, int, int]:
+        ) -> tuple[int, int, int, int, int, int, int, int, int]:
             compiled = mr4sim.MicroRISC4Sim(core_id=0)
             compiled.load_binary(str(binary), offset=0x0400)
             compiled.load_symbols(str(listing))
@@ -886,13 +890,14 @@ def test_os_resident_compiler_array_smoke(_args):
                 compiled.mem[compiled.sym_to_addr["_main_original"]],
                 compiled.mem[compiled.sym_to_addr["_main_dereferenced"]],
                 compiled.mem[compiled.sym_to_addr["_main_stored_local"]],
+                compiled.mem[compiled.sym_to_addr["_main_local_final"]],
                 compiled.mem[compiled.sym_to_addr["_main_global_read"]],
             )
 
         resident_values = run_compiled(resident_bin, resident_lst)
         host_values = run_compiled(host_bin, host_lst)
         assert resident_values == host_values == (
-            7, 5, 8, 5, 13, 18, 29, 41
+            7, 5, 8, 5, 13, 18, 16, 29, 82
         ), (
             f"Resident/host array results differed: "
             f"{resident_values=} {host_values=}"

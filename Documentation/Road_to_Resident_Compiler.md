@@ -307,7 +307,8 @@ update this checklist.
 - [x] Indexed compound assignments and prefix/postfix increment/decrement.
 - [x] Address-of scalar variables and scalar-pointer dereference reads.
 - [x] Simple assignments through scalar pointer dereferences.
-- [ ] Compound assignments and prefix/postfix updates through pointers.
+- [x] Compound assignments through scalar pointer dereferences.
+- [ ] Prefix/postfix updates through pointers.
 - [ ] Pointer arithmetic and expression-based pointer lvalues.
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.

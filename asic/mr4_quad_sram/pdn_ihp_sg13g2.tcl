@@ -15,17 +15,15 @@ global_connect
 
 set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
 
-# Top-level standard-cell grid (for the 2 reset-sync FFs + top buffers)
+# Top-level standard-cell grid (matches foundry ihp-sg13g2/pdn.tcl stack)
 define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {TopMetal2}
 add_pdn_ring -grid {grid} -layers {TopMetal1 TopMetal2} -widths {8.0} -spacings {4.0} -core_offsets {6.0}
 add_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins -extend_to_core_ring
-add_pdn_stripe -grid {grid} -layer {Metal5} -width {2.20} -pitch {100.0} -offset {20.0} -extend_to_core_ring
-add_pdn_stripe -grid {grid} -layer {TopMetal1} -width {3.00} -pitch {100.0} -offset {20.0} -extend_to_core_ring
-add_pdn_stripe -grid {grid} -layer {TopMetal2} -width {4.00} -pitch {80.0} -offset {20.0} -extend_to_core_ring
+add_pdn_stripe -grid {grid} -layer {TopMetal1} -width {2.20} -pitch {75.6} -offset {13.6} -extend_to_core_ring
+add_pdn_stripe -grid {grid} -layer {TopMetal2} -width {4.00} -pitch {75.6} -offset {13.6} -extend_to_core_ring
 add_pdn_connect -grid {grid} -layers {Metal1 TopMetal1}
-add_pdn_connect -grid {grid} -layers {Metal5 TopMetal1}
 add_pdn_connect -grid {grid} -layers {TopMetal1 TopMetal2}
 
-# Hierarchical mr4_tile macro connections (exposed tile TopMetal1 -> chip TopMetal2)
+# Hierarchical mr4_tile macro connections (exposed tile TopMetal1 V -> chip TopMetal2 H)
 define_pdn_grid -name {tile_macro} -voltage_domains {CORE} -macro -default -halo {2.0 2.0}
 add_pdn_connect -grid {tile_macro} -layers {TopMetal1 TopMetal2}

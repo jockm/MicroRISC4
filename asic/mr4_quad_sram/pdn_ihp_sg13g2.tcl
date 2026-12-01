@@ -8,11 +8,8 @@
 # the full die and drops TopVia2 vias directly onto every tile's TopMetal1 pins.
 # ==============================================================================
 
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDD$} -power
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDDPE$}
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDDCE$}
-add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {^VSS$} -ground
-add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {^VSSE$}
+add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDD($|!|PE$|CE$|ARRAY!?$)} -power
+add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {^VSS($|!|E$|ARRAY!?$)} -ground
 
 global_connect
 

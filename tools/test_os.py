@@ -727,6 +727,7 @@ def test_os_resident_compiler_array_smoke(_args):
         shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
 
         source_text = (
+            "u16 global_value = 37;\n"
             "u16 values[2] = {5, 7};\n"
             "void main(void) {\n"
             "  u16 index = 1;\n"
@@ -734,6 +735,11 @@ def test_os_resident_compiler_array_smoke(_args):
             "  u16 first = values[0];\n"
             "  u16 after = 0;\n"
             "  u16 changed = 0;\n"
+            "  u16 value = 13;\n"
+            "  u16 *pointer = &value;\n"
+            "  u16 original = 0;\n"
+            "  u16 dereferenced = 0;\n"
+            "  u16 global_read = 0;\n"
             "  values[index] += 2;\n"
             "  values[index] -= 1;\n"
             "  values[index] *= 2;\n"
@@ -750,6 +756,10 @@ def test_os_resident_compiler_array_smoke(_args):
             "  --values[index];\n"
             "  after = values[index];\n"
             "  changed = values[0];\n"
+            "  original = *pointer;\n"
+            "  dereferenced = *pointer + 5;\n"
+            "  pointer = &global_value;\n"
+            "  global_read = *pointer;\n"
             "}\n"
         )
         source_path = work / "INPUT.A4"
@@ -846,7 +856,7 @@ def test_os_resident_compiler_array_smoke(_args):
 
         def run_compiled(
             binary: Path, listing: Path
-        ) -> tuple[int, int, int, int]:
+        ) -> tuple[int, int, int, int, int, int, int]:
             compiled = mr4sim.MicroRISC4Sim(core_id=0)
             compiled.load_binary(str(binary), offset=0x0400)
             compiled.load_symbols(str(listing))
@@ -869,11 +879,14 @@ def test_os_resident_compiler_array_smoke(_args):
                 compiled.mem[compiled.sym_to_addr["_main_first"]],
                 compiled.mem[compiled.sym_to_addr["_main_after"]],
                 compiled.mem[compiled.sym_to_addr["_main_changed"]],
+                compiled.mem[compiled.sym_to_addr["_main_original"]],
+                compiled.mem[compiled.sym_to_addr["_main_dereferenced"]],
+                compiled.mem[compiled.sym_to_addr["_main_global_read"]],
             )
 
         resident_values = run_compiled(resident_bin, resident_lst)
         host_values = run_compiled(host_bin, host_lst)
-        assert resident_values == host_values == (7, 5, 8, 5), (
+        assert resident_values == host_values == (7, 5, 8, 5, 13, 18, 37), (
             f"Resident/host array results differed: "
             f"{resident_values=} {host_values=}"
         )

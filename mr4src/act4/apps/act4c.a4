@@ -7,7 +7,8 @@ const u16 ACT4C_ARG_WORDS = 32;
 const u16 ACT4C_PATH_BYTES = 64;
 const u16 ACT4C_IO_WORDS = 64;
 const u16 ACT4C_SOURCE_BYTES = 16384;
-const u16 ACT4C_MAX_TOKENS = 2048;
+// Keep the worker return stack clear of the resident compiler's BSS.
+const u16 ACT4C_MAX_TOKENS = 1984;
 const u16 ACT4C_MAX_FILES = 16;
 const u16 ACT4C_MAX_SYMBOLS = 256;
 const u16 ACT4C_SYMBOL_HASH_SLOTS = 512;
@@ -68,7 +69,6 @@ u16 act4c_function_queue[ACT4C_MAX_SYMBOLS];
 u16 act4c_parse_param_tokens[ACT4C_MAX_PARAMS];
 u16 act4c_local_owner[ACT4C_MAX_LOCALS];
 u16 act4c_local_name_token[ACT4C_MAX_LOCALS];
-u16 act4c_local_words[ACT4C_MAX_LOCALS];
 u16 act4c_initializer_values[ACT4C_MAX_INITIALIZERS];
 u16 act4c_initializer_string[ACT4C_MAX_INITIALIZERS];
 u16 act4c_string_tokens[ACT4C_MAX_STRINGS];
@@ -115,9 +115,6 @@ u16 act4c_codegen_control_depth = 0;
 u16 act4c_codegen_call_symbol = 0;
 u16 act4c_codegen_call_arg = 0;
 u16 act4c_codegen_in_call_args = 0;
-u16 act4c_codegen_expr_token = 0;
-u16 act4c_codegen_expr_op = 0;
-u16 act4c_codegen_expr_precedence = 0;
 u16 act4c_initializer_count = 0;
 u16 act4c_string_count = 0;
 u16 act4c_parse_pos = 0;
@@ -1099,6 +1096,12 @@ u16 act4c_expr_op(u16 token_id, u16 unary) {
             return 2;
         }
         return 14;
+    }
+    if (act4c_token_equals(token_id, "&") != 0 && unary != 0) {
+        return 5;
+    }
+    if (act4c_token_equals(token_id, "*") != 0 && unary != 0) {
+        return 6;
     }
     if (act4c_token_equals(token_id, "~") != 0 && unary != 0) {
         return 4;
@@ -2104,7 +2107,6 @@ void act4c_codegen_collect_locals(u16 symbol_id) {
     u16 end = act4c_function_body_end[symbol_id];
     u16 token_id = 0;
     u16 name_token = 0;
-    u16 local_words = 0;
     u16 paren_depth = 0;
     act4c_parse_pos = act4c_function_body_start[symbol_id];
     while (act4c_parse_pos < end) {
@@ -2144,8 +2146,6 @@ void act4c_codegen_collect_locals(u16 symbol_id) {
             }
             act4c_local_owner[act4c_local_count] = symbol_id;
             act4c_local_name_token[act4c_local_count] = name_token;
-            local_words = act4c_parse_type_size;
-            act4c_local_words[act4c_local_count] = local_words;
             act4c_local_count++;
             paren_depth = 0;
             while (act4c_parse_pos < end
@@ -2253,6 +2253,39 @@ void act4c_codegen_emit_variable_label(u16 token_id) {
     if (act4c_append_symbol_name(symbol_id) == 0) {
         act4c_fail("output write failed");
     }
+}
+
+void act4c_codegen_address_of(u16 token_id) {
+    u16 index = act4c_codegen_find_param(token_id);
+    u16 symbol_id = 0;
+    if (index != 0xFFFF) {
+        act4c_emit_text("LOAD16  R1, ");
+        act4c_codegen_emit_variable_label(token_id);
+        act4c_emit_text("\r\n");
+        return;
+    }
+    index = act4c_codegen_find_local(token_id);
+    if (index != 0xFFFF) {
+        act4c_emit_text("LOAD16  R1, ");
+        act4c_codegen_emit_variable_label(token_id);
+        act4c_emit_text("\r\n");
+        return;
+    }
+    symbol_id = act4c_find_symbol(token_id);
+    if (symbol_id == 0xFFFF || act4c_symbol_kind[symbol_id] != 2
+        || (act4c_symbol_flags[symbol_id] & 16) != 0) {
+        act4c_parse_fail("address-of requires a scalar variable");
+    }
+    if ((act4c_symbol_flags[symbol_id] & 1) != 0) {
+        act4c_emit_text("LOAD16  R1, 0x");
+        act4c_emit_hex16(act4c_symbol_value[symbol_id]);
+    } else {
+        act4c_emit_text("LOAD16  R1, _");
+        if (act4c_append_symbol_name(symbol_id) == 0) {
+            act4c_fail("output write failed");
+        }
+    }
+    act4c_emit_text("\r\n");
 }
 
 void act4c_codegen_load_simple(u16 token_id) {
@@ -2477,7 +2510,7 @@ void act4c_codegen_apply_assignment_operator(u16 op) {
 }
 
 u16 act4c_codegen_operator_precedence(u16 op) {
-    if (op <= 4) {
+    if (op <= 6) {
         return 10;
     }
     if (op <= 12) {
@@ -2549,7 +2582,10 @@ void act4c_codegen_reduce_top(void) {
     if (op == 0) {
         act4c_parse_fail("unmatched expression parenthesis");
     }
-    if (op <= 4) {
+    if (op <= 6) {
+        if (op == 5) {
+            act4c_parse_fail("address-of requires a simple variable");
+        }
         act4c_emit_text("RCALL   _ACT4_APOP_R1\r\n");
         if (op == 2) {
             act4c_emit_text("LD      R2, R1\r\nLD0     R1\r\nSUB     R1, R2\r\n");
@@ -2557,6 +2593,8 @@ void act4c_codegen_reduce_top(void) {
             act4c_codegen_emit_bool(1);
         } else if (op == 4) {
             act4c_emit_text("NOT     R1\r\n");
+        } else if (op == 6) {
+            act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
         }
         act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
         return;
@@ -2749,8 +2787,13 @@ void act4c_codegen_expression(void) {
                 if (act4c_expr_op_count >= ACT4C_EXPR_DEPTH) {
                     act4c_parse_fail("expression operator limit exceeded");
                 }
-                act4c_expr_ops[act4c_expr_op_count] = op;
-                act4c_expr_op_count++;
+                if (op == 6 && act4c_expr_op_count != 0
+                    && act4c_expr_ops[act4c_expr_op_count - 1] == 5) {
+                    act4c_expr_op_count--;
+                } else {
+                    act4c_expr_ops[act4c_expr_op_count] = op;
+                    act4c_expr_op_count++;
+                }
                 act4c_parse_pos++;
             } else if (act4c_token_equals(token_id, ")") != 0
                 || act4c_token_equals(token_id, ";") != 0
@@ -2758,7 +2801,12 @@ void act4c_codegen_expression(void) {
                 || act4c_token_equals(token_id, "}") != 0) {
                 act4c_parse_fail("expected expression value");
             } else {
-                if (act4c_token_type[token_id] == ACT4C_T_IDENT
+                if (act4c_expr_op_count != 0
+                    && act4c_expr_ops[act4c_expr_op_count - 1] == 5) {
+                    act4c_codegen_address_of(token_id);
+                    act4c_expr_op_count--;
+                    act4c_parse_pos++;
+                } else if (act4c_token_type[token_id] == ACT4C_T_IDENT
                     && token_id + 1 < act4c_token_count
                     && act4c_token_equals(token_id + 1, "[") != 0) {
                     if (token_id + 3 >= act4c_token_count
@@ -2777,7 +2825,7 @@ void act4c_codegen_expression(void) {
                 want_value = 0;
                 while (act4c_expr_op_count != 0
                     && act4c_expr_ops[act4c_expr_op_count - 1] != 0
-                    && act4c_expr_ops[act4c_expr_op_count - 1] <= 4) {
+                    && act4c_expr_ops[act4c_expr_op_count - 1] <= 6) {
                     act4c_codegen_reduce_top();
                 }
             }
@@ -2795,7 +2843,7 @@ void act4c_codegen_expression(void) {
             act4c_parse_pos++;
             while (act4c_expr_op_count != 0
                 && act4c_expr_ops[act4c_expr_op_count - 1] != 0
-                && act4c_expr_ops[act4c_expr_op_count - 1] <= 4) {
+                && act4c_expr_ops[act4c_expr_op_count - 1] <= 6) {
                 act4c_codegen_reduce_top();
             }
         } else {
@@ -3385,7 +3433,7 @@ u16 act4c_build_output(void) {
             || act4c_append_text("_") == 0
             || act4c_append_token_text(act4c_local_name_token[i]) == 0
             || act4c_append_text(": .resw ") == 0
-            || act4c_append_u16(act4c_local_words[i]) == 0
+            || act4c_append_text("1") == 0
             || act4c_append_text("\r\n") == 0) {
             return 0;
         }

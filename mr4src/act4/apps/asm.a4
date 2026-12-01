@@ -488,24 +488,6 @@ u16 asm_expr_read_atom(void) {
             asm_expr_pos++;
         }
         end = asm_expr_pos;
-        if (end > start && asm_upper(getbyte(asm_expr, end - 1)) == 72) {
-            i = start;
-            while (i < end - 1) {
-                ch = asm_hex_value(getbyte(asm_expr, i));
-                if (ch == 0xFFFF) {
-                    is_hex = 0;
-                }
-                i++;
-            }
-            if (is_hex != 0) {
-                i = start;
-                while (i < end - 1) {
-                    value = value * 16 + asm_hex_value(getbyte(asm_expr, i));
-                    i++;
-                }
-                return value;
-            }
-        }
         asm_copy_range(asm_token, asm_expr, start, end, ASM_NAME_BYTES);
         value = asm_symbol_value(asm_token);
         return value;
@@ -784,7 +766,7 @@ void asm_split_macro_args(u16 *text) {
     }
 }
 
-u16 asm_reg(u16 *name) {
+u16 asm_try_reg(u16 *name) {
     if (asm_equal_ci(name, "R0") == 1) {
         return 0;
     }
@@ -796,6 +778,14 @@ u16 asm_reg(u16 *name) {
     }
     if (asm_equal_ci(name, "R3") == 1) {
         return 3;
+    }
+    return 0xFFFF;
+}
+
+u16 asm_reg(u16 *name) {
+    u16 r = asm_try_reg(name);
+    if (r != 0xFFFF) {
+        return r;
     }
     asm_fail("invalid register");
     return 0;
@@ -830,7 +820,7 @@ u16 asm_indirect_reg(u16 *text, u16 mode) {
         end = len - 1;
     }
     asm_copy_range(asm_token, text, start, end, ASM_NAME_BYTES);
-    return asm_reg(asm_token);
+    return asm_try_reg(asm_token);
 }
 
 void asm_emit_byte(u16 value) {

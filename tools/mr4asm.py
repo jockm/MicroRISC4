@@ -208,13 +208,13 @@ def evaluate_expression(expr_str: str, symbols: Dict[str, int], line: SourceLine
             return str(int(tok[2:], 16))
         if tok.startswith("0b") or tok.startswith("0B"):
             return str(int(tok[2:], 2))
-        if u_tok.endswith("H") and re.match(r"^[0-9A-F]+H$", u_tok):
+        if u_tok.endswith("H") and re.match(r"^[0-9][0-9A-F]*H$", u_tok):
             return str(int(u_tok[:-1], 16))
         if tok.isdigit():
             return str(int(tok, 10))
         return tok
 
-    num_pattern = re.compile(r"'(?:\\.|[^'\\\\])'|\$[0-9a-fA-F]+|%[01]+|0[xX][0-9a-fA-F]+|0[bB][01]+|\b[0-9a-fA-F]+[hH]\b|\b\d+\b")
+    num_pattern = re.compile(r"'(?:\\.|[^'\\\\])'|\$[0-9a-fA-F]+|%[01]+|0[xX][0-9a-fA-F]+|0[bB][01]+|\b[0-9][0-9a-fA-F]*[hH]\b|\b\d+\b")
     transformed = num_pattern.sub(sub_numeric, expr_str)
 
     def sub_high(match: re.Match) -> str:

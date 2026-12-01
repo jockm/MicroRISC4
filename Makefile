@@ -201,7 +201,7 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-csp test-xi sim debug \
+        test test-rohd test-act4c test-csp test-xi test-asm sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
@@ -236,6 +236,9 @@ help:
 	@echo "  make test             - Run all ROHD unit and firmware boot tests"
 	@echo "  make test-rohd        - Run ROHD Dart test suite (assembles monitor hex first)"
 	@echo "  make test-act4c       - Run focused ACT4 host-compiler baseline fixtures"
+	@echo "  make test-csp         - Run ACT4 first-class CSP primitives test suite (Track F.3)"
+	@echo "  make test-xi          - Run xi editor + /WORK + BOOT.DO + cwd prompt suite (Track H.1)"
+	@echo "  make test-asm         - Run on-board self-hosting xi + ASM.PRG workflow suite (Track H.3)"
 	@echo "  make os-test          - Run OS, compiler, FAT32, and multi-core regression tests (alias: test-os)"
 	@echo "  make sim              - Run a binary in mr4sim.py (SIM_PROGRAM=build/monitor.bin)"
 	@echo "  make sim-os           - Run the OS boot test in mr4sim.py"
@@ -361,6 +364,11 @@ test-csp:
 test-xi:
 	@echo "==> Running Track H.1 xi + /WORK + BOOT.DO + cwd prompt test suite..."
 	@$(PYTHON) tools/test_xi.py
+	@$(DOT_CLEAN_CMD)
+
+test-asm:
+	@echo "==> Running Track H.3 on-board self-hosting xi + ASM.PRG test suite..."
+	@$(PYTHON) tools/test_asm.py
 	@$(DOT_CLEAN_CMD)
 
 sim: $(SIM_PROGRAM)

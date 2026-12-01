@@ -99,9 +99,9 @@ void handle_syscall(void) {
 
     if (id == SYS_EXIT) {
         arg1 = noc_rx_word();
-        if ((arg1 & FAULT_CODE_MASK) == FAULT_CODE_BASE && pid > 0 && pid < MAX_CORES) {
+        if ((arg1 & FAULT_CODE_MASK) == FAULT_CODE_BASE && pid > 0 && pid < num_cores) {
             uart_puts("\r\n[FAULT] PID ");
-            uart_putc(pid + 48);
+            uart_put_dec16(pid);
             uart_puts(" (");
             uart_puts(procs[pid].name);
             uart_puts("): ");
@@ -463,9 +463,9 @@ void handle_syscall(void) {
     }
 
     if (id == SYS_PS) {
-        extra = noc_rx_word();          // pid index (0..MAX_CORES-1)
+        extra = noc_rx_word();          // pid index (0..num_cores-1)
         wlen  = noc_rx_word();          // max_words (10)
-        if (extra >= MAX_CORES) {
+        if (extra >= num_cores) {
             noc_tx_word(ERR_EOF);
             noc_tx_word(0);
         } else {
@@ -589,10 +589,10 @@ void noc_poll_syscalls(void) {
     if (noc_req_mask == 0) {
         return;
     }
-    while (tries < (MAX_CORES - 1)) {
+    while (tries < (num_cores - 1)) {
         pid = noc_rr_cursor;
         noc_rr_cursor++;
-        if (noc_rr_cursor >= MAX_CORES) {
+        if (noc_rr_cursor >= num_cores) {
             noc_rr_cursor = 1;
         }
         bit = 1 << pid;

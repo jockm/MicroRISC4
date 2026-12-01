@@ -15,6 +15,7 @@ import 'cpu_core.dart';
 import 'ecp5_pll.dart';
 import 'noc_cache_wrapper.dart';
 import 'noc_router.dart';
+import 'reset_repeater.dart';
 import 'uart.dart';
 
 class Cl5Top extends Module {
@@ -118,6 +119,12 @@ class Cl5Top extends Module {
 
     final useNoc = nocCores >= 2;
     final coreCount = useNoc ? nocCores : 1;
+    final resetTree = PerCoreResetTree.build(
+      clk: clkSys,
+      rootRstN: sysRstN,
+      coreCount: coreCount,
+      prefix: 'cl5_rst',
+    );
 
     final effectiveConfig = CpuConfig(
       coreId: config.coreId,
@@ -166,7 +173,7 @@ class Cl5Top extends Module {
     // Core 0: Primary UART / Monitor / OS core
     cpu = CpuCore(
       clk: clkSys,
-      rstN: sysRstN,
+      rstN: resetTree.coreRstN[0],
       mmioRxData: cpuRxData,
       mmioTxStatus: cpuTxStatus,
       extTrapReq: (useNoc && effectiveConfig.enableCrossTraps)
@@ -222,7 +229,7 @@ class Cl5Top extends Module {
         instantiatedCores.add(
           CpuCore(
             clk: clkSys,
-            rstN: sysRstN,
+            rstN: resetTree.coreRstN[c],
             extTrapReq: effectiveConfig.enableCrossTraps
                 ? coreExtTrapReq[c]
                 : null,
@@ -277,6 +284,7 @@ class Cl5Top extends Module {
       final nocFabric = NocMultiCoreCacheWrapper(
         clk: clkSys,
         reset: uartReset,
+        perCoreReset: resetTree.coreReset,
         mmioAddr: mmioAddr,
         mmioWdata: mmioWdata,
         mmioWe: mmioWe,
@@ -302,7 +310,7 @@ class Cl5Top extends Module {
           final mboxReq = nocFabric.output('mboxTrapReq_$c');
           final inFlightQ = Logic(name: 'mbox_trap_inflight_$c');
           coreExtTrapReq[c] <= mboxReq & (~inFlightQ);
-          Sequential(clkSys, reset: uartReset, resetValues: {
+          Sequential(clkSys, reset: resetTree.coreReset[c], resetValues: {
             inFlightQ: 0,
           }, [
             If(~mboxReq, then: [

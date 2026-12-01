@@ -743,7 +743,7 @@ void shell_cmd_run(u16 foreground, u16 arg_off) {
         }
     } else if (foreground == 0) {
         uart_puts("Spawned PID ");
-        uart_putc(pid + 48);
+        uart_put_dec16(pid);
         uart_puts(" (");
         uart_put_hex16(proc_last_words);
         uart_puts(" words)\r\n");
@@ -782,7 +782,7 @@ void shell_cmd_fg(void) {
         err = proc_set_fg_output(pid);
         if (err == 0) {
             uart_puts("Console output enabled for PID ");
-            uart_putc(pid + 48);
+            uart_put_dec16(pid);
             uart_nl();
         } else {
             uart_puts("fg failed\r\n");
@@ -809,7 +809,7 @@ void shell_cmd_bg(void) {
     err = proc_set_bg(pid);
     if (err == 0) {
         uart_puts("Backgrounded PID ");
-        uart_putc(pid + 48);
+        uart_put_dec16(pid);
         uart_nl();
     } else {
         uart_puts("bg failed\r\n");
@@ -894,7 +894,7 @@ void shell_exec(void) {
         err = proc_kill(pid);
         if (err == 0) {
             uart_puts("Killed PID ");
-            uart_putc(pid + 48);
+            uart_put_dec16(pid);
             uart_nl();
         } else {
             uart_puts("kill failed\r\n");
@@ -1177,7 +1177,7 @@ void shell_poll(void) {
             pid = fg_pid;
             proc_set_bg(pid);
             uart_puts("\r\n[Backgrounded PID ");
-            uart_putc(pid + 48);
+            uart_put_dec16(pid);
             uart_puts("]\r\n");
             if (sh_script_fd == 0xFFFF) {
                 shell_prompt();
@@ -1187,7 +1187,7 @@ void shell_poll(void) {
             proc_kill(pid);
             shell_script_close();
             uart_puts("\r\n^C Killed PID ");
-            uart_putc(pid + 48);
+            uart_put_dec16(pid);
             uart_nl();
             shell_prompt();
         } else {

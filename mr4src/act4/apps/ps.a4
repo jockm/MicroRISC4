@@ -12,8 +12,14 @@ void main(void) {
 
     sys_puts("PID  STATE  NAME\r\n");
     while (sys_ps(pid, &proc_ent) == 0) {
-        sys_putc(pid + 48);
-        sys_puts("    ");
+        if (pid < 10) {
+            sys_putc(pid + 48);
+            sys_puts("    ");
+        } else {
+            sys_putc(49);
+            sys_putc((pid - 10) + 48);
+            sys_puts("   ");
+        }
         if (proc_ent.state == 0) {
             sys_puts("FREE   -\r\n");
         } else if (proc_ent.state == 1) {

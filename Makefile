@@ -421,6 +421,48 @@ ulx3s-mr4os:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+ulx3s-mr4os-8core:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		ULX3S_NOC_CORES=8 \
+		ULX3S_SDRAM_CACHE=1 \
+		ULX3S_ENABLE_SPI=1 \
+		ULX3S_ENABLE_MATH=all \
+		ULX3S_MEM_WORDS=65536 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
+ulx3s-mr4os-16core:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		ULX3S_NOC_CORES=16 \
+		ULX3S_SDRAM_CACHE=1 \
+		ULX3S_ENABLE_SPI=1 \
+		ULX3S_ENABLE_MATH=core0 \
+		ULX3S_MEM_WORDS=32768 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=60
+
+ulx3s-manycore-48:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/stress_manycore_worker.asm \
+		ULX3S_NOC_CORES=48 \
+		ULX3S_MEM_WORDS=2048 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
+ulx3s-manycore-56:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/stress_manycore_worker.asm \
+		ULX3S_NOC_CORES=56 \
+		ULX3S_MEM_WORDS=2048 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=60
+
 ulx3s-timing:
 	@if [ ! -f "$(ULX3S_BLD)/nextpnr.log" ]; then \
 		echo "[FAIL] $(ULX3S_BLD)/nextpnr.log not found: run 'make ulx3s-bit' first."; exit 1; \

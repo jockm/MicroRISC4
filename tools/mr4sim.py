@@ -2053,7 +2053,7 @@ def main():
     parser.add_argument("--sym", default=None, help="Assembler listing file (.lst) for symbol resolution")
     parser.add_argument("--sd-image", default=None, help="Path to FAT32 SD disk image for SPI SD card emulation")
     parser.add_argument("--worker", default=None, help="Path to worker_stub.bin to run on worker cores linked via FIFO/Mailbox")
-    parser.add_argument("--workers", type=int, default=1, help="Number of worker cores to launch when --worker is set (1..3, default: 1)")
+    parser.add_argument("--workers", type=int, default=1, help="Number of worker cores to launch when --worker is set (1..15, default: 1)")
     parser.add_argument("--profile", action="store_true", help="Collect and print dynamic instruction mix, load-use hazard, and CPI profile on exit")
     parser.add_argument("--max-steps", type=int, default=0, help="Stop cleanly after N simulator steps (0 = unlimited)")
     args = parser.parse_args()
@@ -2085,7 +2085,7 @@ def main():
         if not os.path.exists(args.worker):
             print(f"Error: Worker binary '{args.worker}' not found.", file=sys.stderr)
             sys.exit(1)
-        num_workers = max(1, min(3, args.workers))
+        num_workers = max(1, min(15, args.workers))
         for cid in range(1, num_workers + 1):
             ws = MicroRISC4Sim(trace=False, core_id=cid)
             ws.trap_base = args.trapbase & ADDR_MASK

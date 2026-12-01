@@ -131,6 +131,7 @@ class NocMultiCoreCacheWrapper extends Module {
   NocMultiCoreCacheWrapper({
     required Logic clk,
     required Logic reset,
+    List<Logic>? perCoreReset,
     required List<Logic> mmioAddr,
     required List<Logic> mmioWdata,
     required List<Logic> mmioWe,
@@ -152,6 +153,18 @@ class NocMultiCoreCacheWrapper extends Module {
     assert(numCores >= 1, 'numCores must be >= 1');
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
+    final coreResets = <Logic>[];
+    if (perCoreReset != null) {
+      assert(perCoreReset.length == numCores,
+          'perCoreReset length must match numCores');
+      for (var c = 0; c < numCores; c++) {
+        coreResets.add(addInput('coreReset_$c', perCoreReset[c]));
+      }
+    } else {
+      for (var c = 0; c < numCores; c++) {
+        coreResets.add(reset);
+      }
+    }
 
     final addrs = <Logic>[];
     final wdatas = <Logic>[];
@@ -229,7 +242,7 @@ class NocMultiCoreCacheWrapper extends Module {
     for (var c = 0; c < numCores; c++) {
       final ni = NocRouterNi(
         clk: clk,
-        reset: reset,
+        reset: coreResets[c],
         mmioAddr: addrs[c],
         mmioWdata: wdatas[c],
         mmioWe: wes[c],
@@ -258,7 +271,7 @@ class NocMultiCoreCacheWrapper extends Module {
       final nextCore = (c + 1) % numCores;
       final hop = RegisteredNocHop(
         clk: clk,
-        reset: reset,
+        reset: coreResets[c],
         inValid: hopOutV[c],
         inType: hopOutT[c],
         inSrcCore: hopOutSc[c],

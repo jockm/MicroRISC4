@@ -13,7 +13,7 @@ u16 noc_mbox_data @ 0x0026;
 u16 noc_mbox_src  @ 0x0027;
 u16 noc_info      @ 0x002A;
 
-const u16 MAX_CORES      = 4;       // Core 0 = OS, Cores 1..3 = Workers
+const u16 MAX_CORES      = 16;      // Up to 16 cores (Core 0 = OS, Cores 1..15 = Workers)
 const u16 PROC_FREE      = 0;
 const u16 PROC_LOAD      = 1;
 const u16 PROC_RUN       = 2;
@@ -51,6 +51,7 @@ u16 proc_cwd_hi[MAX_CORES];         // Per-core CWD cluster high word
 u16 proc_cwd_lo[MAX_CORES];         // Per-core CWD cluster low word
 DirEntry stat_cache[MAX_CORES];     // Per-core SYS_STAT result cache
 u16 fg_pid = 0;                     // 0 = Core 0 shell owns UART RX, else worker PID
+u16 num_cores = 4;                  // Runtime hardware core count from NOC_INFO (2..MAX_CORES)
 u16 proc_last_words = 0;            // Word count of last streamed binary
 u16 proc_last_err   = 0;            // Last spawn error (SPAWN_*)
 u16 noc_req_mask    = 0;            // Bitmask (1 << pid) of pending worker doorbells
@@ -64,7 +65,7 @@ void noc_drain_mbox(void) {
     while ((noc_stat & NOC_STAT_MBOX_V) != 0) {
         src = noc_mbox_src;
         mv  = noc_mbox_data;
-        if (src > 0 && src < MAX_CORES && procs[src].state != PROC_FREE) {
+        if (src > 0 && src < num_cores && procs[src].state != PROC_FREE) {
             noc_req_mask = noc_req_mask | (1 << src);
         }
     }
@@ -127,6 +128,13 @@ u16 fg_rx_pop(void) {
 
 void proc_init(void) {
     u16 i = 0;
+    num_cores = noc_info & 0x00FF;
+    if (num_cores < 2) {
+        num_cores = 4;
+    }
+    if (num_cores > MAX_CORES) {
+        num_cores = MAX_CORES;
+    }
     procs[0].state = PROC_RUN;
     proc_con_out[0] = 1;
     proc_args[0] = 0;
@@ -231,7 +239,7 @@ void proc_clear_worker_con_out(void) {
 // Attach running worker PID to foreground (exclusive output + keyboard input)
 // Returns 0 = OK, 1 = invalid PID, 2 = not running
 u16 proc_set_fg(u16 pid) {
-    if (pid == 0 || pid >= MAX_CORES) {
+    if (pid == 0 || pid >= num_cores) {
         return 1;
     }
     if (procs[pid].state != PROC_RUN) {
@@ -247,7 +255,7 @@ u16 proc_set_fg(u16 pid) {
 // Enable console output for running worker PID without disturbing other cores
 // or taking keyboard input away from the Core 0 shell (--fgoutput).
 u16 proc_set_fg_output(u16 pid) {
-    if (pid == 0 || pid >= MAX_CORES) {
+    if (pid == 0 || pid >= num_cores) {
         return 1;
     }
     if (procs[pid].state != PROC_RUN) {
@@ -259,7 +267,7 @@ u16 proc_set_fg_output(u16 pid) {
 
 // Move running worker PID to background (mute output; release input if fg)
 u16 proc_set_bg(u16 pid) {
-    if (pid == 0 || pid >= MAX_CORES) {
+    if (pid == 0 || pid >= num_cores) {
         return 1;
     }
     if (procs[pid].state != PROC_RUN) {
@@ -276,7 +284,7 @@ u16 proc_set_bg(u16 pid) {
 // Find first FREE worker core (returns 0 if none available)
 u16 proc_alloc_core(void) {
     u16 i = 1;
-    while (i < MAX_CORES) {
+    while (i < num_cores) {
         if (procs[i].state == PROC_FREE) {
             return i;
         }
@@ -289,7 +297,7 @@ u16 proc_alloc_core(void) {
 // Returns 1 if the exited worker was the active fg_pid (caller should reprint prompt).
 u16 proc_mark_exited(u16 pid, u16 code) {
     u16 was_fg = 0;
-    if (pid == 0 || pid >= MAX_CORES) {
+    if (pid == 0 || pid >= num_cores) {
         return 0;
     }
     proc_con_out[pid] = 0;
@@ -310,7 +318,7 @@ u16 proc_mark_exited(u16 pid, u16 code) {
 // Force-kill a running worker core via Hardware Lean Ring Doorbell (Trap 14)
 u16 proc_kill(u16 pid) {
     u16 bit = 0;
-    if (pid == 0 || pid >= MAX_CORES) {
+    if (pid == 0 || pid >= num_cores) {
         return 1;                   // ERR_INVALID_PID
     }
     if (procs[pid].state == PROC_FREE) {
@@ -432,9 +440,13 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
 void proc_print_ps(void) {
     u16 i = 0;
     uart_puts("PID  STATE  NAME\r\n");
-    while (i < MAX_CORES) {
-        uart_putc(i + 48);
-        uart_puts("    ");
+    while (i < num_cores) {
+        uart_put_dec16(i);
+        if (i < 10) {
+            uart_puts("    ");
+        } else {
+            uart_puts("   ");
+        }
         if (procs[i].state == PROC_FREE) {
             uart_puts("FREE   -\r\n");
         } else if (procs[i].state == PROC_LOAD) {

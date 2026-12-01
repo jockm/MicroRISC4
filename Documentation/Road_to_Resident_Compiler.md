@@ -311,6 +311,8 @@ update this checklist.
 - [x] Prefix/postfix updates through simple pointer dereferences (`++*p`,
   `(*p)--`).
 - [ ] Pointer arithmetic and expression-based pointer lvalues.
+  - [x] Parenthesized pointer expressions on dereference assignment targets,
+    including simple and compound assignments (`*(p + n) = value`).
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.
 - [ ] `sizeof` and complete byte-operation support (`getbyte` has basic

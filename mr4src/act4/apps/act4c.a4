@@ -3149,17 +3149,22 @@ void act4c_codegen_statement(void) {
             act4c_codegen_pointer_increment(target_token, operation);
         } else if (act4c_at_text("*") != 0) {
             act4c_parse_pos++;
-            if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
-                act4c_parse_fail("dereference assignment target must be a variable");
+            if (act4c_at_text("(") != 0) {
+                act4c_codegen_expression();
+            } else {
+                if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
+                    act4c_parse_fail(
+                        "dereference assignment target must be a variable");
+                }
+                target_token = act4c_parse_pos;
+                act4c_parse_pos++;
+                act4c_codegen_load_pointer_address(target_token);
             }
-            target_token = act4c_parse_pos;
-            act4c_parse_pos++;
             operation = act4c_codegen_assignment_operator(act4c_parse_pos);
             if (act4c_at_text("=") == 0 && operation == 0) {
                 act4c_parse_fail("unsupported dereference assignment operator");
             }
             act4c_parse_pos++;
-            act4c_codegen_load_pointer_address(target_token);
             act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
             if (operation != 0) {
                 act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");

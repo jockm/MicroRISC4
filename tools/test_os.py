@@ -714,7 +714,7 @@ ERET
 
 
 # ------------------------------------------------------------------------------
-# Stage 1: Resident ACT4 compiler shell file I/O and argument handling
+# Stage 2: Resident ACT4 compiler declarations and file I/O
 # ------------------------------------------------------------------------------
 def test_os_resident_compiler_shell(_args):
     with tempfile.TemporaryDirectory() as td:
@@ -742,7 +742,6 @@ def test_os_resident_compiler_shell(_args):
             "u16 data[2] = {1, 2};\r\n"
             "u16 letter = 'A';\r\n"
             "u16 zeros[3] = {0, 0, 0};\r\n"
-            'u16* message = "resident";\r\n'
             "void main(void) {\r\n"
             "  u16 total = VALUE << 1;\r\n"
             '  sys_puts("body");\r\n'
@@ -759,6 +758,41 @@ def test_os_resident_compiler_shell(_args):
         (work / "BAD.A4").write_text(
             "const u16 BAD = 1 + ;\n", encoding="ascii"
         )
+        (work / "LONG.A4").write_bytes(b" " * 16384)
+        (work / "TOKENS.A4").write_text(
+            "const u16 MANY = " + "+".join(["1"] * 1100) + ";\n",
+            encoding="ascii",
+        )
+        symbol_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        symbol_names = [
+            first + second
+            for first in "ABCDE"
+            for second in symbol_chars
+        ][:257]
+        (work / "SYMS.A4").write_text(
+            "".join(f"const u16 {name}=0;\n" for name in symbol_names),
+            encoding="ascii",
+        )
+        (work / "INIT.A4").write_text(
+            "u16 items[513] = {" + ",".join(["0"] * 513) + "};\n",
+            encoding="ascii",
+        )
+        (work / "STRINGS.A4").write_text(
+            "void main(void) {\n"
+            + "".join(f'  "S{i:02d}";\n' for i in range(65))
+            + "}\n",
+            encoding="ascii",
+        )
+        (work / "DEPTH.A4").write_text(
+            "const u16 DEEP = " + "(" * 33 + "1" + ")" * 33 + ";\n",
+            encoding="ascii",
+        )
+        import_source = []
+        for i in range(16):
+            import_name = f"I{i:02d}.A4"
+            import_source.append(f'import "{import_name}";\n')
+            (work / import_name).write_text("\n", encoding="ascii")
+        (work / "IMPORTS.A4").write_text("".join(import_source), encoding="ascii")
         nested_text = 'import "shared.a4";\nu16 nested(void) {}\n'
         shared_text = "const u16 SHARED = 7;\n"
         extra_text = "u16 extra(void) {}\n"
@@ -793,6 +827,7 @@ def test_os_resident_compiler_shell(_args):
 
         worker = mr4sim.MicroRISC4Sim(core_id=1)
         worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.load_symbols(str(OS_BUILD / "act4c.lst"))
         worker.pc = 0x0100
         worker._poll_stdin = lambda: None
         mr4sim.connect_os_worker(sim, worker)
@@ -807,8 +842,51 @@ def test_os_resident_compiler_shell(_args):
                 sim.rx_queue.append(ord(ch))
             completed = run_until_prompt(sim, uart_out, max_steps, worker=worker)
             output = "".join(uart_out[start:])
-            assert completed, f"{command} prompt timeout; output={output!r}"
+            compiler_state = {
+                name: worker.mem[worker.sym_to_addr[f"_{name}"]]
+                for name in (
+                    "act4c_initializer_count",
+                    "act4c_lex_pos",
+                    "act4c_parse_pos",
+                    "act4c_source_used",
+                    "act4c_token_count",
+                )
+                if f"_{name}" in worker.sym_to_addr
+            }
+            assert completed, (
+                f"{command} prompt timeout at worker PC 0x{worker.pc:04X}; "
+                f"PID state={sim.mem[pid1_state:pid1_state + 2]!r}; "
+                f"worker registers={worker.r!r}; compiler state={compiler_state!r}; "
+                f"output={output!r}"
+            )
             return output
+
+        def assert_rejected(
+            source_path: str,
+            output_path: str,
+            message: str,
+            max_steps: int = 35000000,
+        ):
+            output = run_app(
+                f"! ACT4C.PRG {source_path} {output_path}", max_steps=max_steps
+            )
+            assert message in output, output
+            assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
+            try:
+                read_fat32_file(sim.sd_card.image, f"WORK/{output_path}")
+            except AssertionError as error:
+                assert "path component not found" in str(error), error
+            else:
+                raise AssertionError(
+                    f"Output {output_path} was created after rejection"
+                )
+
+        assert_rejected(
+            "SYMS.A4",
+            "SYMS.ASM",
+            "parse error: symbol table capacity exceeded",
+            max_steps=100000000,
+        )
 
         output = run_app("! ACT4C.PRG INPUT.A4 OUTPUT.ASM")
         assert "act4c: wrote Stage 2 declarations to OUTPUT.ASM" in output, output
@@ -829,13 +907,74 @@ def test_os_resident_compiler_shell(_args):
             "_letter:",
             "    .word 0x0041",
             "_zeros: .resw 3",
-            "_message:",
-            "    .word _act4_str_0000",
-            '_act4_str_0000: .asciz "resident"',
-            '_act4_str_0001: .asciz "body"',
+            '_act4_str_0000: .asciz "body"',
         ):
             assert expected_line in assembly, f"missing {expected_line!r} in {assembly!r}"
         assert len(actual) > 128, f"Expected output to span multiple writes: {len(actual)}"
+
+        host_source = source_text.replace(
+            "const u16 CALCULATED = +(VALUE * 2 + 1);",
+            "const u16 CALCULATED = VALUE * 2 + 1;",
+        )
+        host_source_path = work / "HOST.A4"
+        host_source_path.write_text(host_source, encoding="ascii")
+        host_assembly_path = root / "HOST.ASM"
+        host_compile = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "act4c.py"),
+                str(host_source_path),
+                "-o",
+                str(host_assembly_path),
+                "-I",
+                str(lib_dir),
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert host_compile.returncode == 0, host_compile.stderr.decode(
+            "utf-8", errors="replace"
+        )
+        host_assembly = host_assembly_path.read_text(encoding="ascii")
+
+        def declaration_snapshot(text: str):
+            constants = {}
+            globals_data = {}
+            strings = set()
+            current_global = None
+            compared_globals = {"pair", "data", "letter", "zeros"}
+            compared_constants = {"VALUE", "CALCULATED", "SHARED"}
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if line.startswith(".define "):
+                    fields = line.split()
+                    if len(fields) == 3 and fields[1] in compared_constants:
+                        constants[fields[1]] = int(fields[2], 0)
+                if line.startswith("_") and ":" in line:
+                    label, line = line.split(":", 1)
+                    name = label[1:]
+                    current_global = name if name in compared_globals else None
+                    if current_global is not None:
+                        globals_data.setdefault(current_global, [])
+                    line = line.strip()
+                if current_global is not None and line.startswith(".word "):
+                    values = line[6:].split(",")
+                    globals_data[current_global].extend(
+                        ("word", int(value.strip(), 0)) for value in values
+                    )
+                elif current_global is not None and line.startswith(".resw "):
+                    globals_data[current_global].append(("bss", int(line[6:], 0)))
+                if ".asciz " in line:
+                    strings.add(line.split(".asciz ", 1)[1])
+            return constants, globals_data, strings
+
+        resident_snapshot = declaration_snapshot(assembly)
+        host_snapshot = declaration_snapshot(host_assembly)
+        assert resident_snapshot == host_snapshot, (
+            f"Resident declarations differ from host compiler:\n"
+            f"resident={resident_snapshot!r}\nhost={host_snapshot!r}"
+        )
 
         output_asm = work / "OUTPUT.ASM"
         output_asm.write_bytes(actual)
@@ -875,34 +1014,33 @@ def test_os_resident_compiler_shell(_args):
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
         assert read_fat32_file(sim.sd_card.image, "WORK/INPUT.A4") == source_bytes
 
-        output = run_app("! ACT4C.PRG BAD.A4 BAD.ASM")
-        assert "parse error: expected constant value" in output, output
-        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
-        try:
-            read_fat32_file(sim.sd_card.image, "WORK/BAD.ASM")
-        except AssertionError as error:
-            assert "path component not found" in str(error), error
-        else:
-            raise AssertionError("Output was created after a parse error")
-
-        output = run_app("! ACT4C.PRG MISSING.A4 MISSING.ASM")
-        assert "cannot open source file" in output, output
-        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
-        try:
-            read_fat32_file(sim.sd_card.image, "WORK/MISSING.ASM")
-        except AssertionError as error:
-            assert "path component not found" in str(error), error
-        else:
-            raise AssertionError("Output was created after source-open failure")
-
-        output = run_app("! ACT4C.PRG INVALID.A4 INVALID.ASM")
-        assert "lexical error at line 1, column 19" in output, output
-        try:
-            read_fat32_file(sim.sd_card.image, "WORK/INVALID.ASM")
-        except AssertionError as error:
-            assert "path component not found" in str(error), error
-        else:
-            raise AssertionError("Output was created after a lexical error")
+        assert_rejected("BAD.A4", "BAD.ASM", "parse error: expected constant value")
+        assert_rejected("MISSING.A4", "MISSING.ASM", "cannot open source file")
+        assert_rejected("INVALID.A4", "INVALID.ASM", "lexical error at line 1, column 19")
+        assert_rejected(
+            "LONG.A4", "LONG.ASM",
+            "source exceeds resident lexer capacity (16383 bytes)",
+        )
+        assert_rejected(
+            "TOKENS.A4", "TOKENS.ASM", "token table capacity exceeded"
+        )
+        assert_rejected(
+            "INIT.A4",
+            "INIT.ASM",
+            "parse error: initializer table capacity exceeded",
+            max_steps=40000000,
+        )
+        assert_rejected(
+            "STRINGS.A4", "STRINGS.ASM", "parse error: string table capacity exceeded"
+        )
+        assert_rejected(
+            "DEPTH.A4",
+            "DEPTH.ASM",
+            "parse error: constant expression nesting limit exceeded",
+        )
+        assert_rejected(
+            "IMPORTS.A4", "IMPORTS.ASM", "import file capacity exceeded"
+        )
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
 
 

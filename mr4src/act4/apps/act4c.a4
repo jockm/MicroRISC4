@@ -10,6 +10,7 @@ const u16 ACT4C_SOURCE_BYTES = 16384;
 const u16 ACT4C_MAX_TOKENS = 2048;
 const u16 ACT4C_MAX_FILES = 16;
 const u16 ACT4C_MAX_SYMBOLS = 256;
+const u16 ACT4C_SYMBOL_HASH_SLOTS = 512;
 const u16 ACT4C_NAME_BYTES = 32;
 const u16 ACT4C_MAX_INITIALIZERS = 512;
 const u16 ACT4C_MAX_STRINGS = 64;
@@ -44,6 +45,8 @@ u16 act4c_file_token_start[ACT4C_MAX_FILES];
 u16 act4c_file_token_end[ACT4C_MAX_FILES];
 u16 act4c_file_paths[ACT4C_MAX_FILES * (ACT4C_PATH_BYTES >> 1)];
 u16 act4c_symbol_names[ACT4C_MAX_SYMBOLS * (ACT4C_NAME_BYTES >> 1)];
+u16 act4c_symbol_hash[ACT4C_MAX_SYMBOLS];
+u16 act4c_symbol_slots[ACT4C_SYMBOL_HASH_SLOTS];
 u16 act4c_symbol_kind[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_type[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_value[ACT4C_MAX_SYMBOLS];
@@ -757,6 +760,17 @@ u16 *act4c_symbol_name(u16 symbol_id) {
     return &act4c_symbol_names[symbol_id * (ACT4C_NAME_BYTES >> 1)];
 }
 
+u16 act4c_token_hash(u16 token_id) {
+    u16 i = 0;
+    u16 hash = 0;
+    while (i < act4c_token_length[token_id]) {
+        hash = hash + hash + hash + act4c_source_char(
+            act4c_token_start[token_id] + i);
+        i++;
+    }
+    return hash;
+}
+
 u16 act4c_symbol_matches_token(u16 symbol_id, u16 token_id) {
     u16 i = 0;
     u16 *name = act4c_symbol_name(symbol_id);
@@ -773,29 +787,59 @@ u16 act4c_symbol_matches_token(u16 symbol_id, u16 token_id) {
     return 1;
 }
 
-u16 act4c_find_symbol(u16 token_id) {
-    u16 i = 0;
-    while (i < act4c_symbol_count) {
-        if (act4c_symbol_matches_token(i, token_id) != 0) {
-            return i;
+u16 act4c_find_symbol_hashed(u16 token_id, u16 hash) {
+    u16 slot = 0;
+    u16 probes = 0;
+    u16 symbol_plus_one = 0;
+    u16 symbol_id = 0;
+    slot = hash & (ACT4C_SYMBOL_HASH_SLOTS - 1);
+    while (probes < ACT4C_SYMBOL_HASH_SLOTS) {
+        symbol_plus_one = act4c_symbol_slots[slot];
+        if (symbol_plus_one == 0) {
+            return 0xFFFF;
         }
-        i++;
+        symbol_id = symbol_plus_one - 1;
+        if (act4c_symbol_hash[symbol_id] == hash
+            && act4c_symbol_matches_token(symbol_id, token_id) != 0) {
+            return symbol_id;
+        }
+        slot++;
+        if (slot >= ACT4C_SYMBOL_HASH_SLOTS) {
+            slot = 0;
+        }
+        probes++;
     }
     return 0xFFFF;
 }
 
+u16 act4c_find_symbol(u16 token_id) {
+    return act4c_find_symbol_hashed(token_id, act4c_token_hash(token_id));
+}
+
 u16 act4c_add_symbol(u16 token_id, u16 kind) {
     u16 i = 0;
+    u16 hash = 0;
+    u16 slot = 0;
     u16 length = act4c_token_length[token_id];
     if (length == 0 || length >= ACT4C_NAME_BYTES) {
         act4c_parse_fail("identifier exceeds resident name capacity");
     }
-    if (act4c_find_symbol(token_id) != 0xFFFF) {
+    hash = act4c_token_hash(token_id);
+    if (act4c_find_symbol_hashed(token_id, hash) != 0xFFFF) {
         act4c_parse_fail("duplicate declaration");
     }
     if (act4c_symbol_count >= ACT4C_MAX_SYMBOLS) {
         act4c_parse_fail("symbol table capacity exceeded");
     }
+    slot = hash & (ACT4C_SYMBOL_HASH_SLOTS - 1);
+    while (act4c_symbol_slots[slot] != 0) {
+        slot++;
+        if (slot >= ACT4C_SYMBOL_HASH_SLOTS) {
+            slot = 0;
+        }
+    }
+    act4c_symbol_slots[slot] = act4c_symbol_count + 1;
+    act4c_symbol_hash[act4c_symbol_count] = hash;
     act4c_symbol_kind[act4c_symbol_count] = kind;
     act4c_symbol_type[act4c_symbol_count] = 0;
     act4c_symbol_value[act4c_symbol_count] = 0;

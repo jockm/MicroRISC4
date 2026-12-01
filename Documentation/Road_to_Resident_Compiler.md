@@ -233,7 +233,7 @@ compile after an error.
 
 ### Stage 2: Lexer, tables, imports, and declarations
 
-**Status: In progress.** The resident frontend now tokenizes bounded
+**Status: Complete.** The resident frontend tokenizes bounded
 multi-file input with source locations, resolves nested relative imports and
 `/LIB` fallback with duplicate suppression, and parses constants, primitive
 and aggregate types, global declarations, and function signatures. Constant
@@ -243,9 +243,8 @@ and signature comments. Function bodies are only scanned for balanced braces
 and string literals; function code generation is not part of this stage.
 
 The focused resident integration test passes declaration, import, output
-assembly, deterministic overwrite, and malformed-parse checks. Remaining work
-is to broaden declaration/capacity fixtures and verify host/resident symbol and
-data agreement before declaring the stage complete.
+assembly, deterministic overwrite, malformed-input and capacity checks, and
+host/resident declaration agreement.
 
 Implemented work:
 
@@ -258,9 +257,9 @@ Implemented work:
 - Emit assembler-compatible constant definitions, initialized words, string
   literals, and zero-initialized storage.
 
-**Exit criteria:** declaration-focused fixtures produce matching host/resident
-symbols and data, with explicit diagnostics for malformed syntax and capacity
-overflow.
+**Exit criteria:** met. Declaration-focused fixtures produce matching
+host/resident symbols and data, with explicit diagnostics for malformed syntax
+and capacity overflow.
 
 ### Stage 3: Core functions and control flow
 

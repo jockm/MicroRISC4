@@ -215,6 +215,7 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         generate-asap7-quad asap7-quad-check asap7-quad-sim asap7-tile-flow asap7-quad-flow \
         generate-asic-mesh asic-mesh-check asic-mesh-sim asic-mesh-verilator \
         asap7-mesh-tile-flow asap7-mesh16-flow \
+        orfs-preflight orfs-report \
         asic-clean \
         dot-clean clean
 
@@ -1401,6 +1402,7 @@ asic-mesh-check: generate-asic-mesh
 		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_MESH16_BLD)/mr4_mesh_tile.sv; hierarchy -check -top mr4_mesh_tile; proc; opt; check -assert; stat" | tail -n 25
 	@$(YOSYS) -l "$(ASIC_MESH16_BLD)/mesh16_check.log" \
 		-p "read_verilog -sv -DSYNTHESIS $(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv; hierarchy -check -top $(ASIC_MESH_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_mesh_tile_asap7/config.mk asic/mr4_mesh16_asap7/config.mk
 	@echo "==> [PASS] 4x4 2D Mesh tile & hierarchical top preflight clean!"
 	@$(DOT_CLEAN_CMD)
 
@@ -1432,9 +1434,15 @@ asic-mesh-verilator:
 	@$(DOT_CLEAN_CMD)
 
 asap7-mesh-tile-flow: generate-asic-mesh
-	@mkdir -p "$(ASIC_BLD)/orfs"
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_mesh_tile_asap7/config.mk
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_mesh_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_mesh_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_mesh_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \
@@ -1458,9 +1466,15 @@ asap7-mesh16-flow:
 	@if [ ! -f "$(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv" ]; then \
 		"$(MAKE)" generate-asic-mesh; \
 	fi
-	@mkdir -p "$(ASIC_BLD)/orfs"
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_mesh16_asap7/config.mk
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_mesh16_top_asap7/base" \
+	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_mesh16_top_asap7/base" \
+	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_mesh16_top_asap7/base" \
+	          "$(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \
@@ -1475,6 +1489,14 @@ asap7-mesh16-flow:
 	fi
 	@echo "==> 4x4 (16-Tile) 7nm ASAP7 2D Mesh GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base/"
 	@$(DOT_CLEAN_CMD)
+
+# Validate all ORFS config.mk / IO_CONSTRAINTS / MACRO_PLACEMENT_TCL files before Docker runs
+orfs-preflight:
+	@$(PYTHON) tools/check_orfs_config.py
+
+# Summarize a completed ORFS run (e.g. make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_mesh16_top_asap7)
+orfs-report:
+	@$(PYTHON) tools/check_orfs_config.py --report "$(ASIC_PLATFORM)" "$(if $(ASIC_DESIGN),$(ASIC_DESIGN),mr4_mesh16_top_asap7)"
 
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.
 # Examples:
@@ -1546,7 +1568,7 @@ OS_SRC_DIR ?= mr4src/act4
 OS_BUILD   ?= build/os
 SD_SRC_DIR ?= build/sd_root
 SD_DATA_DIR ?= sdcard
-SD_DATA_FILES := $(shell find $(SD_DATA_DIR) -type f -print)
+SD_DATA_FILES := $(shell $(PYTHON) -c "import os,sys; print(' '.join(os.path.join(r,f).replace('\\\\','/') for r,_,fs in os.walk(sys.argv[1]) for f in fs if not f.startswith('._')))" "$(SD_DATA_DIR)")
 SD_IMG     ?= /tmp/mr4_sd.img
 SD_SIZE_MB ?= 16
 SD_SPC     ?= 1

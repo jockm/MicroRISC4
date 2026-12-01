@@ -716,6 +716,169 @@ ERET
 # ------------------------------------------------------------------------------
 # Stage 3: Resident ACT4 compiler functions, declarations, and file I/O
 # ------------------------------------------------------------------------------
+def test_os_resident_compiler_array_smoke(_args):
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        sd_root = root / "sd_root"
+        bin_dir = sd_root / "BIN"
+        work = sd_root / "WORK"
+        bin_dir.mkdir(parents=True)
+        work.mkdir()
+        shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
+
+        source_text = (
+            "u16 values[2] = {5, 7};\n"
+            "void main(void) {\n"
+            "  u16 index = 1;\n"
+            "  u16 before = values[index];\n"
+            "  u16 first = values[0];\n"
+            "  u16 after = 0;\n"
+            "  u16 changed = 0;\n"
+            "  values[index] += 2;\n"
+            "  values[index] -= 1;\n"
+            "  values[index] *= 2;\n"
+            "  values[index] /= 2;\n"
+            "  values[index] %= 5;\n"
+            "  values[index] <<= 1;\n"
+            "  values[index] >>= 1;\n"
+            "  values[index] &= 7;\n"
+            "  values[index] ^= 3;\n"
+            "  values[index] |= 8;\n"
+            "  ++values[0];\n"
+            "  values[0]--;\n"
+            "  values[index]++;\n"
+            "  --values[index];\n"
+            "  after = values[index];\n"
+            "  changed = values[0];\n"
+            "}\n"
+        )
+        source_path = work / "INPUT.A4"
+        source_path.write_text(source_text, encoding="ascii")
+
+        sd_image_path = root / "compiler_array_smoke.img"
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mksdimage.py"),
+                str(sd_root),
+                "-o",
+                str(sd_image_path),
+                "--size-mb",
+                "16",
+                "--spc",
+                "1",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(sd_image_path.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.load_symbols(str(OS_BUILD / "act4c.lst"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert run_until_prompt(sim, uart_out, 1500000, worker=worker), (
+            "OS boot timed out"
+        )
+        pid1_state = sim.sym_to_addr["_procs"] + 10
+
+        start = len(uart_out)
+        command = "! ACT4C.PRG INPUT.A4 OUTPUT.ASM"
+        for ch in command + "\r":
+            sim.rx_queue.append(ord(ch))
+        completed = run_until_prompt(
+            sim, uart_out, 100000000, worker=worker
+        )
+        output = "".join(uart_out[start:])
+        assert completed, (
+            f"Resident compiler timed out at worker PC 0x{worker.pc:04X}; "
+            f"output={output!r}"
+        )
+        assert "act4c: wrote Stage 3 assembly to OUTPUT.ASM" in output, output
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+        actual = read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM")
+        assembly = actual.decode("ascii")
+        assert "_values:" in assembly and "_main:" in assembly
+
+        resident_asm = work / "RESIDENT.ASM"
+        resident_asm.write_bytes(actual)
+        resident_bin = root / "resident.prg"
+        resident_lst = root / "resident.lst"
+        resident_assembly = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mr4asm.py"),
+                "-I",
+                str(LIB_DIR),
+                "--sparsebin",
+                str(resident_asm),
+                "-o",
+                str(resident_bin),
+                "-l",
+                str(resident_lst),
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert resident_assembly.returncode == 0, (
+            resident_assembly.stderr.decode("utf-8", errors="replace")
+        )
+
+        host_bin = root / "host.prg"
+        host_lst = compile_and_assemble(
+            source_path,
+            host_bin,
+            org=0x0400,
+            nopreamble=True,
+            sparsebin=True,
+        )
+
+        def run_compiled(
+            binary: Path, listing: Path
+        ) -> tuple[int, int, int, int]:
+            compiled = mr4sim.MicroRISC4Sim(core_id=0)
+            compiled.load_binary(str(binary), offset=0x0400)
+            compiled.load_symbols(str(listing))
+            compiled.pc = 0x0400
+            return_address = 0x03FF
+            compiled.r[0] = return_address
+            compiled.mem[4] = 0xFEFF
+            compiled.mem[5] = 0xFAFF
+            for _ in range(100000):
+                if compiled.pc == return_address:
+                    break
+                compiled.step()
+            else:
+                raise AssertionError(
+                    f"{binary.name} did not return from main; "
+                    f"PC=0x{compiled.pc:04X}"
+                )
+            return (
+                compiled.mem[compiled.sym_to_addr["_main_before"]],
+                compiled.mem[compiled.sym_to_addr["_main_first"]],
+                compiled.mem[compiled.sym_to_addr["_main_after"]],
+                compiled.mem[compiled.sym_to_addr["_main_changed"]],
+            )
+
+        resident_values = run_compiled(resident_bin, resident_lst)
+        host_values = run_compiled(host_bin, host_lst)
+        assert resident_values == host_values == (7, 5, 8, 5), (
+            f"Resident/host array results differed: "
+            f"{resident_values=} {host_values=}"
+        )
+
+
 def test_os_resident_compiler_shell(_args):
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -3469,6 +3632,7 @@ TESTS = [
     ("os_term_lib", test_os_term_lib),
     ("os_scripts", test_os_scripts),
     ("hw_math_codegen", test_hw_math_codegen),
+    ("os_resident_compiler_array_smoke", test_os_resident_compiler_array_smoke),
 ]
 
 

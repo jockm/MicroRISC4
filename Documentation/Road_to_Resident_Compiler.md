@@ -291,7 +291,8 @@ observable behavior.
 shift, and bitwise compound assignments, plus prefix and postfix
 increment/decrement for scalar variables; and short-circuit logical `&&`/`||`
 with normalized boolean results. It also supports indexed reads and simple
-assignments for global `u16` arrays using a single-token scalar index.
+and compound assignments, plus prefix/postfix increments and decrements, for
+global `u16` arrays using a single-token scalar index.
 Complete Stage 4 as small slices. Finish and validate one slice before
 starting the next; each slice should add a focused resident/host fixture and
 update this checklist.
@@ -300,7 +301,7 @@ update this checklist.
   decrement, and short-circuit logical operators.
 - [x] Reads and simple assignments for global `u16` arrays with a single-token
   scalar index.
-- [ ] Indexed compound assignments and prefix/postfix increment/decrement.
+- [x] Indexed compound assignments and prefix/postfix increment/decrement.
 - [ ] Address-of, dereference, and scalar pointer operations.
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.
@@ -316,11 +317,12 @@ update this checklist.
 **Validation plan:** the current
 [`os_resident_compiler_shell` test](../tools/test_os.py) combines imports,
 capacity/error cases, declarations, a large source fixture, resident and host
-compilation, and binary execution. Before the next semantic slice, split out a
-small fast-path test that boots once, compiles a minimal feature-specific
-fixture resident-side once, and compares its result with the host compiler.
-Keep the existing comprehensive test as a slower regression. Measure the new
-test's runtime before lowering step limits or claiming a speedup.
+compilation, and binary execution. The focused
+[`os_resident_compiler_array_smoke` test](../tools/test_os.py) boots once,
+compiles a minimal feature-specific fixture resident-side once, and compares
+its result with the host compiler. It currently takes about 159 seconds; keep
+the comprehensive test as a slower regression and do not lower step limits
+without measurement.
 
 **Exit criteria:** every language feature in the compatibility table has at
 least one positive fixture and relevant negative/edge-case tests.

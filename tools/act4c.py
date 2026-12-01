@@ -917,6 +917,8 @@ class Parser:
             if node.op == '&': return (l & r) & 0xFFFF
             if node.op == '|': return (l | r) & 0xFFFF
             if node.op == '^': return (l ^ r) & 0xFFFF
+            if node.op == '&&': return 1 if l != 0 and r != 0 else 0
+            if node.op == '||': return 1 if l != 0 or r != 0 else 0
             if node.op == '<<': return (l << r) & 0xFFFF
             if node.op == '>>': return (l >> r) & 0xFFFF
         raise CompilerError(f"Expression is not a constant: {node}")

@@ -738,6 +738,7 @@ def test_os_resident_compiler_shell(_args):
             "};\r\n"
             "const u16 VALUE = 0x2A;\r\n"
             "const u16 CALCULATED = +(VALUE * 2 + 1);\r\n"
+            "  const u16 LOGICAL_CONST = 1 || 0 && 0;\r\n"
             "Pair pair;\r\n"
             "u16 data[2] = {1, 2};\r\n"
             "u16 letter = 'A';\r\n"
@@ -764,6 +765,37 @@ def test_os_resident_compiler_shell(_args):
             "void main(void) {\r\n"
             "  u16 total = VALUE << 1;\r\n"
             "  u16 count = word_len(\"body\");\r\n"
+            "  u16 compound = 7;\r\n"
+            "  u16 logical_and = 2 && 3;\r\n"
+            "  u16 logical_or = 0 || 5;\r\n"
+            "  u16 logical_precedence = 1 || 0 && 0;\r\n"
+            "  u16 logical_grouping = (0 || 1) && (0 || 5);\r\n"
+            "  u16 logical_false = 5 && 0;\r\n"
+            "  u16 logical_short = 1 || (1 / 0);\r\n"
+            "  u16 logical_control = 0;\r\n"
+            "  u16 array_index = 1;\r\n"
+            "  u16 array_value = data[array_index];\r\n"
+            "  u16 array_zero = data[0];\r\n"
+            "  u16 array_after = 0;\r\n"
+            "  data[array_index] = array_value + 1;\r\n"
+            "  array_after = data[array_index];\r\n"
+            "  if (logical_and && logical_or) { logical_control = 1; }\r\n"
+            "  if (0 || logical_control) { logical_control += 2; }\r\n"
+            "  while (logical_control && logical_false) {\r\n"
+            "    logical_control = 4;\r\n"
+            "  }\r\n"
+            "  compound += 2;\r\n"
+            "  compound -= 1;\r\n"
+            "  compound *= 3;\r\n"
+            "  compound /= 2;\r\n"
+            "  compound %= 5;\r\n"
+            "  compound <<= 3;\r\n"
+            "  compound >>= 1;\r\n"
+            "  compound |= 0x10;\r\n"
+            "  compound &= 0x1F;\r\n"
+            "  compound ^= 8;\r\n"
+            "  compound++;\r\n"
+            "  --compound;\r\n"
             "  while (total < 86) {\r\n"
             "    total = add_values(total, 1);\r\n"
             "    if (total == 85) { continue; } else { break; }\r\n"
@@ -878,6 +910,11 @@ def test_os_resident_compiler_shell(_args):
                     "act4c_check_imports_token_index",
                     "act4c_check_imports_parent_id",
                     "act4c_symbol_count",
+                    "act4c_expr_op_count",
+                    "act4c_codegen_label",
+                    "act4c_codegen_function_id",
+                    "act4c_output_len",
+                    "act4c_output_offset",
                 )
                 if f"_{name}" in worker.sym_to_addr
             }
@@ -917,7 +954,7 @@ def test_os_resident_compiler_shell(_args):
         )
 
         output = run_app(
-            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=100000000
+            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=200000000
         )
         assert "act4c: wrote Stage 3 assembly to OUTPUT.ASM" in output, output
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
@@ -927,6 +964,7 @@ def test_os_resident_compiler_shell(_args):
         for expected_line in (
             ".define VALUE 0x002A",
             ".define CALCULATED 0x0055",
+            ".define LOGICAL_CONST 0x0001",
             ".define SHARED 0x0007",
             "; type Pair size=3",
             "_add_values:",
@@ -985,7 +1023,9 @@ def test_os_resident_compiler_shell(_args):
             strings = set()
             current_global = None
             compared_globals = {"pair", "data", "letter", "zeros"}
-            compared_constants = {"VALUE", "CALCULATED", "SHARED"}
+            compared_constants = {
+                "VALUE", "CALCULATED", "LOGICAL_CONST", "SHARED"
+            }
             for raw_line in text.splitlines():
                 line = raw_line.strip()
                 if line.startswith(".define "):
@@ -1062,7 +1102,9 @@ def test_os_resident_compiler_shell(_args):
             host_assembly_result.stderr.decode("utf-8", errors="replace")
         )
 
-        def run_compiled(binary: Path, listing: Path) -> int:
+        def run_compiled(
+            binary: Path, listing: Path
+        ) -> tuple[int, ...]:
             compiled = mr4sim.MicroRISC4Sim(core_id=0)
             compiled.load_binary(str(binary), offset=0x0400)
             compiled.load_symbols(str(listing))
@@ -1082,19 +1124,40 @@ def test_os_resident_compiler_shell(_args):
                 )
             total_addr = compiled.sym_to_addr["_main_total"]
             count_addr = compiled.sym_to_addr["_main_count"]
-            return compiled.mem[total_addr], compiled.mem[count_addr]
+            compound_addr = compiled.sym_to_addr["_main_compound"]
+            logical_names = (
+                "logical_and",
+                "logical_or",
+                "logical_precedence",
+                "logical_grouping",
+                "logical_false",
+                "logical_short",
+                "logical_control",
+            )
+            return (
+                compiled.mem[total_addr],
+                compiled.mem[count_addr],
+                compiled.mem[compound_addr],
+                compiled.mem[compiled.sym_to_addr["_main_array_value"]],
+                compiled.mem[compiled.sym_to_addr["_main_array_zero"]],
+                compiled.mem[compiled.sym_to_addr["_main_array_after"]],
+                *(compiled.mem[compiled.sym_to_addr[f"_main_{name}"]]
+                  for name in logical_names),
+            )
 
         resident_values = run_compiled(
             expected_prg, root / "EXPECTED.LST"
         )
         host_values = run_compiled(host_prg, root / "HOST.LST")
-        assert resident_values == host_values == (86, 4), (
+        assert resident_values == host_values == (
+            86, 4, 16, 2, 1, 3, 1, 1, 1, 1, 0, 1, 3
+        ), (
             f"Resident/host execution differed: "
             f"{resident_values=} {host_values=}"
         )
 
         output = run_app(
-            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=100000000
+            "! ACT4C.PRG INPUT.A4 OUTPUT.ASM", max_steps=200000000
         )
         assert "act4c: wrote Stage 3 assembly to OUTPUT.ASM" in output, output
         assert read_fat32_file(sim.sd_card.image, "WORK/OUTPUT.ASM") == actual

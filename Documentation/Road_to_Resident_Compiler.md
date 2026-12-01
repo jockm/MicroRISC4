@@ -287,9 +287,20 @@ observable behavior.
 
 ### Stage 4: Full language semantics
 
-- Add all remaining operators, compound assignments, increment/decrement,
-  pointers, array indexing and initializers, structures, member access,
-  function pointers, `sizeof`, byte operations, and string deduplication.
+**Status: In progress.** The resident compiler now supports arithmetic,
+shift, and bitwise compound assignments, plus prefix and postfix
+increment/decrement for scalar variables; and short-circuit logical `&&`/`||`
+with normalized boolean results. It also supports indexed reads and simple
+assignments for global `u16` arrays using a single-token scalar index.
+Host/resident tests check the operators, precedence, result values, indexed
+array access, and logical conditions in `if`/`while`; the remaining semantics
+below are not yet implemented.
+
+- Add the remaining operators and extend compound assignment and
+  increment/decrement to supported lvalues; extend array indexing to pointer
+  and local arrays and arbitrary index expressions; implement pointers,
+  structures, member access, function pointers, `sizeof`, byte operations,
+  and string deduplication.
 - Add inline assembly, runtime traps, trap-bound functions, and vector-table
   generation.
 - Add compile-time checks and diagnostics consistent with the host compiler.

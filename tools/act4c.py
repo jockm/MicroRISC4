@@ -1084,13 +1084,948 @@ class Parser:
         raise CompilerError(f"Expression is not a constant: {node}")
 
 # ==============================================================================
+# Optimizing Backend: Basic-Block Register/Memory Value Tracker & Peephole Pass
+# ==============================================================================
+
+class AssemblyOptimizer:
+    """
+    Sound intra-function assembly optimizer for ACT4 -> MicroRISC4 codegen:
+      1. Dead code elimination after unconditional jumps/returns.
+      2. Jump-to-next-label elimination, jump-to-jump/ret threading, and
+         dead compiler-internal label pruning.
+      3. APUSH_R1 / APOP_R1|R2 -> R3 register spill promotion (CFG-liveness verified).
+      4. Basic-block value numbering (register constant/address/copy tracking +
+         safe non-MMIO/non-ISR scalar memory-slot caching).
+      5. Exact CFG backward liveness + MicroRISC4 peepholes:
+         - dead register write elimination,
+         - small-immediate (2..15) LOAD16 -> LD R0, k; <ALU|LD> compaction,
+         - +/-1 and +/-2 constant ADD/SUB -> INC/DEC compaction,
+         - copy-chain and indirect-address collapse (LD Ra, Rb; LD Rc, (Ra) -> LD Rc, (Rb)).
+    Inline `asm { ... }` blocks are preserved verbatim and treated as full barriers.
+    """
+
+    REGS = ("R0", "R1", "R2", "R3")
+    ALL_REGS = frozenset(REGS)
+    INLINE_BEGIN = ";__ACT4_INLINE_ASM_BEGIN__"
+    INLINE_END = ";__ACT4_INLINE_ASM_END__"
+
+    # Compiler-internal label prefixes safe for jump threading / dead-label pruning
+    INTERNAL_LABEL_PREFIXES = (
+        "_else_", "_endif_", "_while_start_", "_while_exit_",
+        "_eq_skip_", "_skip_", "_or_true_", "_and_false_",
+        "_not_true_", "_not_done_", "_log_false_", "_log_done_",
+        "_eq_true_", "_eq_done_", "_ne_false_", "_ne_done_",
+        "_select_poll_", "_select_done_", "_select_next_",
+        "_shl_loop_", "_shl_done_", "_shr_loop_", "_shr_done_",
+        "_shla_loop_", "_shla_done_", "_shra_loop_", "_shra_done_",
+    )
+
+    # Known runtime helpers: (reads, kills, pure_mem)
+    # Note: RCALL expands to LOAD16 R0, target; LINK R0, R0 so R0 is always killed first.
+    HELPER_SPECS: Dict[str, Tuple[frozenset, frozenset, bool]] = {
+        "_ACT4_APUSH_R1": (frozenset({"R1"}), frozenset({"R0"}), True),
+        "_ACT4_APOP_R1":  (frozenset(), frozenset({"R0", "R1"}), True),
+        "_ACT4_APOP_R2":  (frozenset(), frozenset({"R0", "R2"}), True),
+        "_ACT4_GETBYTE":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_SETBYTE":  (frozenset({"R1", "R2", "R3"}), frozenset({"R0", "R1", "R2", "R3"}), False),
+        "_CMP_LT":        (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_CMP_LE":        (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_CMP_GT":        (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_CMP_GE":        (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_HW_MUL":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_HW_DIV":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_HW_MOD":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_HW_SHL":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_HW_SHR":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_CSP_SEND":     (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), False),
+        "_ACT4_CSP_RECV":     (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), False),
+        "_ACT4_CSP_TRY_RECV": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), False),
+        "_ACT4_CSP_SPAWN":    (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), False),
+        "MULT":           (frozenset(), frozenset({"R0", "R1", "R2"}), True),
+        "DIV":            (frozenset(), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "MOD":            (frozenset(), frozenset({"R0", "R1", "R2", "R3"}), True),
+    }
+
+    _RE_LOAD16 = re.compile(r"^LOAD16\s+(R[0-3]),\s*(\S+)$")
+    _RE_LD0 = re.compile(r"^LD0\s+(R[0-3])$")
+    _RE_LD_IMM = re.compile(r"^LD\s+(R0),\s*(\d+)$")
+    _RE_LD_REG = re.compile(r"^LD\s+(R[0-3]),\s*(R[0-3])$")
+    _RE_LD_LOAD = re.compile(r"^LD\s+(R[0-3]),\s*\((R[0-3])\)$")
+    _RE_LD_STORE = re.compile(r"^LD\s+\((R[0-3])\),\s*(R[0-3])$")
+    _RE_ALU = re.compile(r"^(ADD|SUB|AND|OR|XOR)\s+(R[0-3]),\s*(R[0-3])$")
+    _RE_UNARY = re.compile(r"^(INC|DEC|SHIFT\.L|SHIFT\.R|SHIFT\.AR|ROT\.L|ROT\.R|NOT)\s+(R[0-3])$")
+    _RE_JMP = re.compile(r"^JMP\s+(R[0-3])$")
+    _RE_JCOND = re.compile(r"^(JMP\.Z|JMP\.M)\s+(R[0-3]),\s*(R[0-3])$")
+    _RE_RCALL = re.compile(r"^RCALL\s+(\S+)$")
+    _RE_LINK = re.compile(r"^LINK\s+(R[0-3]),\s*(R[0-3])$")
+    _RE_STACK = re.compile(r"^(RPUSH|RPOP|APUSH|APOP)\s+(R[0-3])$")
+    _RE_TRAP = re.compile(r"^TRAP\s+(R[0-3]),\s*(\S+)$")
+
+    def __init__(self, safe_cache_syms: set, fn_name: str, is_trap_fn: bool = False, is_void_fn: bool = False):
+        self.safe_cache_syms = safe_cache_syms
+        self.fn_name = fn_name
+        self.is_trap_fn = is_trap_fn
+        self.is_void_fn = is_void_fn
+        self.iret_label = f"_{fn_name}_iret"
+
+    @classmethod
+    def _parse_int(cls, tok: str) -> Optional[int]:
+        if tok.startswith(("0x", "0X")):
+            try:
+                return int(tok, 16) & 0xFFFF
+            except ValueError:
+                return None
+        if tok.isdigit():
+            return int(tok, 10) & 0xFFFF
+        return None
+
+    @classmethod
+    def _is_internal_label(cls, lbl: str) -> bool:
+        return lbl.startswith(cls.INTERNAL_LABEL_PREFIXES)
+
+    @classmethod
+    def _parse_line(cls, line: str, in_inline: bool) -> Tuple[str, Any]:
+        s = line.strip()
+        if s == cls.INLINE_BEGIN:
+            return ("INLINE_BEGIN", line)
+        if s == cls.INLINE_END:
+            return ("INLINE_END", line)
+        if in_inline:
+            return ("INLINE", line)
+        if not s or s.startswith(";"):
+            return ("TRIVIA", line)
+        if s.endswith(":") and " " not in s and "\t" not in s:
+            return ("LABEL", s[:-1])
+        m = cls._RE_LOAD16.match(s)
+        if m:
+            return ("LOAD16", (m.group(1), m.group(2)))
+        m = cls._RE_LD0.match(s)
+        if m:
+            return ("LD0", m.group(1))
+        m = cls._RE_LD_IMM.match(s)
+        if m:
+            return ("LD_IMM", (m.group(1), int(m.group(2), 10)))
+        m = cls._RE_LD_REG.match(s)
+        if m:
+            return ("LD_REG", (m.group(1), m.group(2)))
+        m = cls._RE_LD_LOAD.match(s)
+        if m:
+            return ("LD_LOAD", (m.group(1), m.group(2)))
+        m = cls._RE_LD_STORE.match(s)
+        if m:
+            return ("LD_STORE", (m.group(1), m.group(2)))
+        m = cls._RE_ALU.match(s)
+        if m:
+            return ("ALU", (m.group(1), m.group(2), m.group(3)))
+        m = cls._RE_UNARY.match(s)
+        if m:
+            return ("UNARY", (m.group(1), m.group(2)))
+        m = cls._RE_JMP.match(s)
+        if m:
+            return ("JMP", m.group(1))
+        m = cls._RE_JCOND.match(s)
+        if m:
+            return ("JCOND", (m.group(1), m.group(2), m.group(3)))
+        m = cls._RE_RCALL.match(s)
+        if m:
+            return ("RCALL", m.group(1))
+        m = cls._RE_LINK.match(s)
+        if m:
+            return ("LINK", (m.group(1), m.group(2)))
+        m = cls._RE_STACK.match(s)
+        if m:
+            return ("STACK", (m.group(1), m.group(2)))
+        m = cls._RE_TRAP.match(s)
+        if m:
+            return ("TRAP", (m.group(1), m.group(2)))
+        if s in ("RRET", "ERET"):
+            return ("RET", s)
+        return ("OTHER", line)
+
+    @classmethod
+    def _tokenize_lines(cls, lines: List[str]) -> List[Tuple[str, Any, str]]:
+        out: List[Tuple[str, Any, str]] = []
+        in_inline = False
+        for line in lines:
+            kind, data = cls._parse_line(line, in_inline)
+            if kind == "INLINE_BEGIN":
+                in_inline = True
+                out.append((kind, data, line))
+            elif kind == "INLINE_END":
+                in_inline = False
+                out.append((kind, data, line))
+            else:
+                out.append((kind, data, line))
+        return out
+
+    @staticmethod
+    def _fmt(text: str) -> str:
+        return f"    {text}"
+
+    def _pass_dead_after_jmp(self, lines: List[str]) -> List[str]:
+        toks = self._tokenize_lines(lines)
+        out: List[str] = []
+        unreachable = False
+        for kind, data, raw in toks:
+            if kind == "INLINE_BEGIN":
+                unreachable = False
+                out.append(raw)
+                continue
+            if kind == "INLINE_END":
+                out.append(raw)
+                continue
+            if kind == "INLINE":
+                out.append(raw)
+                continue
+            if kind == "LABEL":
+                unreachable = False
+                out.append(raw)
+                continue
+            if kind == "TRIVIA":
+                if not unreachable:
+                    out.append(raw)
+                continue
+            if unreachable:
+                continue
+            out.append(raw)
+            if kind in ("JMP", "RET"):
+                unreachable = True
+        return out
+
+    def _pass_jump_opt(self, lines: List[str]) -> List[str]:
+        toks = self._tokenize_lines(lines)
+        n = len(toks)
+
+        # Collect symbols mentioned inside inline asm blocks so we never prune/retarget them
+        inline_text = "\n".join(raw for kind, _, raw in toks if kind == "INLINE")
+
+        # 1. Build trivial jump-target map: internal label L -> target T
+        #    if L's first real instruction is LOAD16 R0, T; JMP R0 (passing through stacked labels)
+        direct_target: Dict[str, str] = {}
+        i = 0
+        while i < n:
+            if toks[i][0] == "LABEL":
+                lbl = toks[i][1]
+                # Find first non-TRIVIA, non-LABEL item
+                j = i + 1
+                while j < n and toks[j][0] in ("TRIVIA", "LABEL"):
+                    j += 1
+                # Find next non-TRIVIA item after j
+                k = j + 1
+                while k < n and toks[k][0] == "TRIVIA":
+                    k += 1
+                if (
+                    self._is_internal_label(lbl)
+                    and lbl not in inline_text
+                    and j < n and k < n
+                    and toks[j][0] == "LOAD16" and toks[j][1][0] == "R0"
+                    and toks[k][0] == "JMP" and toks[k][1] == "R0"
+                ):
+                    tgt = toks[j][1][1]
+                    if tgt != lbl and self._parse_int(tgt) is None:
+                        direct_target[lbl] = tgt
+            i += 1
+
+        def resolve_chain(lbl: str) -> str:
+            seen = set()
+            cur = lbl
+            while cur in direct_target and cur not in seen:
+                seen.add(cur)
+                cur = direct_target[cur]
+            return cur
+
+        # Rewrite LOAD16 Rr, L followed by JMP Rr or JCOND Rr, Ry -> resolved target
+        rewritten: List[str] = []
+        i = 0
+        while i < n:
+            kind, data, raw = toks[i]
+            if kind == "LOAD16":
+                reg, opnd = data
+                if opnd in direct_target:
+                    # Look ahead to next real instruction
+                    j = i + 1
+                    while j < n and toks[j][0] == "TRIVIA":
+                        j += 1
+                    if j < n:
+                        nk, nd, _ = toks[j]
+                        if (nk == "JMP" and nd == reg) or (nk == "JCOND" and nd[1] == reg):
+                            new_tgt = resolve_chain(opnd)
+                            if new_tgt != opnd:
+                                rewritten.append(self._fmt(f"LOAD16  {reg}, {new_tgt}"))
+                                i += 1
+                                continue
+            rewritten.append(raw)
+            i += 1
+
+        # 2. Eliminate LOAD16 R0, L; JMP R0 when L: immediately follows (skipping trivia & other labels)
+        toks = self._tokenize_lines(rewritten)
+        n = len(toks)
+        after_fallthrough: List[str] = []
+        i = 0
+        while i < n:
+            kind, data, raw = toks[i]
+            if kind == "LOAD16" and data[0] == "R0":
+                j = i + 1
+                while j < n and toks[j][0] == "TRIVIA":
+                    j += 1
+                if j < n and toks[j][0] == "JMP" and toks[j][1] == "R0":
+                    tgt = data[1]
+                    # Check if tgt is one of the immediately following labels
+                    k = j + 1
+                    found_next = False
+                    while k < n and toks[k][0] in ("TRIVIA", "LABEL"):
+                        if toks[k][0] == "LABEL" and toks[k][1] == tgt:
+                            found_next = True
+                            break
+                        k += 1
+                    if found_next:
+                        i = j + 1
+                        continue
+            after_fallthrough.append(raw)
+            i += 1
+
+        # 3. Prune unreferenced compiler-internal labels so adjacent blocks merge
+        toks = self._tokenize_lines(after_fallthrough)
+        referenced = set()
+        for kind, data, raw in toks:
+            if kind == "LOAD16":
+                referenced.add(data[1])
+            elif kind == "RCALL":
+                referenced.add(data)
+            elif kind in ("INLINE", "OTHER"):
+                for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", raw):
+                    referenced.add(m.group(0))
+
+        final_lines: List[str] = []
+        for kind, data, raw in toks:
+            if kind == "LABEL" and self._is_internal_label(data) and data not in referenced:
+                continue
+            final_lines.append(raw)
+        return final_lines
+
+    def _compute_liveness(self, toks: List[Tuple[str, Any, str]]) -> List[frozenset]:
+        """Exact iterative backward register liveness over the function's CFG."""
+        n = len(toks)
+        label_idx: Dict[str, int] = {}
+        for idx, (kind, data, _) in enumerate(toks):
+            if kind == "LABEL":
+                label_idx[data] = idx
+
+        # Precompute branch target label (if immediately preceded by LOAD16 tgt_reg, label)
+        branch_target: Dict[int, Optional[str]] = {}
+        for idx, (kind, data, _) in enumerate(toks):
+            if kind in ("JMP", "JCOND"):
+                treg = data if kind == "JMP" else data[1]
+                # Scan backward within same BB for LOAD16 treg, lbl
+                found = None
+                p = idx - 1
+                while p >= 0:
+                    pk, pd, _ = toks[p]
+                    if pk == "TRIVIA":
+                        p -= 1
+                        continue
+                    if pk == "LOAD16" and pd[0] == treg:
+                        found = pd[1]
+                        break
+                    # Stop if treg might be modified or BB boundary crossed
+                    if pk in ("LABEL", "JMP", "JCOND", "RCALL", "LINK", "TRAP", "RET", "INLINE", "INLINE_BEGIN", "INLINE_END", "OTHER"):
+                        break
+                    if pk == "LD0" and pd == treg:
+                        break
+                    if pk in ("LD_IMM", "LD_REG", "LD_LOAD") and pd[0] == treg:
+                        break
+                    if pk == "ALU" and pd[1] == treg:
+                        break
+                    if pk == "UNARY" and pd[1] == treg:
+                        break
+                    if pk == "STACK" and pd[0] in ("RPOP", "APOP") and pd[1] == treg:
+                        break
+                    p -= 1
+                branch_target[idx] = found
+
+        # Precompute (use, def, succs, ext_live) for each index
+        uses: List[frozenset] = []
+        defs: List[frozenset] = []
+        succs: List[List[int]] = []
+        ext_live: List[frozenset] = []
+
+        for idx, (kind, data, _) in enumerate(toks):
+            nxt = [idx + 1] if idx + 1 < n else []
+            el = frozenset()
+            if kind in ("TRIVIA", "LABEL"):
+                u, d = frozenset(), frozenset()
+            elif kind == "LOAD16":
+                u, d = frozenset(), frozenset({data[0]})
+            elif kind == "LD0":
+                u, d = frozenset(), frozenset({data})
+            elif kind == "LD_IMM":
+                u, d = frozenset(), frozenset({data[0]})
+            elif kind == "LD_REG":
+                u, d = frozenset({data[1]}), frozenset({data[0]})
+            elif kind == "LD_LOAD":
+                u, d = frozenset({data[1]}), frozenset({data[0]})
+            elif kind == "LD_STORE":
+                u, d = frozenset({data[0], data[1]}), frozenset()
+            elif kind == "ALU":
+                u, d = frozenset({data[1], data[2]}), frozenset({data[1]})
+            elif kind == "UNARY":
+                u, d = frozenset({data[1]}), frozenset({data[1]})
+            elif kind == "STACK":
+                op, reg = data
+                if op in ("RPUSH", "APUSH"):
+                    u, d = frozenset({reg}), frozenset()
+                else:
+                    u, d = frozenset(), frozenset({reg})
+            elif kind == "JMP":
+                u, d = frozenset({data}), frozenset()
+                tgt = branch_target.get(idx)
+                if tgt == "_ACT4_RET":
+                    nxt = []
+                    el = frozenset() if self.is_void_fn else frozenset({"R1"})
+                elif tgt == self.iret_label and tgt in label_idx:
+                    nxt = [label_idx[tgt]]
+                elif tgt is not None and tgt in label_idx:
+                    nxt = [label_idx[tgt]]
+                else:
+                    nxt = []
+                    el = self.ALL_REGS
+            elif kind == "JCOND":
+                _, treg, test_reg = data
+                u, d = frozenset({treg, test_reg}), frozenset()
+                tgt = branch_target.get(idx)
+                if tgt == "_ACT4_RET":
+                    el = frozenset() if self.is_void_fn else frozenset({"R1"})
+                elif tgt is not None and tgt in label_idx:
+                    nxt = nxt + [label_idx[tgt]]
+                else:
+                    el = self.ALL_REGS
+            elif kind == "RCALL":
+                spec = self.HELPER_SPECS.get(data)
+                if spec is not None:
+                    u, d, _ = spec
+                else:
+                    # Unknown ACT4 user function: RCALL writes R0 first; conservatively read R1-R3
+                    u = frozenset({"R1", "R2", "R3"})
+                    d = frozenset({"R0"})
+            elif kind == "LINK":
+                # Indirect call via function pointer in data[0]; may read args or R1-R3
+                u = self.ALL_REGS
+                d = frozenset({"R0"})
+            elif kind == "RET":
+                u = frozenset() if self.is_trap_fn else frozenset({"R1"})
+                d = frozenset()
+                nxt = []
+            elif kind in ("TRAP", "INLINE", "INLINE_BEGIN", "INLINE_END", "OTHER"):
+                u = self.ALL_REGS
+                d = frozenset()
+            else:
+                u = self.ALL_REGS
+                d = frozenset()
+            uses.append(u)
+            defs.append(d)
+            succs.append(nxt)
+            ext_live.append(el)
+
+        live_in: List[frozenset] = [frozenset()] * n
+        live_out: List[frozenset] = [frozenset()] * n
+        changed = True
+        while changed:
+            changed = False
+            for idx in range(n - 1, -1, -1):
+                out_set = ext_live[idx]
+                for s in succs[idx]:
+                    out_set = out_set | live_in[s]
+                in_set = uses[idx] | (out_set - defs[idx])
+                if out_set != live_out[idx] or in_set != live_in[idx]:
+                    live_out[idx] = out_set
+                    live_in[idx] = in_set
+                    changed = True
+        return live_out
+
+    def _pass_promote_apush_r3(self, lines: List[str]) -> List[str]:
+        """Promote straight-line RCALL _ACT4_APUSH_R1 ... RCALL _ACT4_APOP_R1|R2 to R3."""
+        toks = self._tokenize_lines(lines)
+        live_out = self._compute_liveness(toks)
+        n = len(toks)
+        out = list(lines)
+
+        def touches_r3(kind: str, data: Any) -> bool:
+            if kind in ("TRIVIA",):
+                return False
+            if kind in ("LOAD16", "LD_IMM"):
+                return data[0] == "R3"
+            if kind == "LD0":
+                return data == "R3"
+            if kind in ("LD_REG", "LD_LOAD", "LD_STORE"):
+                return data[0] == "R3" or data[1] == "R3"
+            if kind == "ALU":
+                return data[1] == "R3" or data[2] == "R3"
+            if kind == "UNARY":
+                return data[1] == "R3"
+            return True
+
+        i = 0
+        while i < n:
+            if toks[i][0] == "RCALL" and toks[i][1] == "_ACT4_APUSH_R1":
+                j = i + 1
+                ok = True
+                pop_target = None
+                while j < n:
+                    jk, jd, _ = toks[j]
+                    if jk == "RCALL" and jd in ("_ACT4_APOP_R1", "_ACT4_APOP_R2"):
+                        pop_target = "R1" if jd == "_ACT4_APOP_R1" else "R2"
+                        break
+                    if jk == "TRIVIA":
+                        j += 1
+                        continue
+                    if jk in ("LABEL", "JMP", "JCOND", "RCALL", "LINK", "TRAP", "RET",
+                              "STACK", "INLINE", "INLINE_BEGIN", "INLINE_END", "OTHER"):
+                        ok = False
+                        break
+                    if touches_r3(jk, jd):
+                        ok = False
+                        break
+                    j += 1
+                if ok and pop_target is not None and "R3" not in live_out[j]:
+                    out[i] = self._fmt("LD      R3, R1")
+                    out[j] = self._fmt(f"LD      {pop_target}, R3")
+                    i = j + 1
+                    continue
+            i += 1
+        return out
+
+    def _pass_value_numbering(self, lines: List[str]) -> List[str]:
+        """Basic-block register value tracking & safe memory-slot caching."""
+        toks = self._tokenize_lines(lines)
+        out: List[str] = []
+
+        next_vn = 1
+        const_to_vn: Dict[int, int] = {}
+        vn_to_const: Dict[int, int] = {}
+        addr_to_vn: Dict[str, int] = {}
+        vn_to_addr: Dict[int, str] = {}
+        reg_vn: Dict[str, Optional[int]] = {r: None for r in self.REGS}
+        mem_vn: Dict[str, int] = {}
+
+        def new_vn() -> int:
+            nonlocal next_vn
+            v = next_vn
+            next_vn += 1
+            return v
+
+        def get_const_vn(val: int) -> int:
+            val &= 0xFFFF
+            v = const_to_vn.get(val)
+            if v is None:
+                v = new_vn()
+                const_to_vn[val] = v
+                vn_to_const[v] = val
+            return v
+
+        def get_addr_vn(sym: str) -> int:
+            v = addr_to_vn.get(sym)
+            if v is None:
+                v = new_vn()
+                addr_to_vn[sym] = v
+                vn_to_addr[v] = sym
+            return v
+
+        def find_reg_with(vn: int, exclude: str = "") -> Optional[str]:
+            for r in self.REGS:
+                if r != exclude and reg_vn[r] == vn:
+                    return r
+            return None
+
+        def reset_all():
+            for r in self.REGS:
+                reg_vn[r] = None
+            mem_vn.clear()
+
+        def reset_regs(regs):
+            for r in regs:
+                reg_vn[r] = None
+
+        for kind, data, raw in toks:
+            if kind == "TRIVIA":
+                out.append(raw)
+                continue
+            if kind in ("INLINE_BEGIN", "INLINE_END", "INLINE"):
+                reset_all()
+                out.append(raw)
+                continue
+            if kind in ("LABEL", "JMP", "RET", "TRAP", "LINK", "OTHER"):
+                reset_all()
+                out.append(raw)
+                continue
+            if kind == "JCOND":
+                # Fall-through path retains exact register & memory state
+                out.append(raw)
+                continue
+            if kind == "STACK":
+                op, reg = data
+                out.append(raw)
+                if op in ("RPOP", "APOP"):
+                    reg_vn[reg] = new_vn()
+                continue
+            if kind == "RCALL":
+                out.append(raw)
+                spec = self.HELPER_SPECS.get(data)
+                if spec is not None:
+                    _, kills, pure_mem = spec
+                    reset_regs(kills)
+                    if not pure_mem:
+                        mem_vn.clear()
+                else:
+                    reset_all()
+                continue
+
+            if kind == "LD0":
+                reg = data
+                vn = get_const_vn(0)
+                if reg_vn[reg] == vn:
+                    continue
+                out.append(raw)
+                reg_vn[reg] = vn
+                continue
+
+            if kind == "LD_IMM":
+                reg, val = data
+                vn = get_const_vn(val)
+                if reg_vn[reg] == vn:
+                    continue
+                out.append(raw)
+                reg_vn[reg] = vn
+                continue
+
+            if kind == "LOAD16":
+                reg, opnd = data
+                ival = self._parse_int(opnd)
+                if ival is not None:
+                    vn = get_const_vn(ival)
+                    if reg_vn[reg] == vn:
+                        continue
+                    other = find_reg_with(vn, exclude=reg)
+                    if other is not None:
+                        out.append(self._fmt(f"LD      {reg}, {other}"))
+                        reg_vn[reg] = vn
+                        continue
+                    cur_c = vn_to_const.get(reg_vn[reg]) if reg_vn[reg] is not None else None
+                    if ival == 0:
+                        out.append(self._fmt(f"LD0     {reg}"))
+                    elif reg == "R0" and 0 <= ival <= 15:
+                        out.append(self._fmt(f"LD      R0, {ival}"))
+                    elif cur_c is not None and ((cur_c + 1) & 0xFFFF) == ival:
+                        out.append(self._fmt(f"INC     {reg}"))
+                    elif cur_c is not None and ((cur_c - 1) & 0xFFFF) == ival:
+                        out.append(self._fmt(f"DEC     {reg}"))
+                    else:
+                        out.append(raw)
+                    reg_vn[reg] = vn
+                else:
+                    vn = get_addr_vn(opnd)
+                    if reg_vn[reg] == vn:
+                        continue
+                    other = find_reg_with(vn, exclude=reg)
+                    if other is not None:
+                        out.append(self._fmt(f"LD      {reg}, {other}"))
+                    else:
+                        out.append(raw)
+                    reg_vn[reg] = vn
+                continue
+
+            if kind == "LD_REG":
+                dst, src = data
+                if dst == src:
+                    continue
+                if reg_vn[src] is not None and reg_vn[dst] == reg_vn[src]:
+                    continue
+                out.append(raw)
+                if reg_vn[src] is None:
+                    reg_vn[src] = new_vn()
+                reg_vn[dst] = reg_vn[src]
+                continue
+
+            if kind == "LD_LOAD":
+                dst, areg = data
+                sym = vn_to_addr.get(reg_vn[areg]) if reg_vn[areg] is not None else None
+                if sym is not None and sym in self.safe_cache_syms:
+                    cached = mem_vn.get(sym)
+                    if cached is not None:
+                        if reg_vn[dst] == cached:
+                            continue
+                        other = find_reg_with(cached, exclude=dst)
+                        if other is not None:
+                            out.append(self._fmt(f"LD      {dst}, {other}"))
+                            reg_vn[dst] = cached
+                            continue
+                        cval = vn_to_const.get(cached)
+                        if cval == 0:
+                            out.append(self._fmt(f"LD0     {dst}"))
+                            reg_vn[dst] = cached
+                            continue
+                        if dst == "R0" and cval is not None and 0 <= cval <= 15:
+                            out.append(self._fmt(f"LD      R0, {cval}"))
+                            reg_vn[dst] = cached
+                            continue
+                        out.append(raw)
+                        reg_vn[dst] = cached
+                        continue
+                    # First load of safe scalar variable in this BB
+                    out.append(raw)
+                    vn = new_vn()
+                    mem_vn[sym] = vn
+                    reg_vn[dst] = vn
+                    continue
+                # Non-cached / pointer / MMIO load: never eliminate
+                out.append(raw)
+                reg_vn[dst] = new_vn()
+                continue
+
+            if kind == "LD_STORE":
+                areg, src = data
+                sym = vn_to_addr.get(reg_vn[areg]) if reg_vn[areg] is not None else None
+                if sym is not None and sym in self.safe_cache_syms:
+                    if reg_vn[src] is not None and mem_vn.get(sym) == reg_vn[src]:
+                        continue
+                    out.append(raw)
+                    if reg_vn[src] is None:
+                        reg_vn[src] = new_vn()
+                    mem_vn[sym] = reg_vn[src]
+                    continue
+                # Arbitrary pointer / array / struct / MMIO store: invalidate all cached memory
+                out.append(raw)
+                mem_vn.clear()
+                continue
+
+            if kind == "UNARY":
+                op, reg = data
+                cur_c = vn_to_const.get(reg_vn[reg]) if reg_vn[reg] is not None else None
+                out.append(raw)
+                if cur_c is not None:
+                    if op == "INC":
+                        reg_vn[reg] = get_const_vn((cur_c + 1) & 0xFFFF)
+                    elif op == "DEC":
+                        reg_vn[reg] = get_const_vn((cur_c - 1) & 0xFFFF)
+                    elif op == "SHIFT.L":
+                        reg_vn[reg] = get_const_vn((cur_c << 1) & 0xFFFF)
+                    elif op == "SHIFT.R":
+                        reg_vn[reg] = get_const_vn((cur_c >> 1) & 0xFFFF)
+                    elif op == "NOT":
+                        reg_vn[reg] = get_const_vn((~cur_c) & 0xFFFF)
+                    else:
+                        reg_vn[reg] = new_vn()
+                else:
+                    reg_vn[reg] = new_vn()
+                continue
+
+            if kind == "ALU":
+                op, dst, src = data
+                if op == "XOR" and dst == src:
+                    vn0 = get_const_vn(0)
+                    if reg_vn[dst] == vn0:
+                        continue
+                    out.append(raw)
+                    reg_vn[dst] = vn0
+                    continue
+                c_dst = vn_to_const.get(reg_vn[dst]) if reg_vn[dst] is not None else None
+                c_src = vn_to_const.get(reg_vn[src]) if reg_vn[src] is not None else None
+                if c_src == 0 and op in ("ADD", "SUB", "OR", "XOR"):
+                    continue
+                if c_src == 0 and op == "AND":
+                    vn0 = get_const_vn(0)
+                    if reg_vn[dst] != vn0:
+                        out.append(self._fmt(f"LD0     {dst}"))
+                        reg_vn[dst] = vn0
+                    continue
+                if c_dst is not None and c_src is not None:
+                    if op == "ADD": res = (c_dst + c_src) & 0xFFFF
+                    elif op == "SUB": res = (c_dst - c_src) & 0xFFFF
+                    elif op == "AND": res = (c_dst & c_src) & 0xFFFF
+                    elif op == "OR":  res = (c_dst | c_src) & 0xFFFF
+                    else:             res = (c_dst ^ c_src) & 0xFFFF
+                    vn_res = get_const_vn(res)
+                    if reg_vn[dst] == vn_res:
+                        continue
+                    if res == 0:
+                        out.append(self._fmt(f"LD0     {dst}"))
+                    else:
+                        out.append(raw)
+                    reg_vn[dst] = vn_res
+                    continue
+                out.append(raw)
+                reg_vn[dst] = new_vn()
+                continue
+
+            out.append(raw)
+            reset_all()
+
+        return out
+
+    def _pass_peephole_liveness(self, lines: List[str]) -> List[str]:
+        """Exact-CFG-liveness dead-write elimination, small-imm folding & copy collapse."""
+        toks = self._tokenize_lines(lines)
+        live_out = self._compute_liveness(toks)
+        n = len(toks)
+        out: List[str] = []
+
+        def next_real(idx: int) -> Optional[int]:
+            j = idx + 1
+            while j < n and toks[j][0] == "TRIVIA":
+                j += 1
+            return j if j < n else None
+
+        i = 0
+        while i < n:
+            kind, data, raw = toks[i]
+
+            if kind in ("TRIVIA", "LABEL", "INLINE_BEGIN", "INLINE_END", "INLINE"):
+                out.append(raw)
+                i += 1
+                continue
+
+            # 1. Dead side-effect-free register writes
+            if kind in ("LOAD16", "LD_IMM"):
+                if data[0] not in live_out[i]:
+                    i += 1
+                    continue
+            elif kind == "LD0":
+                if data not in live_out[i]:
+                    i += 1
+                    continue
+            elif kind == "LD_REG":
+                if data[0] == data[1] or data[0] not in live_out[i]:
+                    i += 1
+                    continue
+            elif kind == "ALU":
+                if data[1] not in live_out[i]:
+                    i += 1
+                    continue
+            elif kind == "UNARY":
+                if data[1] not in live_out[i]:
+                    i += 1
+                    continue
+
+            # 2. 3-insn pattern: LD0 R2; INC|DEC R2; ADD|SUB|AND|OR|XOR R1, R2
+            if kind == "LD0" and data == "R2":
+                j = next_real(i)
+                k = next_real(j) if j is not None else None
+                if (
+                    j is not None and k is not None
+                    and toks[j][0] == "UNARY" and toks[j][1][1] == "R2" and toks[j][1][0] in ("INC", "DEC")
+                    and toks[k][0] == "ALU" and toks[k][1][1] == "R1" and toks[k][1][2] == "R2"
+                    and "R2" not in live_out[k]
+                ):
+                    uop = toks[j][1][0]
+                    aop = toks[k][1][0]
+                    if (uop == "INC" and aop == "ADD") or (uop == "DEC" and aop == "SUB"):
+                        out.append(self._fmt("INC     R1"))
+                        i = k + 1
+                        continue
+                    if (uop == "INC" and aop == "SUB") or (uop == "DEC" and aop == "ADD"):
+                        out.append(self._fmt("DEC     R1"))
+                        i = k + 1
+                        continue
+                    if uop == "INC" and aop in ("AND", "OR", "XOR") and "R0" not in live_out[k]:
+                        out.append(self._fmt("LD      R0, 1"))
+                        out.append(self._fmt(f"{aop:<7s} R1, R0"))
+                        i = k + 1
+                        continue
+
+            # 3. 2-insn pattern: LOAD16 Rr, 0x000k (2..15) + ALU R1, Rr  OR  standalone small LOAD16
+            if kind == "LOAD16":
+                reg, opnd = data
+                ival = self._parse_int(opnd)
+                if ival is not None and 2 <= ival <= 15 and reg != "R0":
+                    j = next_real(i)
+                    if (
+                        j is not None
+                        and toks[j][0] == "ALU"
+                        and toks[j][1][2] == reg
+                        and toks[j][1][1] != reg
+                        and reg not in live_out[j]
+                    ):
+                        aop, dst_r, _ = toks[j][1]
+                        if ival == 2 and aop == "ADD":
+                            out.append(self._fmt(f"INC     {dst_r}"))
+                            out.append(self._fmt(f"INC     {dst_r}"))
+                            i = j + 1
+                            continue
+                        if ival == 2 and aop == "SUB":
+                            out.append(self._fmt(f"DEC     {dst_r}"))
+                            out.append(self._fmt(f"DEC     {dst_r}"))
+                            i = j + 1
+                            continue
+                        if dst_r != "R0" and "R0" not in live_out[j]:
+                            out.append(self._fmt(f"LD      R0, {ival}"))
+                            out.append(self._fmt(f"{aop:<7s} {dst_r}, R0"))
+                            i = j + 1
+                            continue
+                    # Standalone LOAD16 R1|R2|R3, 2..15 -> LD R0, k; LD Rr, R0 (2B vs 4-5B!)
+                    if "R0" not in live_out[i]:
+                        out.append(self._fmt(f"LD      R0, {ival}"))
+                        out.append(self._fmt(f"LD      {reg}, R0"))
+                        i += 1
+                        continue
+
+            # 4. Copy-chain & indirect-address collapse: LD Ra, Rb followed by use of dead Ra
+            if kind == "LD_REG":
+                ra, rb = data
+                j = next_real(i)
+                if j is not None:
+                    nk, nd, _ = toks[j]
+                    if nk == "LD_REG" and nd[1] == ra and (nd[0] == ra or ra not in live_out[j]):
+                        rc = nd[0]
+                        if rc != rb:
+                            out.append(self._fmt(f"LD      {rc}, {rb}"))
+                        i = j + 1
+                        continue
+                    if nk == "LD_LOAD" and nd[1] == ra and (nd[0] == ra or ra not in live_out[j]):
+                        rc = nd[0]
+                        out.append(self._fmt(f"LD      {rc}, ({rb})"))
+                        i = j + 1
+                        continue
+                    if nk == "LD_STORE" and nd[0] == ra and ra not in live_out[j]:
+                        rc = rb if nd[1] == ra else nd[1]
+                        out.append(self._fmt(f"LD      ({rb}), {rc}"))
+                        i = j + 1
+                        continue
+                    if nk == "LD_STORE" and nd[1] == ra and nd[0] != ra and ra not in live_out[j]:
+                        out.append(self._fmt(f"LD      ({nd[0]}), {rb}"))
+                        i = j + 1
+                        continue
+                    if nk == "ALU" and nd[2] == ra and nd[1] != ra and ra not in live_out[j]:
+                        out.append(self._fmt(f"{nd[0]:<7s} {nd[1]}, {rb}"))
+                        i = j + 1
+                        continue
+
+            out.append(raw)
+            i += 1
+
+        return out
+
+    def optimize(self, fn_lines: List[str]) -> List[str]:
+        cur = list(fn_lines)
+        for _ in range(6):
+            prev = cur
+            cur = self._pass_dead_after_jmp(cur)
+            cur = self._pass_jump_opt(cur)
+            cur = self._pass_promote_apush_r3(cur)
+            cur = self._pass_value_numbering(cur)
+            cur = self._pass_peephole_liveness(cur)
+            if cur == prev:
+                break
+        # Strip internal inline-asm sentinel markers before returning final assembly
+        return [l for l in cur if l.strip() not in (self.INLINE_BEGIN, self.INLINE_END)]
+
+
+# ==============================================================================
 # Assembly Code Generator
 # ==============================================================================
 
 class CodeGen:
     def __init__(self, ast: List[ASTNode], structs: Dict[str, StructDef], constants: Dict[str, int],
                  string_literals: List[Tuple[str, str]], org: int = 0x0200, no_preamble: bool = False,
-                 hw_math: bool = False):
+                 hw_math: bool = False, optimize: bool = True):
         self.ast = ast
         self.structs = structs
         self.constants = constants
@@ -1098,6 +2033,7 @@ class CodeGen:
         self.org = org
         self.no_preamble = no_preamble
         self.hw_math = hw_math
+        self.optimize = optimize
         self.asm: List[str] = []
         self.label_counter = 0
 
@@ -1107,6 +2043,7 @@ class CodeGen:
         self.loop_stack: List[Tuple[str, str]] = []
         self.trap_bindings: Dict[int, str] = {}
         self.bss_entries: List[Tuple[str, int]] = []
+        self.safe_cache_syms: set = set()
         self.uses_csp_send: bool = False
         self.uses_csp_recv: bool = False
         self.uses_csp_try_recv: bool = False
@@ -1189,6 +2126,7 @@ class CodeGen:
         # Dead-function elimination: when `main` exists, only emit functions
         # reachable from `main`, bound `@ trap(N)` ISRs, or global initializers.
         reachable = self.compute_reachable_functions()
+        self.safe_cache_syms = self.compute_safe_cache_syms()
 
         # Generate Functions
         for node in self.ast:
@@ -1597,6 +2535,78 @@ class CodeGen:
 
         return reachable
 
+    def compute_safe_cache_syms(self) -> set:
+        """Compute static scalar RAM variable labels safe for basic-block caching.
+        Excludes fixed-address MMIO, arrays, structs, and any global mutated by @trap ISRs."""
+        isr_written: set = set()
+        if self.trap_bindings:
+            isr_funcs = set(self.trap_bindings.values())
+            worklist = list(isr_funcs)
+            while worklist:
+                fn_name = worklist.pop()
+                fn = self.functions.get(fn_name)
+                if fn is None:
+                    continue
+                def scan_isr(node: Any):
+                    if node is None:
+                        return
+                    if isinstance(node, list):
+                        for it in node:
+                            scan_isr(it)
+                        return
+                    if isinstance(node, AssignStmt):
+                        if isinstance(node.target, VarRef):
+                            isr_written.add(node.target.name)
+                    elif isinstance(node, IncDecStmt):
+                        if isinstance(node.target, VarRef):
+                            isr_written.add(node.target.name)
+                    elif isinstance(node, VarRef):
+                        if node.name in self.functions and node.name not in isr_funcs:
+                            isr_funcs.add(node.name)
+                            worklist.append(node.name)
+                    elif isinstance(node, AsmBlock):
+                        for gname in self.global_vars:
+                            if f"_{gname}" in node.asm_text:
+                                isr_written.add(gname)
+                        for fname in self.functions:
+                            if fname not in isr_funcs and f"_{fname}" in node.asm_text:
+                                isr_funcs.add(fname)
+                                worklist.append(fname)
+                        return
+                    if isinstance(node, ASTNode):
+                        for val in vars(node).values():
+                            if isinstance(val, (ASTNode, list)):
+                                scan_isr(val)
+                scan_isr(fn.body)
+
+        safe: set = set()
+        def is_scalar_type(td: TypeDesc) -> bool:
+            if td.array_size is not None:
+                return False
+            if td.is_pointer or td.is_func_ptr:
+                return True
+            return td.base_type in ("u16", "chan")
+
+        for gname, decl in self.global_vars.items():
+            if decl.is_const or decl.address is not None:
+                continue
+            if gname in isr_written:
+                continue
+            if is_scalar_type(decl.typ):
+                safe.add(f"_{gname}")
+
+        for fn in self.functions.values():
+            for pname, ptype in fn.params:
+                if is_scalar_type(ptype):
+                    safe.add(f"_{fn.name}_{pname}")
+            for decl in fn.locals_decls:
+                if decl.address is not None:
+                    continue
+                if is_scalar_type(decl.typ):
+                    safe.add(f"_{fn.name}_{decl.name}")
+
+        return safe
+
     def eval_const_init(self, expr: Any) -> int:
         if isinstance(expr, IntLit):
             return expr.val
@@ -1627,6 +2637,40 @@ class CodeGen:
             return expr.val & 0xFFFF
         if isinstance(expr, VarRef) and not self.is_local_var(expr.name) and expr.name in self.constants:
             return self.constants[expr.name] & 0xFFFF
+        if self.optimize:
+            if isinstance(expr, ChanCtorExpr):
+                c = self.get_const_val(expr.core_expr)
+                if c is not None:
+                    return ((c & 0x00FF) | (0x8000 if expr.is_mbox else 0)) & 0xFFFF
+            if isinstance(expr, UnaryOp) and expr.op in ("-", "~", "!"):
+                v = self.get_const_val(expr.operand)
+                if v is not None:
+                    if expr.op == "-": return (-v) & 0xFFFF
+                    if expr.op == "~": return (~v) & 0xFFFF
+                    if expr.op == "!": return 1 if v == 0 else 0
+            if isinstance(expr, BinaryOp):
+                l = self.get_const_val(expr.lhs)
+                r = self.get_const_val(expr.rhs)
+                if l is not None and r is not None:
+                    op = expr.op
+                    if op == "+": return (l + r) & 0xFFFF
+                    if op == "-": return (l - r) & 0xFFFF
+                    if op == "*": return (l * r) & 0xFFFF
+                    if op == "/" and r != 0: return (l // r) & 0xFFFF
+                    if op == "%" and r != 0: return (l % r) & 0xFFFF
+                    if op == "&": return (l & r) & 0xFFFF
+                    if op == "|": return (l | r) & 0xFFFF
+                    if op == "^": return (l ^ r) & 0xFFFF
+                    if op == "<<": return 0 if r >= 16 else ((l << r) & 0xFFFF)
+                    if op == ">>": return 0 if r >= 16 else ((l >> r) & 0xFFFF)
+                    if op == "==": return 1 if l == r else 0
+                    if op == "!=": return 1 if l != r else 0
+                    if op == "<":  return 1 if l < r else 0
+                    if op == ">":  return 1 if l > r else 0
+                    if op == "<=": return 1 if l <= r else 0
+                    if op == ">=": return 1 if l >= r else 0
+                    if op == "&&": return 1 if (l != 0 and r != 0) else 0
+                    if op == "||": return 1 if (l != 0 or r != 0) else 0
         return None
 
     def is_local_var(self, name: str) -> bool:
@@ -1640,7 +2684,7 @@ class CodeGen:
         return False
 
     def is_simple_expr(self, expr: Expr) -> bool:
-        return isinstance(expr, (IntLit, StrLit, VarRef))
+        return isinstance(expr, (IntLit, StrLit, VarRef)) or self.get_const_val(expr) is not None
 
     def expr_contains_call(self, node: Any) -> bool:
         if node is None:
@@ -1693,6 +2737,9 @@ class CodeGen:
 
     def gen_function(self, fn: FunctionDef):
         self.current_func = fn
+        saved_asm = self.asm
+        fn_asm: List[str] = []
+        self.asm = fn_asm
         self.emit_raw(f"; --- Function: {fn.name} ---")
         if fn.trap_vector is not None:
             self.emit_raw(f"; Bound to hardware Trap Vector {fn.trap_vector} (0x{0x0100 + fn.trap_vector * 16:04X})")
@@ -1728,6 +2775,23 @@ class CodeGen:
             self.emit("RRET")
         else:
             self.emit_ret()
+
+        if self.optimize:
+            is_void_fn = (
+                fn.name != "main"
+                and fn.ret_type.base_type == "void"
+                and not fn.ret_type.is_pointer
+                and not fn.ret_type.is_func_ptr
+            )
+            opt = AssemblyOptimizer(
+                self.safe_cache_syms,
+                fn_name=fn.name,
+                is_trap_fn=(fn.trap_vector is not None),
+                is_void_fn=is_void_fn,
+            )
+            fn_asm = opt.optimize(fn_asm)
+        self.asm = saved_asm
+        self.asm.extend(fn_asm)
         self.emit_raw("")
 
         for decl in fn.locals_decls:
@@ -1751,9 +2815,13 @@ class CodeGen:
             self.emit_raw(f"; // {text}")
 
         elif isinstance(stmt, AsmBlock):
+            if self.optimize:
+                self.emit_raw(AssemblyOptimizer.INLINE_BEGIN)
             self.emit_raw(f"    ; --- Inline Assembly ---")
             for line in stmt.asm_text.splitlines():
                 self.emit_raw(f"    {line.strip()}")
+            if self.optimize:
+                self.emit_raw(AssemblyOptimizer.INLINE_END)
 
         elif isinstance(stmt, ReturnStmt):
             if stmt.expr is not None:
@@ -2156,6 +3224,16 @@ class CodeGen:
         return 1
 
     def gen_cond_branch(self, cond: Expr, invert: bool, target_label: str):
+        if self.optimize:
+            cval = self.get_const_val(cond)
+            if cval is not None:
+                cond_true = (cval != 0)
+                should_branch = (not cond_true) if invert else cond_true
+                if should_branch:
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP     R0")
+                return
+
         if isinstance(cond, BinaryOp) and cond.op == "||":
             if invert:
                 lbl_true = self.new_label("or_true")
@@ -2185,6 +3263,15 @@ class CodeGen:
                 op = inv_map[op]
 
             rhs_const = self.get_const_val(cond.rhs)
+            lhs_const = self.get_const_val(cond.lhs) if self.optimize else None
+            # Unsigned zero-comparison reductions: a <= 0 / a < 1 == (a == 0); a > 0 / a >= 1 == (a != 0)
+            if self.optimize and rhs_const is not None:
+                if (op == "<=" and rhs_const == 0) or (op == "<" and rhs_const == 1):
+                    op = "=="
+                    rhs_const = 0
+                elif (op == ">" and rhs_const == 0) or (op == ">=" and rhs_const == 1):
+                    op = "!="
+                    rhs_const = 0
             if op in ("==", "!=") and rhs_const == 0:
                 self.gen_expr(cond.lhs)
                 if op == "==":
@@ -2198,6 +3285,55 @@ class CodeGen:
                     self.emit("JMP     R0")
                     self.emit_raw(f"{lbl_skip}:")
                 return
+            if self.optimize and lhs_const == 0 and op in ("==", "!=", "<", ">="):
+                # 0 == x -> x == 0; 0 != x -> x != 0; 0 < x -> x != 0; 0 >= x -> x == 0
+                self.gen_expr(cond.rhs)
+                if op in ("==", ">="):
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP.Z   R0, R1")
+                else:
+                    lbl_skip = self.new_label("eq_skip")
+                    self.emit(f"LOAD16  R0, {lbl_skip}")
+                    self.emit("JMP.Z   R0, R1")
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP     R0")
+                    self.emit_raw(f"{lbl_skip}:")
+                return
+
+            # Optimize relational comparisons to single-level _CMP_LT where possible
+            if self.optimize and op in ("<", ">", "<=", ">="):
+                if op == ">=":
+                    # a >= b  <==>  !(a < b): call _CMP_LT and branch on 0 (saves 2 nested calls + DEC R1!)
+                    if self.is_simple_expr(cond.rhs):
+                        self.gen_expr(cond.lhs)
+                        self.gen_simple_into_reg(cond.rhs, "R2")
+                    else:
+                        self.gen_expr(cond.lhs)
+                        self.emit("RCALL   _ACT4_APUSH_R1")
+                        self.gen_expr(cond.rhs)
+                        self.emit("LD      R2, R1")
+                        self.emit("RCALL   _ACT4_APOP_R1")
+                    self.emit("RCALL   _CMP_LT")
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP.Z   R0, R1")
+                    return
+                if op == "<=" and self.is_simple_expr(cond.lhs) and self.is_simple_expr(cond.rhs):
+                    # a <= b  <==>  !(b < a): single-level _CMP_LT + JMP.Z!
+                    self.gen_expr(cond.rhs)
+                    self.gen_simple_into_reg(cond.lhs, "R2")
+                    self.emit("RCALL   _CMP_LT")
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP.Z   R0, R1")
+                    return
+                if op == ">" and self.is_simple_expr(cond.lhs) and self.is_simple_expr(cond.rhs):
+                    # a > b  <==>  b < a: single-level _CMP_LT!
+                    self.gen_expr(cond.rhs)
+                    self.gen_simple_into_reg(cond.lhs, "R2")
+                    self.emit("RCALL   _CMP_LT")
+                    self.emit(f"LOAD16  R2, {target_label}")
+                    self.emit("DEC     R1")
+                    self.emit("JMP.Z   R2, R1")
+                    return
 
             if self.is_simple_expr(cond.rhs):
                 self.gen_expr(cond.lhs)
@@ -2340,6 +3476,12 @@ class CodeGen:
             raise CompilerError(f"Cannot take address of non-lvalue expression: {expr}")
 
     def gen_expr(self, expr: Expr):
+        if self.optimize:
+            cval = self.get_const_val(expr)
+            if cval is not None:
+                self.emit_load_const("R1", cval)
+                return
+
         if isinstance(expr, IntLit):
             self.emit_load_const("R1", expr.val)
 
@@ -2457,6 +3599,32 @@ class CodeGen:
             return
 
         rhs_const = self.get_const_val(expr.rhs)
+        lhs_const = self.get_const_val(expr.lhs) if self.optimize else None
+        if self.optimize and rhs_const is not None:
+            if rhs_const == 0 and expr.op in ("+", "-", "|", "^", "<<", ">>"):
+                self.gen_expr(expr.lhs)
+                return
+            if rhs_const == 1 and expr.op in ("*", "/"):
+                self.gen_expr(expr.lhs)
+                return
+        if self.optimize and lhs_const is not None:
+            if lhs_const == 0 and expr.op in ("+", "|", "^"):
+                self.gen_expr(expr.rhs)
+                return
+            if lhs_const == 1 and expr.op == "+":
+                self.gen_expr(expr.rhs)
+                self.emit("INC     R1")
+                return
+            if lhs_const == 1 and expr.op == "*":
+                self.gen_expr(expr.rhs)
+                return
+            if expr.op == "*" and lhs_const > 0 and (lhs_const & (lhs_const - 1)) == 0 and lhs_const <= 64:
+                self.gen_expr(expr.rhs)
+                s = lhs_const
+                while s > 1:
+                    self.emit("SHIFT.L R1")
+                    s >>= 1
+                return
         if expr.op == ">>" and rhs_const is not None:
             self.gen_expr(expr.lhs)
             cnt = rhs_const & 0x0F
@@ -2658,6 +3826,8 @@ def main():
                         help="Omit startup vector and stack initialization preamble")
     parser.add_argument("--hw-math", action="store_true",
                         help="Lower *, /, %%, and shifts to HW Math Accelerator (0x0010-0x0016) with startup CPU_CAPS guard")
+    parser.add_argument("-O0", "--no-opt", dest="no_opt", action="store_true",
+                        help="Disable optimizing backend (register tracking, value numbering & peephole passes)")
     parser.add_argument("-I", "-i", "--include", action="append", default=[],
                         help="Add directory to import search path")
     args = parser.parse_args()
@@ -2720,7 +3890,8 @@ def main():
         sys.exit(1)
 
     codegen = CodeGen(ast, structs, constants, parser_obj.string_literals,
-                      org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math)
+                      org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math,
+                      optimize=not args.no_opt)
     asm_output = codegen.generate()
 
     out_file = args.output

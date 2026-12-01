@@ -9,7 +9,8 @@ import "term.a4";
 const u16 XI_BUF_BYTES = 32768;
 const u16 XI_BUF_WORDS = XI_BUF_BYTES >> 1;
 const u16 XI_SCREEN_COLS = 80; // Old School Width
-const u16 XI_SCREEN_ROWS = 24; // Old School Height
+const u16 XI_SCREEN_ROWS = 23; // 23 text rows + row 24 status/command bar (80x24 terminal)
+const u16 XI_STATUS_ROW  = 24;
 const u16 XI_YANK_BYTES = 256;
 const u16 XI_YANK_WORDS = XI_YANK_BYTES >> 1;
 
@@ -191,7 +192,7 @@ void xi_insert_bytes(u16 pos, u16 *src, u16 count) {
     u16 i = 0;
     u16 ch = 0;
 
-    if (count == 0 || ((xi_buf_len + count) > XI_BUF_BYTES)) {
+    if (count == 0 || ((xi_buf_len + count) >= XI_BUF_BYTES)) {
         return;
     }
     i = xi_buf_len + count;
@@ -248,7 +249,7 @@ u16 xi_save(void) {
         }
         i = 0;
         while (i < 64) {
-            setbyte(xi_write_chunk, i, 0);
+            xi_write_chunk[i] = 0;
             i++;
         }
         i = 0;
@@ -302,9 +303,9 @@ u16 xi_load(void) {
         }
         nbytes = nwords << 1;
         i = 0;
-        while (i < nbytes && xi_buf_len < XI_BUF_BYTES) {
+        while (i < nbytes && (xi_buf_len + 1) < XI_BUF_BYTES) {
             ch = getbyte(xi_read_chunk, i);
-            if (ch != 13) {
+            if (ch != 13 && ch != 0) {
                 setbyte(xi_buf, xi_buf_len, ch);
                 xi_buf_len++;
             }
@@ -366,7 +367,7 @@ void xi_redraw(void) {
         sys_puts("Save and quit: ZZ");
         term_goto(10, 1);
         sys_puts("Press Esc or q to return.");
-        term_goto(17, 1);
+        term_goto(XI_STATUS_ROW, 1);
         term_clear_eol();
 
         term_cursor_show();
@@ -395,7 +396,7 @@ void xi_redraw(void) {
         }
         row++;
     }
-    term_goto(17, 1);
+    term_goto(XI_STATUS_ROW, 1);
     term_clear_eol();
     if (xi_mode == 1) {
         sys_puts("-- INSERT -- ");
@@ -526,14 +527,10 @@ void xi_insert_newline(void) {
 
 void xi_open_below(void) {
     u16 end = xi_line_end(xi_cur_line);
-    u16 pos = end;
 
     xi_snapshot();
-    if (pos < xi_buf_len) {
-        pos++;
-    }
-    xi_insert_newline_at(pos);
-    xi_set_cursor_from_offset(pos + 1);
+    xi_insert_newline_at(end);
+    xi_set_cursor_from_offset(end + 1);
     xi_mode = 1;
 }
 
@@ -845,6 +842,9 @@ void xi_read_colon(void) {
     xi_mode = 2;
     len = 0;
     setbyte(xi_command, 0, 0);
+    term_goto(XI_STATUS_ROW, 1);
+    term_clear_eol();
+    sys_puts(":");
     while (true) {
         key = term_poll_key();
         if (key == KEY_NONE) {
@@ -866,7 +866,7 @@ void xi_read_colon(void) {
             if (len > 0) {
                 len--;
                 setbyte(xi_command, len, 0);
-                term_goto(17, 1);
+                term_goto(XI_STATUS_ROW, 1);
                 term_clear_eol();
                 sys_puts(":");
                 sys_puts(xi_command);
@@ -875,7 +875,7 @@ void xi_read_colon(void) {
             setbyte(xi_command, len, key);
             len++;
             setbyte(xi_command, len, 0);
-            term_goto(17, 1);
+            term_goto(XI_STATUS_ROW, 1);
             term_clear_eol();
             sys_puts(":");
             sys_puts(xi_command);
@@ -890,6 +890,9 @@ void xi_read_search(void) {
     xi_mode = 3;
     len = 0;
     setbyte(xi_search, 0, 0);
+    term_goto(XI_STATUS_ROW, 1);
+    term_clear_eol();
+    sys_puts("/");
     while (true) {
         key = term_poll_key();
         if (key == KEY_NONE) {
@@ -905,7 +908,7 @@ void xi_read_search(void) {
             if (len > 0) {
                 len--;
                 setbyte(xi_search, len, 0);
-                term_goto(17, 1);
+                term_goto(XI_STATUS_ROW, 1);
                 term_clear_eol();
                 sys_puts("/");
                 sys_puts(xi_search);
@@ -914,7 +917,7 @@ void xi_read_search(void) {
             setbyte(xi_search, len, key);
             len++;
             setbyte(xi_search, len, 0);
-            term_goto(17, 1);
+            term_goto(XI_STATUS_ROW, 1);
             term_clear_eol();
             sys_puts("/");
             sys_puts(xi_search);
@@ -980,9 +983,9 @@ void xi_normal_key(u16 key) {
             xi_cur_line = 0;
         }
     } else if (key == KEY_PGDN) {
-        if (xi_cur_line < (xi_line_count() - XI_SCREEN_ROWS - 1)) {
+        if ((xi_cur_line + XI_SCREEN_ROWS) < xi_line_count()) {
             xi_cur_line = xi_cur_line + XI_SCREEN_ROWS;
-        } else if (xi_line_count() > 1) {
+        } else if (xi_line_count() > 0) {
             xi_cur_line = xi_line_count() - 1;
         }
     } else if (key == 'i') {

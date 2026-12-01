@@ -201,7 +201,7 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-csp sim debug \
+        test test-rohd test-act4c test-csp test-xi sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
@@ -356,6 +356,11 @@ test-rohd: setup
 test-csp:
 	@echo "==> Running ACT4 First-Class CSP Primitives test suite (Track F.3)..."
 	@$(PYTHON) tools/test_csp.py
+	@$(DOT_CLEAN_CMD)
+
+test-xi:
+	@echo "==> Running Track H.1 xi + /WORK + BOOT.DO + cwd prompt test suite..."
+	@$(PYTHON) tools/test_xi.py
 	@$(DOT_CLEAN_CMD)
 
 sim: $(SIM_PROGRAM)

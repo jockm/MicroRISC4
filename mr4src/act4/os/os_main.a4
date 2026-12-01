@@ -621,7 +621,7 @@ void main(void) {
             proc_save_cwd(0);
         }
         if (fat32_stat("/BIN/BOOT.DO", &sys_ent) == 0 && (sys_ent.attr & ATTR_DIRECTORY) == 0) {
-            shell_cmd_do("/BIN/BOOT.DO");
+            shell_cmd_do("/BIN/BOOT.DO", LINE_MAX - 1);
         }
     } else {
         uart_puts("FAT32 mount skipped/failed\r\n");

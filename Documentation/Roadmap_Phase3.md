@@ -163,9 +163,14 @@ All Phase 3 work builds on these hardware-verified ULX3S-85F FPGA and OpenROAD R
 ### Track H: MR4OS & Toolchain Polish
 *Goal: Make MicroRISC4 a joy to program and use interactively directly on the ULX3S-85F.*
 
-- [ ] **H.1 Fix `xi` Editor Bug & Refine MR4OS `/BIN` + `/WORK` Experience**
-  - Reproduce and fix the `xi` bug encountered during live ULX3S-85F bring-up, add a regression test to `tools/test_os.py`, and polish shell ergonomics (e.g., default boot into `/WORK`, `/BIN/AUTOEXEC.DO` startup script support).
-  **NOTE:** `xi` bug has been fixed, along with auto run file named `/BIN/BOOT.DO`, user boots into `/WORK`, and shell prompt shows currect directory. This should all be reviewed and tests updated as needed.
+- [x] **H.1 Fix `xi` Editor Bug & Refine MR4OS `/BIN` + `/WORK` Experience**
+  - Reviewed `/WORK` cold-boot, `/BIN/BOOT.DO` autorun, dynamic `mr4:<cwd>> ` prompt (`os_main.a4`, `os_shell.a4`), and `mr4src/act4/apps/xi.a4`, and fixed 6 edge-case bugs found during review:
+    - Fixed `os_main.a4` `shell_cmd_do("/BIN/BOOT.DO", LINE_MAX - 1)` missing 2nd `arg_off` argument.
+    - Fixed `xi.a4` status bar hardcoded to row `17` across 6 call sites while `XI_SCREEN_ROWS` was `24` (overwriting document line 17) → `XI_SCREEN_ROWS = 23` + `XI_STATUS_ROW = 24` (80×24 terminal).
+    - Fixed `xi.a4` `xi_load()` appending `0x00` NUL padding on odd-length files (`ch != 13 && ch != 0`), preventing silent NUL corruption/growth on save.
+    - Fixed `xi.a4` `KEY_PGDN` unsigned `u16` underflow (`xi_line_count() - XI_SCREEN_ROWS - 1`) on short files (`<= 23` lines) that jumped the cursor past EOF.
+    - Fixed `xi.a4` `xi_open_below()` (`o`) placing the cursor one line too far on non-last lines, reserved 1 NUL byte in `xi_insert_bytes()`, cleared all 64 words of `xi_write_chunk`, and rendered the initial `:` / `/` prompt immediately on entry.
+  - Added end-to-end 2-core MR4OS regression suite `tools/test_xi.py` (`make test-xi`) — **3/3 PASS**: `/WORK` boot + `/BIN/BOOT.DO` autorun + `mr4:<cwd>> ` prompt, full interactive `xi` session (`i`, `o`, `PgDn`, `yy`/`p`/`u`, row-24 status bar, immediate `:`, `:wq` exact 17-byte FAT32 write), and odd-length 7-byte `ODD.TXT` round-trip (`ZZ`, zero NUL padding).
 - [ ] **H.2 ACT4 Optimizing Backend (Register Caching & Peephole Pass)**
   - Add a peephole optimizer and basic-block register-value tracker in `tools/act4c.py` to eliminate redundant loads/pushes, shrink `.PRG` binaries further, and improve real-world IPC across MR4OS and userland apps (verified bit-exact across 18/18 `make os-test` + ROHD co-sim).
 - [ ] **H.3 On-Board Self-Hosting Dev Workflow**

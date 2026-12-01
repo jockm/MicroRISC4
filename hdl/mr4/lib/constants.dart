@@ -49,6 +49,13 @@ abstract class MicroRISC4Constants {
   static const int addrNocChCfg1    = 0x0029; // Reserved (unused in direct ring)
   static const int addrNocInfo      = 0x002A; // R: {fifoDepth[7:0], numCores[7:0]}
 
+  // Compact IEEE-754 Binary16 (fp16) FPU Accelerator MMIO (0x0030-0x0034, CPU_CAPS.b4)
+  static const int addrFpuA         = 0x0030; // R/W: Operand A (fp16 or int16/uint16)
+  static const int addrFpuB         = 0x0031; // R/W: Operand B (fp16)
+  static const int addrFpuCmdStat   = 0x0032; // W: cmd[3:0] (b15 clears flags); R: {flags[4:0], busy}
+  static const int addrFpuRes       = 0x0033; // R:   16-bit result
+  static const int addrFpuFlags     = 0x0034; // R/W: sticky flags {NV, DZ, OF, UF, NX}
+
   // Primary Opcodes (Bits [7:4])
   static const int opLdReg      = 0x0;
   static const int opLdImm4     = 0x1;

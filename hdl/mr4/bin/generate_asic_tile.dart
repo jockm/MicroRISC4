@@ -30,6 +30,7 @@ void main(List<String> args) async {
   var topName = 'mr4_quad_top';
   int? uartDivisor;
   var enableMath = false;
+  var enableFpu = false;
   var enable5Stage = false;
   var btbEntries = 0;
   var sramInterleaved = false;
@@ -63,6 +64,8 @@ void main(List<String> args) async {
       uartDivisor = int.tryParse(args[++i]);
     } else if (args[i] == '--enable-math') {
       enableMath = true;
+    } else if (args[i] == '--enable-fpu') {
+      enableFpu = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
     } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
@@ -110,6 +113,7 @@ void main(List<String> args) async {
     enableCrossTraps: true,
     enableEpc: true,
     enableMathAccel: enableMath,
+    enableFpu: enableFpu,
     enableSpi: false,
     enableNoc: true,
     enableSdramCache: false,
@@ -136,6 +140,7 @@ void main(List<String> args) async {
     'nocFifo=$nocFifoDepth, idWidth=$idWidth'
     '${romWords != null ? ', bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w' : ', bootRom=none'}'
     '${enableMath ? ', math=on' : ''}'
+    '${enableFpu ? ', fpu=fp16' : ''}'
     '${enable5Stage ? ', pipe=5stage' : ''}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''}'
     '${uartDivisor != null ? ', uartDiv=$uartDivisor' : ''})...',

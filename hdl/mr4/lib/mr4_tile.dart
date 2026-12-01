@@ -128,7 +128,7 @@ class Mr4Tile extends Module {
       enableEpc: true,
       enableShadowRegs: baseCfg.enableShadowRegs,
       enableMathAccel: baseCfg.enableMathAccel,
-      enableFpu: false,
+      enableFpu: baseCfg.enableFpu,
       enableSpi: false,
       enableNoc: true,
       enableSdramCache: false,

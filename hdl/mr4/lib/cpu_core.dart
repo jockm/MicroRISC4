@@ -8,6 +8,7 @@
 import 'package:rohd/rohd.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
+import 'fpu16_accelerator.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
 import 'spi_master.dart';
@@ -250,6 +251,24 @@ class CpuCore extends Module {
     final isMathMatch =
         (config.enableMathAccel && mathMatch != null) ? mathMatch : Const(0);
 
+    // Compact IEEE-754 binary16 (fp16) FPU Conditional Instantiation (0x0030-0x0034)
+    Logic? fpuRdata;
+    Logic? fpuMatch;
+    if (config.enableFpu) {
+      final fpuUnit = Fpu16Accelerator(
+        clk: clk,
+        rstN: rstN,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+      );
+      fpuRdata = fpuUnit.rdata;
+      fpuMatch = fpuUnit.match;
+    }
+    final isFpuMatch =
+        (config.enableFpu && fpuMatch != null) ? fpuMatch : Const(0);
+
     // SPI Master Conditional Instantiation
     Logic? spiRdata;
     Logic? spiMatch;
@@ -288,6 +307,7 @@ class CpuCore extends Module {
         isMmioCpuCaps2 |
         isMmioEpc |
         isMathMatch |
+        isFpuMatch |
         isSpiMatch |
         isNocMatch;
 
@@ -375,12 +395,16 @@ class CpuCore extends Module {
                     isMathMatch,
                     mathRdata ?? Const(0, width: 16),
                     mux(
-                      isSpiMatch,
-                      spiRdata ?? Const(0, width: 16),
+                      isFpuMatch,
+                      fpuRdata ?? Const(0, width: 16),
                       mux(
-                        isNocMatch,
-                        nocRdataIn,
-                        Const(0, width: 16),
+                        isSpiMatch,
+                        spiRdata ?? Const(0, width: 16),
+                        mux(
+                          isNocMatch,
+                          nocRdataIn,
+                          Const(0, width: 16),
+                        ),
                       ),
                     ),
                   ),

@@ -25,6 +25,7 @@ void main(List<String> args) async {
   int? resetHoldBits;
   var enableSpi = false;
   var mathMode = 'none'; // none | core0 | all
+  var enableFpu = false;
   var enable5Stage = false;
   var btbEntries = 0;
 
@@ -60,6 +61,8 @@ void main(List<String> args) async {
       enableSpi = true;
     } else if (args[i] == '--enable-math' && i + 1 < args.length) {
       mathMode = args[++i].toLowerCase();
+    } else if (args[i] == '--enable-fpu') {
+      enableFpu = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
     } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
@@ -79,6 +82,7 @@ void main(List<String> args) async {
     '${sdramCache ? ', sdramCache=on, cacheLines=$cacheLines' : ''}'
     '${enableSpi ? ', spi=on' : ''}'
     '${enableCore0Math ? ', math=$mathMode' : ''}'
+    '${enableFpu ? ', fpu=fp16' : ''}'
     '${enable5Stage ? ', pipe=5stage' : ''}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''})...',
   );
@@ -94,6 +98,7 @@ void main(List<String> args) async {
     enableUart: true,
     enableCrossTraps: nocCores >= 2,
     enableMathAccel: enableCore0Math,
+    enableFpu: enableFpu,
     enableSpi: enableSpi,
     enableNoc: nocCores >= 2,
     enableSdramCache: sdramCache,

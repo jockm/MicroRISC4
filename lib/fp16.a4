@@ -1,0 +1,196 @@
+// ==============================================================================
+// FILE: lib/fp16.a4
+// MicroRISC4 Optional IEEE-754 Binary16 (fp16) FPU Helper Library (Track G.3)
+//
+// Hardware MMIO Map (0x0030 - 0x0034, gated by CPU_CAPS bit 4 = 0x0010):
+//   0x0030 FPU_A        (R/W): Operand A (fp16 or int16/uint16)
+//   0x0031 FPU_B        (R/W): Operand B (fp16)
+//   0x0032 FPU_CMD_STAT (R/W): W: cmd[3:0] (b15 clears flags); R: {flags[4:0], busy}
+//   0x0033 FPU_RES      (R)  : 16-bit result
+//   0x0034 FPU_FLAGS    (R/W): Sticky flags {NV(b4), DZ(b3), OF(b2), UF(b1), NX(b0)}
+// ==============================================================================
+
+u16 _fp16_cpu_caps @ 0x001C;
+u16 _fp16_a        @ 0x0030;
+u16 _fp16_b        @ 0x0031;
+u16 _fp16_cmd_stat @ 0x0032;
+u16 _fp16_res      @ 0x0033;
+u16 _fp16_flags    @ 0x0034;
+
+// Capability bit
+const u16 CAP_FPU          = 0x0010;
+
+// Hardware FPU opcodes (FPU_CMD_STAT[3:0])
+const u16 FPU_CMD_ADD      = 0x0000;
+const u16 FPU_CMD_SUB      = 0x0001;
+const u16 FPU_CMD_MUL      = 0x0002;
+const u16 FPU_CMD_DIV      = 0x0003;
+const u16 FPU_CMD_SQRT     = 0x0004;
+const u16 FPU_CMD_ITOF     = 0x0005;
+const u16 FPU_CMD_UTOF     = 0x0006;
+const u16 FPU_CMD_FTOI     = 0x0007;
+const u16 FPU_CMD_FTOU     = 0x0008;
+const u16 FPU_CMD_CMP      = 0x0009;
+const u16 FPU_CMD_ABS      = 0x000A;
+const u16 FPU_CMD_NEG      = 0x000B;
+const u16 FPU_CMD_MIN      = 0x000C;
+const u16 FPU_CMD_MAX      = 0x000D;
+
+// IEEE-754 sticky exception flag bits
+const u16 FPU_FLAG_NX      = 0x0001; // Inexact
+const u16 FPU_FLAG_UF      = 0x0002; // Underflow
+const u16 FPU_FLAG_OF      = 0x0004; // Overflow
+const u16 FPU_FLAG_DZ      = 0x0008; // Divide by zero
+const u16 FPU_FLAG_NV      = 0x0010; // Invalid operation
+
+// FCMP result bitmask bits
+const u16 FPU_CMP_LT       = 0x0001;
+const u16 FPU_CMP_EQ       = 0x0002;
+const u16 FPU_CMP_GT       = 0x0004;
+const u16 FPU_CMP_UN       = 0x0008;
+
+// Common IEEE-754 binary16 bit patterns
+const u16 FP16_ZERO        = 0x0000; //  0.0
+const u16 FP16_NEG_ZERO    = 0x8000; // -0.0
+const u16 FP16_HALF        = 0x3800; //  0.5
+const u16 FP16_ONE         = 0x3C00; //  1.0
+const u16 FP16_NEG_ONE     = 0xBC00; // -1.0
+const u16 FP16_TWO         = 0x4000; //  2.0
+const u16 FP16_PI          = 0x4248; //  3.140625 (nearest binary16 to pi)
+const u16 FP16_INF         = 0x7C00; // +Inf
+const u16 FP16_NEG_INF     = 0xFC00; // -Inf
+const u16 FP16_QNAN        = 0x7E00; // Canonical quiet NaN
+
+// Returns 1 if hardware fp16 FPU is present (CPU_CAPS.b4), else 0.
+u16 fp16_present(void) {
+    if ((_fp16_cpu_caps & CAP_FPU) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 _fp16_wait_res(void) {
+    while ((_fp16_cmd_stat & 1) != 0) {
+    }
+    return _fp16_res;
+}
+
+u16 fp16_flags(void) {
+    return _fp16_flags;
+}
+
+void fp16_clear_flags(void) {
+    _fp16_flags = 0;
+}
+
+u16 fp16_add(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_ADD;
+    return _fp16_wait_res();
+}
+
+u16 fp16_sub(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_SUB;
+    return _fp16_wait_res();
+}
+
+u16 fp16_mul(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_MUL;
+    return _fp16_wait_res();
+}
+
+u16 fp16_div(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_DIV;
+    return _fp16_wait_res();
+}
+
+u16 fp16_sqrt(u16 a) {
+    _fp16_a = a;
+    _fp16_cmd_stat = FPU_CMD_SQRT;
+    return _fp16_wait_res();
+}
+
+u16 fp16_from_int(u16 x) {
+    _fp16_a = x;
+    _fp16_cmd_stat = FPU_CMD_ITOF;
+    return _fp16_wait_res();
+}
+
+u16 fp16_from_uint(u16 x) {
+    _fp16_a = x;
+    _fp16_cmd_stat = FPU_CMD_UTOF;
+    return _fp16_wait_res();
+}
+
+u16 fp16_to_int(u16 a) {
+    _fp16_a = a;
+    _fp16_cmd_stat = FPU_CMD_FTOI;
+    return _fp16_wait_res();
+}
+
+u16 fp16_to_uint(u16 a) {
+    _fp16_a = a;
+    _fp16_cmd_stat = FPU_CMD_FTOU;
+    return _fp16_wait_res();
+}
+
+u16 fp16_cmp(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_CMP;
+    return _fp16_res;
+}
+
+u16 fp16_lt(u16 a, u16 b) {
+    if ((fp16_cmp(a, b) & FPU_CMP_LT) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 fp16_eq(u16 a, u16 b) {
+    if ((fp16_cmp(a, b) & FPU_CMP_EQ) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 fp16_gt(u16 a, u16 b) {
+    if ((fp16_cmp(a, b) & FPU_CMP_GT) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 fp16_abs(u16 a) {
+    _fp16_a = a;
+    _fp16_cmd_stat = FPU_CMD_ABS;
+    return _fp16_res;
+}
+
+u16 fp16_neg(u16 a) {
+    _fp16_a = a;
+    _fp16_cmd_stat = FPU_CMD_NEG;
+    return _fp16_res;
+}
+
+u16 fp16_min(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_MIN;
+    return _fp16_res;
+}
+
+u16 fp16_max(u16 a, u16 b) {
+    _fp16_a = a;
+    _fp16_b = b;
+    _fp16_cmd_stat = FPU_CMD_MAX;
+    return _fp16_res;
+}

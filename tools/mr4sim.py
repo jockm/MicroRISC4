@@ -967,6 +967,11 @@ class MicroRISC4Sim:
         self.math_res_lo = 0
         self.math_res_hi = 0
         self.math_div_by_zero = 0
+        self.enable_fpu = False
+        self.fpu_a = 0
+        self.fpu_b = 0
+        self.fpu_res = 0
+        self.fpu_flags = 0  # {NV(4), DZ(3), OF(2), UF(1), NX(0)}
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -1035,6 +1040,315 @@ class MicroRISC4Sim:
         if self.cache_base_addr is not None:
             return (addr & ADDR_MASK) >= (self.cache_base_addr & ADDR_MASK)
         return False
+
+    def _fp16_norm_round(self, sign: int, exp: int, sig: int) -> tuple[int, int]:
+        """Exact mirror of Fpu16Accelerator _stNorm + _stRound (IEEE-754 binary16 RNE).
+        sig is 15-bit {carry(14), unit(13), frac[9:0](12:3), G(2), R(1), S(0)}."""
+        FLAG_NX, FLAG_UF, FLAG_OF = 1, 2, 4
+        if sig == 0:
+            return ((sign & 1) << 15), 0
+        while sig & (1 << 14):
+            sig = (sig >> 1) | (sig & 1)
+            exp += 1
+        if exp <= 0:
+            if exp < -14:
+                sig = 1
+                exp = 1
+            else:
+                while exp <= 0:
+                    sig = (sig >> 1) | (sig & 1)
+                    exp += 1
+        else:
+            while (sig & (1 << 13)) == 0 and exp > 1:
+                sig <<= 1
+                exp -= 1
+        unit = (sig >> 13) & 1
+        frac = (sig >> 3) & 0x3FF
+        g, r, s = (sig >> 2) & 1, (sig >> 1) & 1, sig & 1
+        inexact = g | r | s
+        rnd_up = g & (r | s | (frac & 1))
+        sum12 = ((unit << 10) | frac) + rnd_up
+        carry = (sum12 >> 11) & 1
+        exp_cand = exp + 1 if carry else exp
+        is_sub = (not carry) and (exp == 1) and (((sum12 >> 10) & 1) == 0)
+        final_frac = (sum12 >> 1) & 0x3FF if carry else (sum12 & 0x3FF)
+        flags = 0
+        if exp_cand >= 31:
+            packed = ((sign & 1) << 15) | (31 << 10)
+            flags |= FLAG_OF | FLAG_NX
+        elif is_sub:
+            packed = ((sign & 1) << 15) | final_frac
+            if inexact:
+                flags |= FLAG_UF | FLAG_NX
+        else:
+            packed = ((sign & 1) << 15) | ((exp_cand & 0x1F) << 10) | final_frac
+            if inexact:
+                flags |= FLAG_NX
+        return packed & 0xFFFF, flags
+
+    def _exec_fpu_cmd(self, cmd_word: int):
+        """Exact mirror of hardware Fpu16Accelerator (0x0030-0x0034, IEEE-754 binary16)."""
+        FLAG_NX, FLAG_UF, FLAG_OF, FLAG_DZ, FLAG_NV = 1, 2, 4, 8, 16
+        QNAN = 0x7E00
+        if cmd_word & 0x8000:
+            self.fpu_flags = 0
+        cmd = cmd_word & 0x0F
+        a = self.fpu_a & 0xFFFF
+        b = self.fpu_b & 0xFFFF
+
+        def unpack(v: int):
+            sgn = (v >> 15) & 1
+            e = (v >> 10) & 0x1F
+            f = v & 0x3FF
+            is_zero = (e == 0 and f == 0)
+            is_inf = (e == 31 and f == 0)
+            is_nan = (e == 31 and f != 0)
+            is_snan = is_nan and ((f & 0x200) == 0)
+            sig = ((1 if e != 0 else 0) << 10) | f
+            eb = 1 if e == 0 else e
+            return sgn, e, f, is_zero, is_inf, is_nan, is_snan, sig, eb
+
+        a_s, a_e, a_f, a_z, a_inf, a_nan, a_snan, a_sig, a_eb = unpack(a)
+        b_s, b_e, b_f, b_z, b_inf, b_nan, b_snan, b_sig, b_eb = unpack(b)
+        res = self.fpu_res
+        fl = 0
+
+        if cmd in (0x0, 0x1):  # FADD / FSUB
+            b_se = b_s ^ (1 if cmd == 0x1 else 0)
+            if a_nan or b_nan:
+                res = QNAN
+                if a_snan or b_snan:
+                    fl |= FLAG_NV
+            elif a_inf and b_inf:
+                if a_s ^ b_se:
+                    res = QNAN
+                    fl |= FLAG_NV
+                else:
+                    res = (a_s << 15) | 0x7C00
+            elif a_inf:
+                res = (a_s << 15) | 0x7C00
+            elif b_inf:
+                res = (b_se << 15) | 0x7C00
+            elif a_z and b_z:
+                res = ((a_s & b_se) << 15)
+            elif a_z:
+                res = (b_se << 15) | (b & 0x7FFF)
+            elif b_z:
+                res = a
+            else:
+                a_ge_b = (a_eb > b_eb) or (a_eb == b_eb and a_sig >= b_sig)
+                big_s, big_e, big_sig = (a_s, a_eb, a_sig) if a_ge_b else (b_se, b_eb, b_sig)
+                sml_e, sml_sig = (b_eb, b_sig) if a_ge_b else (a_eb, a_sig)
+                diff = big_e - sml_e
+                big_ext = big_sig << 3
+                sml_ext = sml_sig << 3
+                if diff >= 15:
+                    sml_al = 1 if sml_sig else 0
+                else:
+                    lost = 1 if (diff > 0 and (sml_ext & ((1 << diff) - 1))) else 0
+                    sml_al = (sml_ext >> diff) | lost
+                eff_sub = a_s ^ b_se
+                if eff_sub:
+                    r_sig = big_ext - sml_al
+                    if r_sig == 0:
+                        res = 0x0000
+                    else:
+                        res, fl = self._fp16_norm_round(big_s, big_e, r_sig)
+                else:
+                    res, fl = self._fp16_norm_round(big_s, big_e, big_ext + sml_al)
+        elif cmd == 0x2:  # FMUL
+            if a_nan or b_nan:
+                res = QNAN
+                if a_snan or b_snan:
+                    fl |= FLAG_NV
+            elif (a_inf and b_z) or (b_inf and a_z):
+                res = QNAN
+                fl |= FLAG_NV
+            elif a_inf or b_inf:
+                res = ((a_s ^ b_s) << 15) | 0x7C00
+            elif a_z or b_z:
+                res = (a_s ^ b_s) << 15
+            else:
+                while (a_sig & 0x400) == 0:
+                    a_sig <<= 1
+                    a_eb -= 1
+                while (b_sig & 0x400) == 0:
+                    b_sig <<= 1
+                    b_eb -= 1
+                prod = a_sig * b_sig
+                sticky = 1 if (prod & 0xFF) else 0
+                r_sig = ((prod >> 8) << 1) | sticky
+                res, fl = self._fp16_norm_round(a_s ^ b_s, a_eb + b_eb - 15, r_sig)
+        elif cmd == 0x3:  # FDIV
+            if a_nan or b_nan:
+                res = QNAN
+                if a_snan or b_snan:
+                    fl |= FLAG_NV
+            elif (a_z and b_z) or (a_inf and b_inf):
+                res = QNAN
+                fl |= FLAG_NV
+            elif b_z:
+                res = ((a_s ^ b_s) << 15) | 0x7C00
+                if not a_inf:
+                    fl |= FLAG_DZ
+            elif a_inf:
+                res = ((a_s ^ b_s) << 15) | 0x7C00
+            elif a_z or b_inf:
+                res = (a_s ^ b_s) << 15
+            else:
+                while (a_sig & 0x400) == 0:
+                    a_sig <<= 1
+                    a_eb -= 1
+                while (b_sig & 0x400) == 0:
+                    b_sig <<= 1
+                    b_eb -= 1
+                if a_sig < b_sig:
+                    rem = a_sig << 1
+                    r_exp = a_eb - b_eb + 14
+                else:
+                    rem = a_sig
+                    r_exp = a_eb - b_eb + 15
+                quot = 0
+                for _ in range(13):
+                    if rem >= b_sig:
+                        rem -= b_sig
+                        quot = (quot << 1) | 1
+                    else:
+                        quot <<= 1
+                    rem <<= 1
+                sticky = 1 if rem != 0 else 0
+                res, fl = self._fp16_norm_round(a_s ^ b_s, r_exp, (quot << 1) | sticky)
+        elif cmd == 0x4:  # FSQRT
+            if a_nan:
+                res = QNAN
+                if a_snan:
+                    fl |= FLAG_NV
+            elif a_z:
+                res = a_s << 15
+            elif a_s:
+                res = QNAN
+                fl |= FLAG_NV
+            elif a_inf:
+                res = 0x7C00
+            else:
+                while (a_sig & 0x400) == 0:
+                    a_sig <<= 1
+                    a_eb -= 1
+                unb = a_eb - 15
+                r_exp = (unb >> 1) + 15
+                rad = (a_sig << 15) if (unb & 1) else (a_sig << 14)
+                root = math.isqrt(rad)
+                sticky = 1 if (root * root != rad) else 0
+                res, fl = self._fp16_norm_round(0, r_exp, (root << 1) | sticky)
+        elif cmd in (0x5, 0x6):  # ITOF / UTOF
+            if a == 0:
+                res = 0x0000
+            else:
+                sgn = 1 if (cmd == 0x5 and (a & 0x8000)) else 0
+                mag = (-a) & 0xFFFF if sgn else a
+                r_exp = 30
+                while (mag & 0x8000) == 0:
+                    mag <<= 1
+                    r_exp -= 1
+                sticky = 1 if (mag & 0x7) else 0
+                r_sig = ((mag >> 3) << 1) | sticky
+                res, fl = self._fp16_norm_round(sgn, r_exp, r_sig)
+        elif cmd in (0x7, 0x8):  # FTOI / FTOU
+            signed_out = (cmd == 0x7)
+            if a_nan:
+                res = 0
+                fl |= FLAG_NV
+            elif a_inf:
+                if signed_out:
+                    res = 0x8000 if a_s else 0x7FFF
+                else:
+                    res = 0x0000 if a_s else 0xFFFF
+                fl |= FLAG_NV
+            elif a_e < 15:
+                res = 0
+                if not a_z:
+                    fl |= FLAG_NX
+            else:
+                unb = a_e - 15
+                sig16 = (1 << 10) | a_f
+                if unb >= 10:
+                    mag = sig16 << (unb - 10)
+                    lost = False
+                else:
+                    sh = 10 - unb
+                    mag = sig16 >> sh
+                    lost = (sig16 & ((1 << sh) - 1)) != 0
+                if signed_out:
+                    if a_s:
+                        if mag > 0x8000:
+                            res = 0x8000
+                            fl |= FLAG_NV
+                        else:
+                            res = (-mag) & 0xFFFF
+                            if lost:
+                                fl |= FLAG_NX
+                    else:
+                        if mag > 0x7FFF:
+                            res = 0x7FFF
+                            fl |= FLAG_NV
+                        else:
+                            res = mag & 0xFFFF
+                            if lost:
+                                fl |= FLAG_NX
+                else:
+                    if a_s:
+                        res = 0
+                        fl |= FLAG_NV
+                    else:
+                        res = mag & 0xFFFF
+                        if lost:
+                            fl |= FLAG_NX
+        elif cmd == 0x9:  # FCMP
+            any_nan = a_nan or b_nan
+            both_z = a_z and b_z
+            if any_nan:
+                res = 0x0008
+                if a_snan or b_snan:
+                    fl |= FLAG_NV
+            elif both_z or a == b:
+                res = 0x0002
+            else:
+                a_lt = (
+                    (a_s and not b_s)
+                    or (not a_s and not b_s and (a & 0x7FFF) < (b & 0x7FFF))
+                    or (a_s and b_s and (a & 0x7FFF) > (b & 0x7FFF))
+                )
+                res = 0x0001 if a_lt else 0x0004
+        elif cmd == 0xA:  # FABS
+            res = a & 0x7FFF
+        elif cmd == 0xB:  # FNEG
+            res = a ^ 0x8000
+        elif cmd in (0xC, 0xD):  # FMIN / FMAX
+            if a_snan or b_snan:
+                fl |= FLAG_NV
+            if a_nan and b_nan:
+                res = QNAN
+            elif a_nan:
+                res = b
+            elif b_nan:
+                res = a
+            elif a_z and b_z:
+                if cmd == 0xC:
+                    res = 0x8000 if (a_s or b_s) else 0x0000
+                else:
+                    res = 0x8000 if (a_s and b_s) else 0x0000
+            else:
+                a_lt = (
+                    (a_s and not b_s)
+                    or (not a_s and not b_s and (a & 0x7FFF) < (b & 0x7FFF))
+                    or (a_s and b_s and (a & 0x7FFF) > (b & 0x7FFF))
+                )
+                if cmd == 0xC:
+                    res = a if a_lt else b
+                else:
+                    res = b if a_lt else a
+        self.fpu_res = res & 0xFFFF
+        self.fpu_flags = (self.fpu_flags | fl) & 0x1F
 
     def _exec_math_cmd(self, cmd: int):
         """Exact mirror of hardware 1-DSP MathAccelerator (0x0010-0x0016)."""
@@ -1134,6 +1448,17 @@ class MicroRISC4Sim:
             v = getattr(self.sd_card, "_last_rx", 0xFF)
             self.sd_card._last_rx = 0xFF
             return v
+        if self.enable_fpu and 0x0030 <= addr <= 0x0034:
+            if addr == 0x0030:
+                return self.fpu_a & WORD_MASK
+            if addr == 0x0031:
+                return self.fpu_b & WORD_MASK
+            if addr == 0x0032:
+                return (self.fpu_flags & 0x1F) << 1
+            if addr == 0x0033:
+                return self.fpu_res & WORD_MASK
+            if addr == 0x0034:
+                return self.fpu_flags & 0x1F
         if addr == ADDR_CPU_VER:
             return CPU_VERSION_WORD
         if addr == ADDR_CPU_CAPS:
@@ -1144,6 +1469,8 @@ class MicroRISC4Sim:
                 caps |= CAP_UART
             if getattr(self, "enable_math", False):
                 caps |= CAP_MATH_ACCEL
+            if getattr(self, "enable_fpu", False):
+                caps |= CAP_FPU
             if self.sd_card is not None:
                 caps |= CAP_SPI
             if self.sdram_cache is not None:
@@ -1211,6 +1538,16 @@ class MicroRISC4Sim:
                 self.math_b_hi = val
             elif addr == 0x0014:
                 self._exec_math_cmd(val)
+            return
+        elif self.enable_fpu and 0x0030 <= addr <= 0x0034:
+            if addr == 0x0030:
+                self.fpu_a = val & WORD_MASK
+            elif addr == 0x0031:
+                self.fpu_b = val & WORD_MASK
+            elif addr == 0x0032:
+                self._exec_fpu_cmd(val)
+            elif addr == 0x0034:
+                self.fpu_flags = val & 0x1F
             return
         elif addr == 0x0018 and self.sd_card is not None:
             self.sd_card.set_ctrl(val)
@@ -1705,6 +2042,7 @@ def main():
     parser.add_argument("--disable-cpuid", action="store_true", help="Disable CPUID at 0x000D (treat as RAM)")
     parser.add_argument("--disable-uart", action="store_true", help="Disable UART MMIO at 0x000E/0x000F (treat as RAM)")
     parser.add_argument("--enable-math", action="store_true", help="Enable 32-bit Math Accelerator MMIO at 0x0010-0x0016 (sets CAP_MATH_ACCEL)")
+    parser.add_argument("--enable-fpu", action="store_true", help="Enable IEEE-754 binary16 (fp16) FPU MMIO at 0x0030-0x0034 (sets CAP_FPU)")
     parser.add_argument("--trapbase", type=lambda x: int(x, 0), default=0x0100, help="Vector table base address (default: 0x0010)")
     parser.add_argument("--startaddr", type=lambda x: int(x, 0), default=None,
                         help="Starting word address (hex e.g. 0x0100). Default: reset vector at mem[0xFFF0]")
@@ -1728,6 +2066,7 @@ def main():
     sim.enable_cpuid = not args.disable_cpuid
     sim.enable_uart = not args.disable_uart
     sim.enable_math = args.enable_math
+    sim.enable_fpu = args.enable_fpu
     sim.trap_base = args.trapbase & ADDR_MASK
     if args.sd_image:
         sim.sd_card = SpiSdCard(Path(args.sd_image).read_bytes())

@@ -22,7 +22,7 @@ add_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset 
 add_pdn_stripe -grid {grid} -layer {Metal5} -width {2.20} -pitch {100.0} -offset {20.0} -extend_to_core_ring
 add_pdn_stripe -grid {grid} -layer {TopMetal1} -width {3.00} -pitch {100.0} -offset {20.0} -extend_to_core_ring
 add_pdn_stripe -grid {grid} -layer {TopMetal2} -width {4.00} -pitch {80.0} -offset {20.0} -extend_to_core_ring
-add_pdn_connect -grid {grid} -layers {Metal1 Metal5}
+add_pdn_connect -grid {grid} -layers {Metal1 TopMetal1}
 add_pdn_connect -grid {grid} -layers {Metal5 TopMetal1}
 add_pdn_connect -grid {grid} -layers {TopMetal1 TopMetal2}
 

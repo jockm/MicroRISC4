@@ -14,13 +14,14 @@ global_connect
 
 set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
 
-# Tile standard-cell grid: Metal1 followpins -> Metal5 (H) -> TopMetal1 (V, pins)
+# Tile standard-cell grid: Metal1 (H) followpins -> TopMetal1 (V, exposed pins)
+# plus Metal5 (H) straps bridging SRAM Metal4 (V) pins up to TopMetal1 (V).
 define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {TopMetal1}
 add_pdn_ring -grid {grid} -layers {Metal5 TopMetal1} -widths {5.0} -spacings {2.0} -core_offsets {4.5}
 add_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins -extend_to_core_ring
 add_pdn_stripe -grid {grid} -layer {Metal5} -width {2.20} -pitch {75.6} -offset {13.6} -extend_to_core_ring
 add_pdn_stripe -grid {grid} -layer {TopMetal1} -width {2.20} -pitch {75.6} -offset {13.6} -extend_to_core_ring
-add_pdn_connect -grid {grid} -layers {Metal1 Metal5}
+add_pdn_connect -grid {grid} -layers {Metal1 TopMetal1}
 add_pdn_connect -grid {grid} -layers {Metal5 TopMetal1}
 
 # Internal RM_IHPSG13_1P_* SRAM macros: Metal4 power pins -> Metal5 -> TopMetal1

@@ -1,6 +1,6 @@
-# Road to the MicroRISC4 Pocket Supercomputer: Mesh of Meshes (256 → 65,536 → 16,777,216 Cores)
+# Road to the MicroRISC4 Pocket Supercomputer: Mesh of Meshes (256 → 65,536 → 16.7M → 4.29B Cores)
 
-> **Status:** Living Architectural Blueprint (Phase 4 Track M builds Tier 1 — the 256-core **MR4 Node**; Phase 5+ builds Tier 2 **Clusters** and Tier 3 **Mega Clusters**).
+> **Status:** Living Architectural Blueprint (Phase 4 Track M builds Tier 1 — the 256-core **MR4 Node**; Phase 5+ builds Tier 2 **Clusters** and Tier 3 **Mega Clusters**; Tier 4 **Giga Clusters** are a future horizon note outside current implementation scope).
 > **Related Documents:** [Roadmap_Phase4.md](Roadmap_Phase4.md) (Phase 4 Track M) · [microrisc4_spec.md](microrisc4_spec.md) · [Engineering_Playbook.md](Engineering_Playbook.md)
 
 ---
@@ -15,19 +15,22 @@ Because every MicroRISC4 core is strictly **distributed-memory** (private local 
 
 ---
 
-## 2. The Four-Tier "Mesh of Meshes" Hierarchy
+## 2. The Hierarchical "Mesh of Meshes" Scaling Ladder
 
 ```text
-Tier 0: MR4 Tile         1 core      (1 × 1)         4–8 KB L1 SRAM  + 128 KB DRAM   ~0.02 mm² @ 7nm
+Tier 0: MR4 Tile         1 core          (1 × 1)          4–8 KB L1 SRAM  + 128 KB DRAM   ~0.02 mm² @ 7nm
    │  (16 × 16 on-die 2D Mesh/Torus)
    ▼
-Tier 1: MR4 Node       256 cores    (16 × 16 tiles)  1–2 MB L1 SRAM  +  32 MB DRAM   ~8.4 mm² die @ 7nm
+Tier 1: MR4 Node       256 cores        (16 × 16 tiles)   1–2 MB L1 SRAM  +  32 MB DRAM   ~8.4 mm² die @ 7nm
    │  (16 × 16 off-chip SerDes/UCIe 2D Torus or Dragonfly)
    ▼
-Tier 2: MR4 Cluster  65,536 cores   (256 Nodes)     256–512 MB SRAM  +   8 GB DRAM   Pocket / Paperback Board
+Tier 2: MR4 Cluster  65,536 cores       (256 Nodes)      256–512 MB SRAM  +   8 GB DRAM   Pocket / Paperback Board
    │  (256 Clusters via optical / backplane Dragonfly / 3D Torus)
    ▼
-Tier 3: Mega Cluster 16,777,216 cores (256 Clusters) 64–128 GB SRAM  +   2 TB DRAM   Desktop Cube / Rack
+Tier 3: Mega Cluster 16,777,216 cores   (256 Clusters)    64–128 GB SRAM  +   2 TB DRAM   Desktop Cube / Rack
+   │  (Future Horizon — out of current scope: 256 Mega Clusters via optical fabric)
+   ▼
+Tier 4: Giga Cluster 4,294,967,296 cores (256 Mega Cl.)    16–32 TB SRAM  + 512 TB DRAM   Exascale Room / Datacenter
 ```
 
 ### Scale & Extrapolated Silicon Projections (Anchored to Phase 3 7 nm ASAP7 Measurements)
@@ -40,6 +43,7 @@ Tier 3: Mega Cluster 16,777,216 cores (256 Clusters) 64–128 GB SRAM  +   2 TB 
 | **Tier 1: MR4 Node** | `16×16` 2D Mesh/Torus (1 die) | **256** | `1–2 MB` | **`32 MB`** (1× LPDDR4X/5 or HyperRAM) | **`~8.4 mm²`** (`2.1 × 4.0 mm` die) | **`256 GIPS`** (`0.25 TIPS`) | **`~1.5 W`** *(typ `~5 W` @ `0.77 V`)* |
 | **Tier 2: MR4 Cluster** | `16×16` Nodes (4× 64-Node chiplets / interposer or 4 stacked PCBs) | **65,536** | `256–512 MB` | **`8 GB`** (smartphone-class LPDDR5 / HBM2E) | **`~21.5 cm²`** silicon (pocket / paperback chassis) | **`65.5 TIPS`** | **`~100–350 W`** *(compact vapor-chamber / liquid)* |
 | **Tier 3: Mega Cluster** | `256` Clusters (Dragonfly / Optical Torus) | **16,777,216** | `64–128 GB` | **`2 TB`** (`256 × 8 GB` DRAM) | `1–2` standard 42U racks (or desktop 16-Cluster mini-cube = `1M` cores!) | **`16.8 PIPS`** | `~25–85 kW` |
+| **Tier 4: Giga Cluster** *(Future Horizon)* | `256` Mega Clusters *(out of current scope)* | **4,294,967,296** (`2^32`) | `16–32 TB` | **`512 TB`** (`256 × 2 TB` DRAM) | Multi-rack / exascale hall | **`4.29 EIPS`** | `~6–20 MW` |
 
 *(Note: At 130 nm `ihp-sg13g2`, 1 tile with `4 KB` real hard SRAM is `0.64 mm²`, so a single `10 × 10 mm` 130 nm shuttle reticle fits ~`100–128` tiles, and a `2×2` or `4×4` board of 130 nm chiplets makes an accessible real-silicon multi-Node demonstrator!)*
 
@@ -77,17 +81,23 @@ NOC_DST_CORE (0x0021) [15:0]:
   - Today `chan` uses bit 15 to distinguish data FIFO vs. MBOX Trap 14.
   - For 65,536-core Clusters, move the MBOX flag out of the 16-bit address into a separate send opcode/MMIO (`NOC_MBOX_SEND` `0x0025` already exists as a separate MMIO port!) or represent a cluster channel as a 2-word `type cchan { u16 dst; u16 flags; }` (or keep 1-word `chan` for 65K data channels + `send_mbox(ch, val)` for Trap 14 doorbells — **zero bit-stealing, full 65,536 addresses in 1 word!**).
 
-### 3.3 Tier 3 — Mega Cluster (`16,777,216+` Cores, 2-Word / Multi-Flit Wormhole Packets)
-Beyond `65,536` cores, a flat single-word address is no longer enough. Rather than widening every on-die router wire to 32+ bits (which would bloat the tiny `0.02 mm²` tiles!), Mega Clusters use **Hierarchical Source/Domain Wormhole Encapsulation**:
+### 3.3 Tier 3 & Tier 4 — Mega Cluster (`16.7M` Cores) & Future Giga Cluster (`4.29B` Cores, Exact 32-Bit Two-Word Addressing!)
+Beyond `65,536` cores, a flat single-word address is no longer enough. Rather than widening every on-die router wire to 32+ bits (which would bloat the tiny `0.02 mm²` tiles!), Mega Clusters — and eventually **Giga Clusters** (`256` Mega Clusters = `256^4` = **`4,294,967,296` cores = exact `2^32`**!) — share one clean 2-word (32-bit) **Hierarchical Domain Wormhole Encapsulation**:
 
-1. **On-Die Tiles stay 16-bit!** Add a single optional MMIO register **`NOC_DST_CLUSTER` (`0x002B`, 16-bit)** (default `my_cluster_id`).
-2. **Header-Flit Injection Only on Cross-Cluster Traffic:**
-   - Intra-Node & Intra-Cluster traffic (`NOC_DST_CLUSTER == my_cluster_id`): **1-flit zero-overhead packets** (identical to Tier 1/2!).
-   - Cross-Cluster traffic (`NOC_DST_CLUSTER != my_cluster_id`): the tile's NI emits a **2-flit wormhole packet**:
-     - Flit 0 (Header): `{ ext=1, cluster_dst[15:0], node_dst[7:0], tile_dst[7:0] }` (or split across two 16-bit control flits + payload flit(s)).
-     - Local Node routes Flit 0 to the **Cluster Border Gateway** (Edge Node `(0, 0)` or distributed perimeter uplinks).
-     - **Cluster Border Gateway** reads `cluster_dst`, routes over the Mega-Cluster fabric (Dragonfly / 3D Optical Torus), and **strips the Cluster header** on arrival at the destination Cluster so the receiving Node sees a standard Tier-2 packet!
-3. This preserves **100% silicon area efficiency** inside the 16 million tiny tiles while supporting arbitrarily deep hierarchy (Mega Clusters → Giga Clusters).
+```text
+NOC_DST_CLUSTER (0x002B) [15:0]:   { mega_id[7:0],    cluster_id[7:0] }
+NOC_DST_CORE    (0x0021) [15:0]:   { node_id[7:0],    tile_id[7:0]    }
+                                   ─────────────────────────────────────
+Full 32-bit Giga-Cluster address:  4 bytes = 4,294,967,296 unique MR4 cores!
+```
+
+1. **On-Die Tiles stay 16-bit!** Add a single optional MMIO register **`NOC_DST_CLUSTER` (`0x002B`, 16-bit)** (default `{my_mega_id, my_cluster_id}`).
+2. **Header-Flit Injection Only on Cross-Cluster / Cross-Mega-Cluster Traffic:**
+   - Intra-Node & Intra-Cluster traffic (`NOC_DST_CLUSTER == {my_mega_id, my_cluster_id}`): **1-flit zero-overhead packets** (identical to Tier 1/2!).
+   - Cross-Cluster / Cross-Mega-Cluster traffic: the tile's NI emits a **2-flit wormhole packet** (`NOC_DST_CLUSTER` + `NOC_DST_CORE` + payload):
+     - Local Node routes the packet to the **Cluster Border Gateway**.
+     - **Cluster Border Gateway** routes on `cluster_id[7:0]` inside the Mega Cluster (or forwards to the **Mega-Cluster Optical Gateway** if `mega_id[7:0] != my_mega_id` in a future Giga Cluster), stripping each outer domain header on arrival so the receiving Node sees a standard Tier-2 packet!
+3. **Future Horizon Note (Giga Clusters — Out of Current Scope):** While Giga Clusters (`256` Mega Clusters = `4.29B` cores, `512 TB` private backing DRAM, `4.29 EIPS` @ 1 GHz) are explicitly outside immediate implementation scope, splitting `NOC_DST_CLUSTER` (`0x002B`) into `{mega_id[7:0], cluster_id[7:0]}` from day one means the register ABI and packet format scale all the way to **4.29 billion cores** with **zero future breaking changes**!
 
 ---
 

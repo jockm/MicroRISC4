@@ -727,6 +727,13 @@ def test_os_resident_compiler_array_smoke(_args):
         shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
 
         source_text = (
+            "type Pair {\n"
+            "  u16 left;\n"
+            "  u16 right;\n"
+            "};\n"
+            "Pair pair;\n"
+            "Pair pair_array[2];\n"
+            "Pair *pair_pointer = &pair;\n"
             "u16 global_value = 37;\n"
             "u16 pointer_neighbor = 41;\n"
             "u16 values[2] = {5, 7};\n"
@@ -765,6 +772,8 @@ def test_os_resident_compiler_array_smoke(_args):
             "  u16 byte_lo = 0;\n"
             "  u16 byte_hi = 0;\n"
             "  u16 byte_even = 0;\n"
+            "  u16 pair_left = 0;\n"
+            "  u16 pair_right = 0;\n"
             "  values[index] += 2;\n"
             "  values[index] -= 1;\n"
             "  values[index] *= 2;\n"
@@ -839,6 +848,12 @@ def test_os_resident_compiler_array_smoke(_args):
             "  byte_lo = getbyte(byte_buffer, 0);\n"
             "  byte_hi = getbyte(byte_buffer, 1);\n"
             "  byte_even = getbyte(byte_buffer, 2);\n"
+            "  pair.left = 12;\n"
+            "  pair.right = 20;\n"
+            "  pair_pointer->left = pair.left;\n"
+            "  pair_pointer->right += 5;\n"
+            "  pair_left = pair.left;\n"
+            "  pair_right = pair_pointer->right;\n"
             "}\n"
         )
         source_path = work / "INPUT.A4"
@@ -937,7 +952,7 @@ def test_os_resident_compiler_array_smoke(_args):
             binary: Path, listing: Path
         ) -> tuple[
             int, int, int, int, int, int, int, int, int, int, int, int, int, int,
-            int, int, int, int, int, int, int, int, int, int
+            int, int, int, int, int, int, int, int, int, int, int, int
         ]:
             compiled = mr4sim.MicroRISC4Sim(core_id=0)
             compiled.load_binary(str(binary), offset=0x0400)
@@ -992,13 +1007,15 @@ def test_os_resident_compiler_array_smoke(_args):
                 compiled.mem[compiled.sym_to_addr["_main_byte_lo"]],
                 compiled.mem[compiled.sym_to_addr["_main_byte_hi"]],
                 compiled.mem[compiled.sym_to_addr["_main_byte_even"]],
+                compiled.mem[compiled.sym_to_addr["_main_pair_left"]],
+                compiled.mem[compiled.sym_to_addr["_main_pair_right"]],
             )
 
         resident_values = run_compiled(resident_bin, resident_lst)
         host_values = run_compiled(host_bin, host_lst)
         assert resident_values == host_values == (
             7, 5, 8, 14, 13, 18, 16, 29, 30, 81, 41, 43, 44, 43, 42, 43,
-            7, 14, 10, 16, 1, 81, 43, 46, 1, 1, 49, 50, 65
+            7, 14, 10, 16, 1, 81, 43, 46, 1, 1, 49, 50, 65, 12, 25
         ), (
             f"Resident/host array results differed: "
             f"{resident_values=} {host_values=}"

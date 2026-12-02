@@ -20,6 +20,7 @@ const u16 ACT4C_EXPR_DEPTH = 32;
 const u16 ACT4C_OUTPUT_BYTES = 64;
 const u16 ACT4C_MAX_PARAMS = 8;
 const u16 ACT4C_MAX_LOCALS = 256;
+const u16 ACT4C_MAX_AGGREGATE_FIELDS = 256;
 const u16 ACT4C_MAX_LOOP_DEPTH = 16;
 const u16 ACT4C_MAX_CONTROL_DEPTH = 16;
 
@@ -58,6 +59,7 @@ u16 act4c_symbol_type[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_value[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_words[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_flags[ACT4C_MAX_SYMBOLS];
+u16 act4c_symbol_aggregate[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_init_start[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_init_count[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_param_count[ACT4C_MAX_SYMBOLS];
@@ -71,6 +73,13 @@ u16 act4c_local_owner[ACT4C_MAX_LOCALS];
 u16 act4c_local_name_token[ACT4C_MAX_LOCALS];
 u16 act4c_local_words[ACT4C_MAX_LOCALS];
 u16 act4c_local_flags[ACT4C_MAX_LOCALS];
+u16 act4c_local_type[ACT4C_MAX_LOCALS];
+u16 act4c_aggregate_owner[ACT4C_MAX_AGGREGATE_FIELDS];
+u16 act4c_aggregate_name_token[ACT4C_MAX_AGGREGATE_FIELDS];
+u16 act4c_aggregate_offset[ACT4C_MAX_AGGREGATE_FIELDS];
+u16 act4c_aggregate_words[ACT4C_MAX_AGGREGATE_FIELDS];
+u16 act4c_aggregate_count[ACT4C_MAX_AGGREGATE_FIELDS];
+u16 act4c_aggregate_field_count = 0;
 u16 act4c_initializer_values[ACT4C_MAX_INITIALIZERS];
 u16 act4c_initializer_string[ACT4C_MAX_INITIALIZERS];
 u16 act4c_string_tokens[ACT4C_MAX_STRINGS];
@@ -128,6 +137,7 @@ u16 act4c_parse_type_pointer = 0;
 u16 act4c_parse_type_is_function = 0;
 u16 act4c_parse_type_params = 0;
 u16 act4c_parse_type_return = 0;
+u16 act4c_parse_type_symbol = 0xFFFF;
 u16 act4c_parse_array_size = 0;
 u16 act4c_parse_address = 0;
 u16 act4c_parse_init_value = 0;
@@ -825,6 +835,7 @@ u16 act4c_find_symbol_hashed(u16 token_id, u16 hash) {
     u16 probes = 0;
     u16 symbol_plus_one = 0;
     u16 symbol_id = 0;
+    act4c_parse_type_symbol = 0xFFFF;
     slot = hash & (ACT4C_SYMBOL_HASH_SLOTS - 1);
     while (probes < ACT4C_SYMBOL_HASH_SLOTS) {
         symbol_plus_one = act4c_symbol_slots[slot];
@@ -875,6 +886,7 @@ u16 act4c_add_symbol(u16 token_id, u16 kind) {
     act4c_symbol_hash[act4c_symbol_count] = hash;
     act4c_symbol_kind[act4c_symbol_count] = kind;
     act4c_symbol_type[act4c_symbol_count] = 0;
+    act4c_symbol_aggregate[act4c_symbol_count] = 0xFFFF;
     act4c_symbol_value[act4c_symbol_count] = 0;
     act4c_symbol_words[act4c_symbol_count] = 0;
     act4c_symbol_flags[act4c_symbol_count] = 0;
@@ -939,6 +951,7 @@ void act4c_parse_type_atom(void) {
         }
         act4c_parse_type_kind = 3;
         act4c_parse_type_size = act4c_symbol_value[symbol_id];
+        act4c_parse_type_symbol = symbol_id;
         act4c_parse_pos++;
     } else {
         act4c_parse_fail("expected type specifier");
@@ -1457,9 +1470,13 @@ void act4c_store_initializer(void) {
 
 void act4c_parse_type_def(void) {
     u16 name_token = 0;
+    u16 field_name_token = 0;
     u16 symbol_id = 0;
     u16 field_words = 0;
+    u16 field_offset = 0;
+    u16 field_count = 0;
     u16 total_words = 0;
+    u16 field_start = act4c_aggregate_field_count;
     act4c_parse_pos++;
     if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
         act4c_parse_fail("expected aggregate type name");
@@ -1485,8 +1502,10 @@ void act4c_parse_type_def(void) {
             if (act4c_token_type[act4c_parse_pos] != ACT4C_T_IDENT) {
                 act4c_parse_fail("expected aggregate field name");
             }
+            field_name_token = act4c_parse_pos;
             act4c_parse_pos++;
             field_words = act4c_parse_type_size;
+            field_count = 1;
             if (act4c_at_text("[") != 0) {
                 act4c_parse_pos++;
                 if (act4c_at_text("]") != 0) {
@@ -1494,6 +1513,7 @@ void act4c_parse_type_def(void) {
                 }
                 act4c_parse_array_size = act4c_parse_const_expr();
                 act4c_expect_text("]");
+                field_count = act4c_parse_array_size;
                 field_words = field_words * act4c_parse_array_size;
                 if (act4c_parse_array_size != 0
                     && field_words / act4c_parse_array_size
@@ -1504,6 +1524,21 @@ void act4c_parse_type_def(void) {
             if (total_words + field_words < total_words) {
                 act4c_parse_fail("aggregate type is too large");
             }
+            if (act4c_aggregate_field_count >= ACT4C_MAX_AGGREGATE_FIELDS) {
+                act4c_parse_fail("aggregate field capacity exceeded");
+            }
+            field_offset = total_words;
+            act4c_aggregate_owner[act4c_aggregate_field_count] =
+                0xFFFF;
+            act4c_aggregate_name_token[act4c_aggregate_field_count] =
+                field_name_token;
+            act4c_aggregate_offset[act4c_aggregate_field_count] =
+                field_offset;
+            act4c_aggregate_words[act4c_aggregate_field_count] =
+                act4c_parse_type_size;
+            act4c_aggregate_count[act4c_aggregate_field_count] =
+                field_count;
+            act4c_aggregate_field_count++;
             total_words = total_words + field_words;
             act4c_expect_text(";");
         }
@@ -1513,6 +1548,11 @@ void act4c_parse_type_def(void) {
     symbol_id = act4c_add_symbol(name_token, 4);
     act4c_symbol_value[symbol_id] = total_words;
     act4c_symbol_words[symbol_id] = total_words;
+    field_offset = field_start;
+    while (field_offset < act4c_aggregate_field_count) {
+        act4c_aggregate_owner[field_offset] = symbol_id;
+        field_offset++;
+    }
 }
 
 void act4c_parse_const_decl(void) {
@@ -1542,7 +1582,7 @@ void act4c_parse_const_decl(void) {
 }
 
 void act4c_parse_global_decl(u16 type_kind, u16 type_size, u16 type_pointer,
-    u16 type_is_function, u16 type_params, u16 name_token) {
+    u16 type_is_function, u16 type_params, u16 type_symbol, u16 name_token) {
     u16 symbol_id = 0;
     u16 array_count = 0;
     u16 array_words = 0;
@@ -1639,6 +1679,7 @@ void act4c_parse_global_decl(u16 type_kind, u16 type_size, u16 type_pointer,
     }
     symbol_id = act4c_add_symbol(name_token, 2);
     act4c_symbol_type[symbol_id] = kind;
+    act4c_symbol_aggregate[symbol_id] = type_symbol;
     act4c_symbol_flags[symbol_id] = 0;
     if (type_pointer != 0) {
         act4c_symbol_flags[symbol_id] = 2;
@@ -1821,7 +1862,8 @@ void act4c_parse_program(void) {
                     type_pointer, name_token);
             } else {
                 act4c_parse_global_decl(type_kind, type_size,
-                    type_pointer, type_is_function, type_params, name_token);
+                    type_pointer, type_is_function, type_params,
+                    act4c_parse_type_symbol, name_token);
             }
         }
     }
@@ -2159,6 +2201,8 @@ void act4c_codegen_collect_locals(u16 symbol_id) {
             act4c_local_words[act4c_local_count] = array_words;
             act4c_local_flags[act4c_local_count] =
                 act4c_parse_type_pointer;
+            act4c_local_type[act4c_local_count] =
+                act4c_parse_type_symbol;
             act4c_local_count++;
             paren_depth = 0;
             while (act4c_parse_pos < end
@@ -2430,6 +2474,67 @@ void act4c_codegen_array_element_address_expression(u16 array_token) {
         }
     }
     act4c_emit_text("\r\nRCALL   _ACT4_APOP_R1\r\nADD     R1, R2\r\n");
+}
+
+u16 act4c_codegen_member_offset(u16 aggregate_type, u16 field_token) {
+    u16 i = 0;
+    while (i < act4c_aggregate_field_count) {
+        if (act4c_aggregate_owner[i] == aggregate_type
+            && act4c_tokens_equal(field_token,
+                act4c_aggregate_name_token[i]) != 0) {
+            return act4c_aggregate_offset[i];
+        }
+        i++;
+    }
+    act4c_parse_fail("unknown aggregate member");
+    return 0;
+}
+
+void act4c_codegen_member_address(u16 base_token, u16 field_token,
+    u16 is_arrow) {
+    u16 aggregate_type = 0xFFFF;
+    u16 local_index = act4c_codegen_find_local(base_token);
+    u16 param_index = act4c_codegen_find_param(base_token);
+    u16 symbol_id = 0;
+    u16 offset = 0;
+    if (param_index != 0xFFFF) {
+        aggregate_type = 0xFFFF;
+        act4c_parse_fail("aggregate pointer parameters are not supported yet");
+    }
+    if (local_index != 0xFFFF) {
+        aggregate_type = act4c_local_type[local_index];
+        if (is_arrow != 0) {
+            act4c_codegen_load_simple(base_token);
+        } else {
+            act4c_emit_text("LOAD16  R1, ");
+            act4c_codegen_emit_variable_label(base_token);
+            act4c_emit_text("\r\n");
+        }
+    } else {
+        symbol_id = act4c_find_symbol(base_token);
+        if (symbol_id == 0xFFFF || act4c_symbol_kind[symbol_id] != 2) {
+            act4c_parse_fail("aggregate base must be a variable");
+        }
+        aggregate_type = act4c_symbol_aggregate[symbol_id];
+        if (is_arrow != 0) {
+            act4c_codegen_load_simple(base_token);
+        } else {
+            act4c_emit_text("LOAD16  R1, _");
+            if (act4c_append_symbol_name(symbol_id) == 0) {
+                act4c_fail("output write failed");
+            }
+            act4c_emit_text("\r\n");
+        }
+    }
+    if (aggregate_type == 0xFFFF) {
+        act4c_parse_fail("aggregate base has no aggregate type");
+    }
+    offset = act4c_codegen_member_offset(aggregate_type, field_token);
+    if (offset != 0) {
+        act4c_emit_text("LOAD16  R2, 0x");
+        act4c_emit_hex16(offset);
+        act4c_emit_text("\r\nADD     R1, R2\r\n");
+    }
 }
 
 void act4c_codegen_indexed_element_address_expression(u16 array_token) {
@@ -2965,6 +3070,15 @@ void act4c_codegen_expression(void) {
                     act4c_parse_pos++;
                 } else if (act4c_token_type[token_id] == ACT4C_T_IDENT
                     && token_id + 1 < act4c_token_count
+                    && (act4c_token_equals(token_id + 1, ".") != 0
+                        || act4c_token_equals(token_id + 1, "->") != 0)) {
+                    act4c_codegen_member_address(token_id,
+                        token_id + 2,
+                        act4c_token_equals(token_id + 1, "->"));
+                    act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
+                    act4c_parse_pos += 3;
+                } else if (act4c_token_type[token_id] == ACT4C_T_IDENT
+                    && token_id + 1 < act4c_token_count
                     && act4c_token_equals(token_id + 1, "[") != 0) {
                     act4c_codegen_array_token = token_id;
                     act4c_parse_pos = token_id + 2;
@@ -3388,6 +3502,32 @@ void act4c_codegen_statement(void) {
         } else if (act4c_token_type[act4c_parse_pos] == ACT4C_T_IDENT
             && act4c_token_equals(act4c_parse_pos + 1, "(") != 0) {
             act4c_codegen_call();
+            act4c_expect_text(";");
+        } else if (act4c_token_type[act4c_parse_pos] == ACT4C_T_IDENT
+            && act4c_parse_pos + 2 < act4c_token_count
+            && (act4c_token_equals(act4c_parse_pos + 1, ".") != 0
+                || act4c_token_equals(act4c_parse_pos + 1, "->") != 0)) {
+            target_token = act4c_parse_pos;
+            operation = act4c_codegen_assignment_operator(
+                act4c_parse_pos + 3);
+            act4c_codegen_member_address(target_token,
+                act4c_parse_pos + 2,
+                act4c_token_equals(act4c_parse_pos + 1, "->"));
+            act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+            if (operation != 0) {
+                act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\nRCALL   _ACT4_APUSH_R1\r\n");
+            } else if (act4c_token_equals(act4c_parse_pos + 3, "=") == 0) {
+                act4c_parse_fail("expected aggregate member assignment");
+            }
+            act4c_parse_pos = target_token + 4;
+            act4c_codegen_expression();
+            act4c_emit_text("LD      R2, R1\r\n");
+            if (operation != 0) {
+                act4c_emit_text("RCALL   _ACT4_APOP_R1\r\n");
+                act4c_codegen_apply_assignment_operator(operation);
+                act4c_emit_text("LD      R2, R1\r\n");
+            }
+            act4c_emit_text("RCALL   _ACT4_APOP_R1\r\nLD      R0, R1\r\nLD      R1, R2\r\nLD      (R0), R1\r\n");
             act4c_expect_text(";");
         } else if (act4c_token_type[act4c_parse_pos] == ACT4C_T_IDENT) {
             target_token = act4c_parse_pos;

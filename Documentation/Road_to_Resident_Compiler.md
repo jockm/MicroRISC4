@@ -310,11 +310,13 @@ update this checklist.
 - [x] Compound assignments through scalar pointer dereferences.
 - [x] Prefix/postfix updates through simple pointer dereferences (`++*p`,
   `(*p)--`).
-- [ ] Pointer arithmetic and expression-based pointer lvalues.
+- [x] Pointer arithmetic and expression-based pointer lvalues.
   - [x] Parenthesized pointer expressions on dereference assignment targets,
     including simple and compound assignments (`*(p + n) = value`).
   - [x] Prefix/postfix increment and decrement through parenthesized pointer
     expressions (`++*(p + n)`, `(*(p + n))--`).
+  - [x] Pointer-variable arithmetic and updates (`p++`, `p--`, `p += n`,
+    `p -= n`) and expression-based pointer lvalue validation.
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.
   - [x] General expression indices for global u16 arrays, including reads,
@@ -322,6 +324,7 @@ update this checklist.
     (`values[index - 1]`).
   - [x] Static local u16 array declarations and expression-indexed reads,
     assignments, compound assignments, and prefix/postfix updates.
+  - [ ] Pointer indexing (`p[i]`) and pointer index expressions.
 - [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
   coverage; add `setbyte` and edge cases).
 - [ ] Structure member access (`.` and `->`) and aggregate array indexing.

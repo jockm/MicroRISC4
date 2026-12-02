@@ -755,6 +755,8 @@ def test_os_resident_compiler_array_smoke(_args):
             "  u16 local_values[2];\n"
             "  u16 local_index_read = 0;\n"
             "  u16 local_index_final = 0;\n"
+            "  u16 pointer_roundtrip = 0;\n"
+            "  u16 pointer_arithmetic_read = 0;\n"
             "  values[index] += 2;\n"
             "  values[index] -= 1;\n"
             "  values[index] *= 2;\n"
@@ -810,6 +812,13 @@ def test_os_resident_compiler_array_smoke(_args):
             "  pointer_postfix_expr = pointer_neighbor;\n"
             "  (*(pointer + 1))++;\n"
             "  pointer_postfix_inc_expr = pointer_neighbor;\n"
+            "  pointer = &global_value;\n"
+            "  pointer += 1;\n"
+            "  pointer -= 1;\n"
+            "  pointer++;\n"
+            "  pointer--;\n"
+            "  pointer_roundtrip = pointer == &global_value;\n"
+            "  pointer_arithmetic_read = *pointer;\n"
             "}\n"
         )
         source_path = work / "INPUT.A4"
@@ -952,13 +961,17 @@ def test_os_resident_compiler_array_smoke(_args):
                 compiled.mem[compiled.sym_to_addr["_main_general_index_final"]],
                 compiled.mem[compiled.sym_to_addr["_main_local_index_read"]],
                 compiled.mem[compiled.sym_to_addr["_main_local_index_final"]],
+                compiled.mem[compiled.sym_to_addr["_main_pointer_roundtrip"]],
+                compiled.mem[
+                    compiled.sym_to_addr["_main_pointer_arithmetic_read"]
+                ],
             )
 
         resident_values = run_compiled(resident_bin, resident_lst)
         host_values = run_compiled(host_bin, host_lst)
         assert resident_values == host_values == (
             7, 5, 8, 14, 13, 18, 16, 29, 30, 81, 41, 43, 44, 43, 42, 43,
-            7, 14, 10, 16
+            7, 14, 10, 16, 1, 81
         ), (
             f"Resident/host array results differed: "
             f"{resident_values=} {host_values=}"

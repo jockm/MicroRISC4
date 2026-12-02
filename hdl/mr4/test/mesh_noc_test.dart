@@ -13,6 +13,7 @@ import 'package:microrisc4_rohd/cpu_config.dart';
 import 'package:microrisc4_rohd/memory_factory.dart';
 import 'package:microrisc4_rohd/mesh_router.dart';
 import 'package:microrisc4_rohd/mr4_mesh_tile.dart';
+import 'package:microrisc4_rohd/noc_cache_wrapper.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
@@ -802,6 +803,121 @@ void main() {
       expect(sv, contains('fakeram7_2048x39'));
       expect(sv, isNot(contains('EHXPLLL')));
       expect(sv, isNot(contains(r'$readmemh')));
+    });
+
+    test('NocMultiCoreCacheWrapper 4x4 2D Mesh & 8x6 (48-core) Mesh NOC_INFO + XY delivery',
+        () async {
+      // 1. Verify 8x6 (48-core) 2D Mesh builds cleanly with contiguous IDs 0..47
+      final clk48 = Logic(name: 'clk48');
+      final rst48 = Logic(name: 'rst48');
+      final w48 = NocMultiCoreCacheWrapper(
+        clk: clk48,
+        reset: rst48,
+        mmioAddr: List.generate(48, (_) => Const(0, width: 16)),
+        mmioWdata: List.generate(48, (_) => Const(0, width: 16)),
+        mmioWe: List.generate(48, (_) => Const(0)),
+        mmioRe: List.generate(48, (_) => Const(0)),
+        netOutReady: List.generate(48, (_) => Const(1)),
+        srvInjectValid: Const(0),
+        srvInjectType: Const(0),
+        srvInjectSrcCore: Const(0, width: 6),
+        srvInjectDstCore: Const(0, width: 6),
+        srvInjectPayload: Const(0, width: 16),
+        numCores: 48,
+        topology: NocTopology.mesh2d,
+        meshCols: 8,
+        meshRows: 6,
+        pipelineRouter: true,
+        name: 'mesh48_wrapper',
+      );
+      await w48.build();
+      expect(w48.meshCols, equals(8));
+      expect(w48.meshRows, equals(6));
+      expect(w48.coreIdWidth, equals(6));
+
+      // 2. Live 4x4 2D Mesh simulation: verify NOC_INFO == 0x4410 and (0,0)->(3,3) packet + MBOX
+      final clk = SimpleClockGenerator(10).clk;
+      final reset = Logic();
+      final addrs = List.generate(16, (i) => Logic(name: 'a_$i', width: 16));
+      final wdatas = List.generate(16, (i) => Logic(name: 'wd_$i', width: 16));
+      final wes = List.generate(16, (i) => Logic(name: 'we_$i'));
+      final res = List.generate(16, (i) => Logic(name: 're_$i'));
+      final wrap = NocMultiCoreCacheWrapper(
+        clk: clk,
+        reset: reset,
+        mmioAddr: addrs,
+        mmioWdata: wdatas,
+        mmioWe: wes,
+        mmioRe: res,
+        netOutReady: List.generate(16, (_) => Const(1)),
+        srvInjectValid: Const(0),
+        srvInjectType: Const(0),
+        srvInjectSrcCore: Const(0, width: 4),
+        srvInjectDstCore: Const(0, width: 4),
+        srvInjectPayload: Const(0, width: 16),
+        numCores: 16,
+        topology: NocTopology.mesh2d,
+        meshCols: 4,
+        meshRows: 4,
+        pipelineRouter: true,
+        name: 'mesh16_wrapper',
+      );
+      await wrap.build();
+
+      reset.put(1);
+      for (var i = 0; i < 16; i++) {
+        addrs[i].put(0);
+        wdatas[i].put(0);
+        wes[i].put(0);
+        res[i].put(0);
+      }
+
+      Future<void> tick() async {
+        await clk.nextPosedge;
+        await Simulator.postTick.first;
+      }
+
+      unawaited(Simulator.run());
+      try {
+        await tick();
+        reset.put(0);
+        await tick();
+
+        // Read NOC_INFO (0x002A) on core 0 -> expect {meshRows=4, meshCols=4, numCores=16} = 0x4410
+        addrs[0].put(0x002A);
+        res[0].put(1);
+        await tick();
+        expect(wrap.output('mmioRdataReg_0').value.toInt(), equals(0x4410));
+        res[0].put(0);
+
+        // Core 0 (0,0) sends data 0xCAFE and MBOX 0xBEEF to Core 15 (3,3)
+        addrs[0].put(0x0021); wdatas[0].put(15); wes[0].put(1);
+        await tick();
+        addrs[0].put(0x0020); wdatas[0].put(0xCAFE);
+        await tick();
+        addrs[0].put(0x0025); wdatas[0].put(0xBEEF);
+        await tick();
+        wes[0].put(0);
+
+        // Wait for arrival at Core 15 (6 hops + pipelined router stages <= 24 cycles)
+        for (var c = 0; c < 24; c++) {
+          await tick();
+          if (wrap.output('mboxTrapReq_15').value.toInt() == 1) break;
+        }
+        expect(wrap.output('mboxTrapReq_15').value.toInt(), equals(1));
+
+        // Pop data & MBOX on Core 15
+        addrs[15].put(0x0022); res[15].put(1);
+        await tick();
+        expect(wrap.output('mmioRdataReg_15').value.toInt(), equals(0xCAFE));
+
+        addrs[15].put(0x0026);
+        await tick();
+        expect(wrap.output('mmioRdataReg_15').value.toInt(), equals(0xBEEF));
+        res[15].put(0);
+      } finally {
+        await Simulator.endSimulation();
+      }
     });
   });
 }

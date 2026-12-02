@@ -81,6 +81,8 @@ class FastNocNI(ctypes.Structure):
         ("num_cores", ctypes.c_uint16),
         ("num_ch", ctypes.c_uint16),
         ("fifo_depth", ctypes.c_uint16),
+        ("mesh_w", ctypes.c_uint16),
+        ("mesh_h", ctypes.c_uint16),
         ("dst_core", ctypes.c_uint16),
         ("dst_mask", ctypes.c_uint16),
         ("dst_valid", ctypes.c_uint8),
@@ -362,6 +364,8 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
         fc.ni.num_cores = ni.num_cores & 0xFFFF
         fc.ni.num_ch = 1
         fc.ni.fifo_depth = ni.fifo_depth & 0xFFFF
+        fc.ni.mesh_w = getattr(ni, "mesh_w", 0) & 0xFFFF
+        fc.ni.mesh_h = getattr(ni, "mesh_h", 0) & 0xFFFF
         fc.ni.dst_core = ni.dst_core & 0xFFFF
         fc.ni.dst_mask = (1 << max(1, (ni.num_cores - 1).bit_length())) - 1
         fc.ni.dst_valid = 1 if ni.dst_valid else 0
@@ -387,6 +391,8 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
         fc.ni.num_cores = getattr(ni, "num_cores", 1) & 0xFFFF
         fc.ni.num_ch = getattr(ni, "num_ch", 8) & 0xFFFF
         fc.ni.fifo_depth = getattr(ni, "fifo_depth", 32) & 0xFFFF
+        fc.ni.mesh_w = 0
+        fc.ni.mesh_h = 0
         fc.ni.dst_core = getattr(ni, "sel_ch", 0) & 0xFFFF
         fc.ni.dst_mask = 0xFFFF
         fc.ni.dst_valid = 1

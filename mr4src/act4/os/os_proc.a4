@@ -52,6 +52,8 @@ u16 proc_cwd_lo[MAX_CORES];         // Per-core CWD cluster low word
 DirEntry stat_cache[MAX_CORES];     // Per-core SYS_STAT result cache
 u16 fg_pid = 0;                     // 0 = Core 0 shell owns UART RX, else worker PID
 u16 num_cores = 4;                  // Runtime hardware core count from NOC_INFO (2..MAX_CORES)
+u16 mesh_cols = 0;                  // 2D mesh width from NOC_INFO[11:8] (0 = 1D ring)
+u16 mesh_rows = 0;                  // 2D mesh height from NOC_INFO[15:12] (0 = 1D ring)
 u16 proc_last_words = 0;            // Word count of last streamed binary
 u16 proc_last_err   = 0;            // Last spawn error (SPAWN_*)
 u16 noc_req_mask    = 0;            // Bitmask (1 << pid) of pending worker doorbells
@@ -128,7 +130,17 @@ u16 fg_rx_pop(void) {
 
 void proc_init(void) {
     u16 i = 0;
-    num_cores = noc_info & 0x00FF;
+    u16 raw_info = noc_info;
+    u16 mw = (raw_info >> 8) & 0x000F;
+    u16 mh = (raw_info >> 12) & 0x000F;
+    num_cores = raw_info & 0x00FF;
+    if (mw >= 2 && mh >= 2 && (mw * mh) == num_cores) {
+        mesh_cols = mw;
+        mesh_rows = mh;
+    } else {
+        mesh_cols = 0;
+        mesh_rows = 0;
+    }
     if (num_cores < 2) {
         num_cores = 4;
     }
@@ -439,13 +451,28 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
 
 void proc_print_ps(void) {
     u16 i = 0;
-    uart_puts("PID  STATE  NAME\r\n");
+    u16 mx = 0;
+    u16 my = 0;
+    if (mesh_cols >= 2) {
+        uart_puts("PID  POS    STATE  NAME\r\n");
+    } else {
+        uart_puts("PID  STATE  NAME\r\n");
+    }
     while (i < num_cores) {
         uart_put_dec16(i);
         if (i < 10) {
             uart_puts("    ");
         } else {
             uart_puts("   ");
+        }
+        if (mesh_cols >= 2) {
+            mx = i % mesh_cols;
+            my = i / mesh_cols;
+            uart_putc(40); // '('
+            uart_put_dec16(mx);
+            uart_putc(44); // ','
+            uart_put_dec16(my);
+            uart_puts(")  ");
         }
         if (procs[i].state == PROC_FREE) {
             uart_puts("FREE   -\r\n");

@@ -349,10 +349,13 @@ class LeanNocNI:
     - `NOC_INFO` (`0x002A`) = `(fifo_depth << 8) | num_cores`
     """
     def __init__(self, core_id: int, num_cores: int, fifo_depth: int = 16,
-                 fabric: "LeanNocFabric | None" = None, sim: "MicroRISC4Sim | None" = None):
+                 fabric: "LeanNocFabric | None" = None, sim: "MicroRISC4Sim | None" = None,
+                 mesh_w: int = 0, mesh_h: int = 0):
         self.core_id = core_id
         self.num_cores = num_cores
         self.fifo_depth = fifo_depth
+        self.mesh_w = mesh_w
+        self.mesh_h = mesh_h
         self.fabric = fabric
         self.sim = sim
 
@@ -382,6 +385,8 @@ class LeanNocNI:
         self.sel_ch = self.dst_core
 
     def noc_info(self) -> int:
+        if self.mesh_w >= 2 and self.mesh_h >= 2:
+            return (((self.mesh_h & 0x0F) << 12) | ((self.mesh_w & 0x0F) << 8) | (self.num_cores & 0xFF))
         return ((self.fifo_depth & 0xFF) << 8) | (self.num_cores & 0xFF)
 
     def _try_deliver_tx(self) -> bool:
@@ -446,10 +451,13 @@ class LeanNocNI:
 
 class LeanNocFabric:
     """Connects N LeanNocNI instances with exact finite-FIFO & MBOX backpressure."""
-    def __init__(self, sims: list["MicroRISC4Sim"], fifo_depth: int = 16):
+    def __init__(self, sims: list["MicroRISC4Sim"], fifo_depth: int = 16,
+                 mesh_w: int = 0, mesh_h: int = 0):
         max_cid = max((s.core_id for s in sims), default=0)
         self.num_cores = max(len(sims), max_cid + 1)
         self.fifo_depth = fifo_depth
+        self.mesh_w = mesh_w
+        self.mesh_h = mesh_h
         self.nis: dict[int, LeanNocNI] = {}
         for s in sims:
             ni = LeanNocNI(
@@ -458,6 +466,8 @@ class LeanNocFabric:
                 fifo_depth=fifo_depth,
                 fabric=self,
                 sim=s,
+                mesh_w=mesh_w,
+                mesh_h=mesh_h,
             )
             s.noc_ni = ni
             self.nis[s.core_id] = ni
@@ -2024,9 +2034,10 @@ Control:
 """)
 
 
-def connect_os_workers(os_sim: MicroRISC4Sim, worker_sims: list[MicroRISC4Sim], fifo_depth: int = 16) -> LeanNocFabric:
-    """Link Core 0 (OS) and Worker Cores 1..N via the unified Hardware Lean Ring (0x0020-0x002A)."""
-    return LeanNocFabric([os_sim, *worker_sims], fifo_depth=fifo_depth)
+def connect_os_workers(os_sim: MicroRISC4Sim, worker_sims: list[MicroRISC4Sim],
+                       fifo_depth: int = 16, mesh_w: int = 0, mesh_h: int = 0) -> LeanNocFabric:
+    """Link Core 0 (OS) and Worker Cores 1..N via the unified Hardware Lean Ring / 2D Mesh (0x0020-0x002A)."""
+    return LeanNocFabric([os_sim, *worker_sims], fifo_depth=fifo_depth, mesh_w=mesh_w, mesh_h=mesh_h)
 
 
 def connect_os_worker(os_sim: MicroRISC4Sim, worker_sim: MicroRISC4Sim, fifo_depth: int = 16) -> LeanNocFabric:
@@ -2054,6 +2065,10 @@ def main():
     parser.add_argument("--sd-image", default=None, help="Path to FAT32 SD disk image for SPI SD card emulation")
     parser.add_argument("--worker", default=None, help="Path to worker_stub.bin to run on worker cores linked via FIFO/Mailbox")
     parser.add_argument("--workers", type=int, default=1, help="Number of worker cores to launch when --worker is set (1..15, default: 1)")
+    parser.add_argument("--topology", choices=("ring", "mesh", "torus"), default="ring",
+                        help="Multi-core NoC topology (ring, mesh, or torus; default: ring)")
+    parser.add_argument("--mesh-w", type=int, default=0, help="2D mesh width (columns, 2..15) when --topology mesh|torus")
+    parser.add_argument("--mesh-h", type=int, default=0, help="2D mesh height (rows, 2..15) when --topology mesh|torus")
     parser.add_argument("--profile", action="store_true", help="Collect and print dynamic instruction mix, load-use hazard, and CPI profile on exit")
     parser.add_argument("--max-steps", type=int, default=0, help="Stop cleanly after N simulator steps (0 = unlimited)")
     args = parser.parse_args()
@@ -2081,18 +2096,28 @@ def main():
         sim.pc = 0x0100
 
     worker_sims: list[MicroRISC4Sim] = []
-    if args.worker:
-        if not os.path.exists(args.worker):
-            print(f"Error: Worker binary '{args.worker}' not found.", file=sys.stderr)
-            sys.exit(1)
-        num_workers = max(1, min(15, args.workers))
+    if args.worker or (args.topology in ("mesh", "torus") and args.mesh_w >= 2 and args.mesh_h >= 2):
+        mesh_w = args.mesh_w if args.topology in ("mesh", "torus") else 0
+        mesh_h = args.mesh_h if args.topology in ("mesh", "torus") else 0
+        if args.worker:
+            if not os.path.exists(args.worker):
+                print(f"Error: Worker binary '{args.worker}' not found.", file=sys.stderr)
+                sys.exit(1)
+            worker_bin = args.worker
+            num_workers = (mesh_w * mesh_h - 1) if (mesh_w >= 2 and mesh_h >= 2) else max(1, min(15, args.workers))
+        else:
+            worker_bin = args.binary
+            num_workers = mesh_w * mesh_h - 1
         for cid in range(1, num_workers + 1):
             ws = MicroRISC4Sim(trace=False, core_id=cid)
+            ws.enable_cpuid = not args.disable_cpuid
+            ws.enable_math = args.enable_math
+            ws.enable_fpu = args.enable_fpu
             ws.trap_base = args.trapbase & ADDR_MASK
-            ws.load_binary(args.worker, offset=0)
+            ws.load_binary(worker_bin, offset=0)
             ws.pc = 0x0100
             worker_sims.append(ws)
-        connect_os_workers(sim, worker_sims)
+        connect_os_workers(sim, worker_sims, mesh_w=mesh_w, mesh_h=mesh_h)
 
     if args.debug:
         sim.interactive_cli()

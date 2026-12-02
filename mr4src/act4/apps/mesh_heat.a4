@@ -1,0 +1,204 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/mesh_heat.a4
+// Live 2D-Mesh Parallel Heat Diffusion Stencil (Track L.2)
+//
+// Discovers 2D mesh geometry dynamically from NOC_INFO (0x002A) via lib/csp.a4
+// (`mesh_w`, `mesh_h`, `mesh_x`, `mesh_y`, `chan_xy`, `chan_north/south/east/west`).
+// Every core exchanges halo temperatures with its N/S/E/W neighbors via `send`
+// and `select { case v = recv(CHAN_RX): ... }` for 6 Jacobi iterations, then
+// Core (0,0) gathers and prints the converged 2D temperature field.
+//
+// Run on simulator:
+//   bin/compile -I lib mr4src/act4/apps/mesh_heat.a4 -o build/mesh_heat.asm
+//   python3 tools/mr4asm.py -I lib build/mesh_heat.asm -o build/mesh_heat.bin
+//   python3 tools/mr4sim.py --topology mesh --mesh-w 4 --mesh-h 4 build/mesh_heat.bin
+// ==============================================================================
+
+import "csp.a4";
+
+u16 uart_tx @ 0x000F;
+
+const u16 HEAT_ITERS = 6;
+const u16 HOT_TEMP   = 1000;
+
+u16 grid[64];
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void put_u16(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    if (v == 0) {
+        putc(48);
+        return;
+    }
+    while (v > 0) {
+        buf[n] = 48 + (v % 10);
+        n++;
+        v = v / 10;
+    }
+    while (n > 0) {
+        n--;
+        putc(buf[n]);
+    }
+}
+
+void main(void) {
+    u16 id = csp_cpuid();
+    u16 w  = mesh_w();
+    u16 h  = mesh_h();
+    u16 n  = csp_num_cores();
+    u16 x  = mesh_x(id);
+    u16 y  = mesh_y(id);
+
+    chan cn = chan_north();
+    chan cs = chan_south();
+    chan ce = chan_east();
+    chan cw = chan_west();
+    chan root = chan_xy(0, 0);
+
+    u16 deg = 0;
+    u16 temp = 0;
+    u16 is_source = 0;
+    u16 iter = 0;
+    u16 got = 0;
+    u16 sum = 0;
+    u16 v = 0;
+    u16 i = 0;
+    u16 rid = 0;
+    u16 rval = 0;
+    u16 total_sum = 0;
+
+    if (cn != CHAN_NONE) { deg++; }
+    if (cs != CHAN_NONE) { deg++; }
+    if (ce != CHAN_NONE) { deg++; }
+    if (cw != CHAN_NONE) { deg++; }
+
+    // Dirichlet hot corners at (0, 0) and (w-1, h-1)
+    if ((x == 0 && y == 0) || (x + 1 == w && y + 1 == h)) {
+        temp = HOT_TEMP;
+        is_source = 1;
+    } else {
+        temp = 0;
+    }
+
+    // 6-round synchronized 4-neighbor halo exchange via chan (data) + mbox (barrier)
+    iter = 0;
+    while (iter < HEAT_ITERS) {
+        if (id == 0) {
+            i = 1;
+            while (i < n) {
+                send(mbox(i), 1);
+                i++;
+            }
+        } else {
+            select {
+                case v = recv(CHAN_MBOX):
+                    got = 0;
+            }
+        }
+
+        if (cn != CHAN_NONE) { send(cn, temp); }
+        if (cs != CHAN_NONE) { send(cs, temp); }
+        if (ce != CHAN_NONE) { send(ce, temp); }
+        if (cw != CHAN_NONE) { send(cw, temp); }
+
+        sum = 0;
+        got = 0;
+        while (got < deg) {
+            select {
+                case v = recv(CHAN_RX):
+                    sum += v;
+                    got++;
+            }
+        }
+
+        if (is_source == 0) {
+            temp = (temp + sum) / (deg + 1);
+        }
+
+        if (id == 0) {
+            i = 1;
+            while (i < n) {
+                select {
+                    case v = recv(CHAN_MBOX):
+                        i++;
+                }
+            }
+        } else {
+            send(mbox(0), 1);
+        }
+        iter++;
+    }
+
+    if (id != 0) {
+        // Pack (id << 10) | (temp & 0x03FF) in a single atomic 16-bit word
+        // so concurrent gather messages from any core cannot interleave!
+        send(root, (id << 10) | (temp & 0x03FF));
+        while (true) {}
+    }
+
+    // Core (0, 0) gathers all W*H cells and prints the converged 2D grid
+    grid[0] = temp;
+    i = 1;
+    while (i < n) {
+        select {
+            case v = recv(CHAN_RX):
+                rid = (v >> 10) & 0x003F;
+                rval = v & 0x03FF;
+                if (rid < 64) {
+                    grid[rid] = rval;
+                }
+        }
+        i++;
+    }
+
+    puts("MicroRISC4 2D Mesh Heat Diffusion (");
+    put_u16(w);
+    putc(120); // 'x'
+    put_u16(h);
+    puts(")\r\n");
+
+    y = 0;
+    while (y < h) {
+        x = 0;
+        while (x < w) {
+            v = grid[(y * w) + x];
+            total_sum += v;
+            if (v < 1000) { putc(32); }
+            if (v < 100)  { putc(32); }
+            if (v < 10)   { putc(32); }
+            put_u16(v);
+            putc(32);
+            x++;
+        }
+        puts("\r\n");
+        y++;
+    }
+
+    puts("MESH_HEAT ");
+    put_u16(w);
+    putc(120); // 'x'
+    put_u16(h);
+    puts(" ITERS=");
+    put_u16(HEAT_ITERS);
+    puts(" SUM=");
+    put_u16(total_sum);
+    puts("\r\n");
+
+    while (true) {}
+}

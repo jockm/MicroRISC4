@@ -264,6 +264,8 @@ class Mr4MeshTile extends Module {
       coreId: 0,
       numCores: numCores,
       fifoDepth: nocFifoDepth,
+      meshCols: meshCols,
+      meshRows: meshRows,
       memoryTarget: baseCfg.memoryTarget,
       name: 'noc_ni',
     );

@@ -1,14 +1,21 @@
 // ==============================================================================
 // FILE: lib/csp.a4
-// MicroRISC4 ACT4 First-Class CSP Convenience Helpers (Track F.3)
+// MicroRISC4 ACT4 First-Class CSP & 2D-Mesh Topology Helpers (Tracks F.3 & L.2)
 //
 // Channel Handle Encoding (16-bit `chan` value):
-//   - bit 15 = 0 (0x0000..0x00FF): Hardware NoC Data FIFO (`chan(core_id)`)
-//   - bit 15 = 1 (0x8000..0x80FF): Hardware NoC Priority MBOX (`mbox(core_id)`)
+//   - bit 15 = 0 (0x0000..0x00FE): Hardware NoC Data FIFO (`chan(core_id)`)
+//   - bit 15 = 1 (0x8000..0x80FE): Hardware NoC Priority MBOX (`mbox(core_id)`)
+//   - `CHAN_NONE` = `chan(0xFF)`:  Sentinel for out-of-bounds 2D mesh edges
+//
+// `NOC_INFO` (0x002A) Encoding:
+//   - 1D Ring        : `{fifo_depth[7:0], num_cores[7:0]}` (`mesh_w() == 0`)
+//   - 2D Mesh / Torus: `{mesh_h[3:0], mesh_w[3:0], num_cores[7:0]}`
+//                      with `mesh_w >= 2`, `mesh_h >= 2`, `mesh_w * mesh_h == num_cores`
 // ==============================================================================
 
-const chan CHAN_RX   = chan(0);   // Local core RX FIFO endpoint (for recv/select)
-const chan CHAN_MBOX = mbox(0);   // Local core MBOX doorbell endpoint (for recv/select)
+const chan CHAN_RX   = chan(0);     // Local core RX FIFO endpoint (for recv/select)
+const chan CHAN_MBOX = mbox(0);     // Local core MBOX doorbell endpoint (for recv/select)
+const chan CHAN_NONE = chan(0xFF);  // Out-of-bounds neighbor sentinel on open 2D mesh
 
 u16 _csp_cpuid_mmio    @ 0x000D;
 u16 _csp_noc_stat_mmio @ 0x0023;
@@ -33,4 +40,98 @@ u16 csp_mbox_src(void) {
 // Return number of words currently queued in this core's RX FIFO.
 u16 csp_rx_count(void) {
     return (_csp_noc_stat_mmio >> 8) & 0x00FF;
+}
+
+// --- 2D Mesh Topology Discovery (Track L.2) ---
+
+// Return 2D mesh width (columns, 2..15), or 0 when running on a 1D ring.
+u16 mesh_w(void) {
+    u16 info = _csp_noc_info_mmio;
+    u16 n = info & 0x00FF;
+    u16 w = (info >> 8) & 0x000F;
+    u16 h = (info >> 12) & 0x000F;
+    if (w >= 2 && h >= 2 && (w * h) == n) {
+        return w;
+    }
+    return 0;
+}
+
+// Return 2D mesh height (rows, 2..15), or 0 when running on a 1D ring.
+u16 mesh_h(void) {
+    u16 info = _csp_noc_info_mmio;
+    u16 n = info & 0x00FF;
+    u16 w = (info >> 8) & 0x000F;
+    u16 h = (info >> 12) & 0x000F;
+    if (w >= 2 && h >= 2 && (w * h) == n) {
+        return h;
+    }
+    return 0;
+}
+
+// Return X coordinate (0..mesh_w()-1) for core `id` (or `id` on 1D ring).
+u16 mesh_x(u16 id) {
+    u16 w = mesh_w();
+    if (w == 0) {
+        return id;
+    }
+    return id % w;
+}
+
+// Return Y coordinate (0..mesh_h()-1) for core `id` (or 0 on 1D ring).
+u16 mesh_y(u16 id) {
+    u16 w = mesh_w();
+    if (w == 0) {
+        return 0;
+    }
+    return id / w;
+}
+
+// Construct a NoC data channel handle for 2D mesh coordinate (x, y).
+chan chan_xy(u16 x, u16 y) {
+    u16 w = mesh_w();
+    if (w == 0) {
+        return chan(x);
+    }
+    return chan((y * w) + x);
+}
+
+// Return channel to North neighbor (x, y-1), or CHAN_NONE on top edge / 1D ring.
+chan chan_north(void) {
+    u16 w = mesh_w();
+    u16 id = _csp_cpuid_mmio;
+    if (w == 0 || id < w) {
+        return CHAN_NONE;
+    }
+    return chan(id - w);
+}
+
+// Return channel to South neighbor (x, y+1), or CHAN_NONE on bottom edge / 1D ring.
+chan chan_south(void) {
+    u16 w = mesh_w();
+    u16 h = mesh_h();
+    u16 id = _csp_cpuid_mmio;
+    if (w == 0 || (id + w) >= (w * h)) {
+        return CHAN_NONE;
+    }
+    return chan(id + w);
+}
+
+// Return channel to East neighbor (x+1, y), or CHAN_NONE on right edge / 1D ring.
+chan chan_east(void) {
+    u16 w = mesh_w();
+    u16 id = _csp_cpuid_mmio;
+    if (w == 0 || (id % w) + 1 >= w) {
+        return CHAN_NONE;
+    }
+    return chan(id + 1);
+}
+
+// Return channel to West neighbor (x-1, y), or CHAN_NONE on left edge / 1D ring.
+chan chan_west(void) {
+    u16 w = mesh_w();
+    u16 id = _csp_cpuid_mmio;
+    if (w == 0 || (id % w) == 0) {
+        return CHAN_NONE;
+    }
+    return chan(id - 1);
 }

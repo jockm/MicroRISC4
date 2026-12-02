@@ -93,6 +93,8 @@ typedef struct {
     uint16_t num_cores;
     uint16_t num_ch;
     uint16_t fifo_depth;
+    uint16_t mesh_w;
+    uint16_t mesh_h;
     uint16_t dst_core;
     uint16_t dst_mask;
     uint8_t  dst_valid;
@@ -606,6 +608,9 @@ static uint16_t core_read_mmio(FastSystem *sys, FastCore *c, uint16_t addr) {
             return (uint16_t)((c->ni.dst_core & 0xFFu) << 8);
         case ADDR_NOC_INFO:
             if (c->ni.is_lean) {
+                if (c->ni.mesh_w >= 2 && c->ni.mesh_h >= 2) {
+                    return (uint16_t)(((c->ni.mesh_h & 0x0Fu) << 12) | ((c->ni.mesh_w & 0x0Fu) << 8) | (c->ni.num_cores & 0xFFu));
+                }
                 return (uint16_t)(((c->ni.fifo_depth & 0xFFu) << 8) | (c->ni.num_cores & 0xFFu));
             } else {
                 return (uint16_t)(((c->ni.num_ch & 0xFFu) << 8) | (c->ni.num_cores & 0xFFu));

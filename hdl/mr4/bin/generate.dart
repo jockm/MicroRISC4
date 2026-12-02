@@ -6,6 +6,7 @@
 import 'dart:io';
 import 'package:rohd/rohd.dart';
 import 'package:microrisc4_rohd/cpu_config.dart';
+import 'package:microrisc4_rohd/noc_cache_wrapper.dart';
 import 'package:microrisc4_rohd/tdp_bram.dart';
 import 'package:microrisc4_rohd/ulx3s_top.dart';
 
@@ -16,6 +17,10 @@ void main(List<String> args) async {
   var memWords = 65536;
   var workerMemWords = 2048;
   var nocCores = 0;
+  var nocTopology = NocTopology.ring1d;
+  var meshCols = 0;
+  var meshRows = 0;
+  var pipelineRouter = false;
   var nocChannels = 1;
   var nocFifoDepth = 16;
   var sdramCache = false;
@@ -44,6 +49,14 @@ void main(List<String> args) async {
       workerMemWords = int.tryParse(args[++i]) ?? workerMemWords;
     } else if (args[i] == '--noc-cores' && i + 1 < args.length) {
       nocCores = int.tryParse(args[++i]) ?? nocCores;
+    } else if (args[i] == '--noc-topology' && i + 1 < args.length) {
+      nocTopology = NocTopology.parse(args[++i]);
+    } else if (args[i] == '--mesh-cols' && i + 1 < args.length) {
+      meshCols = int.tryParse(args[++i]) ?? meshCols;
+    } else if (args[i] == '--mesh-rows' && i + 1 < args.length) {
+      meshRows = int.tryParse(args[++i]) ?? meshRows;
+    } else if (args[i] == '--pipeline-router') {
+      pipelineRouter = true;
     } else if (args[i] == '--noc-channels' && i + 1 < args.length) {
       nocChannels = int.tryParse(args[++i]) ?? nocChannels;
     } else if (args[i] == '--noc-fifo-depth' && i + 1 < args.length) {
@@ -83,7 +96,7 @@ void main(List<String> args) async {
   print(
     'Building MicroRISC4 ULX3S-85F hardware representation in ROHD '
     '(clk=${clkFreqMhz}MHz, memWords=$memWords, nocCores=$nocCores'
-    '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
+    '${nocCores >= 2 ? ', topo=${nocTopology.name}${nocTopology != NocTopology.ring1d && meshCols > 0 ? '(${meshCols}x$meshRows)' : ''}${pipelineRouter ? ', pipeRtr=on' : ''}, workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
     '${sdramCache ? ', sdramCache=on, cacheLines=$cacheLines' : ''}'
     '${enableSpi ? ', spi=on' : ''}'
     '${enableCore0Math ? ', math=$mathMode' : ''}'
@@ -125,6 +138,10 @@ void main(List<String> args) async {
     sdD0: sdD0,
     config: cfg,
     nocCores: nocCores,
+    nocTopology: nocTopology,
+    meshCols: meshCols,
+    meshRows: meshRows,
+    pipelineRouter: pipelineRouter,
     workerMemWords: workerMemWords,
     enableWorkerMathAccel: enableWorkerMath,
     clkFreqMhz: clkFreqMhz,

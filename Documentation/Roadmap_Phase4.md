@@ -152,16 +152,17 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track L: 2D Mesh on Live FPGA & MR4OS 2D-Mesh Topology
 *Goal: Replace the 1D ring with the Track F.2 5-port `Mr4MeshRouter` on live ULX3S-85F bitstreams and expose 2D `(x, y)` geometry directly to MR4OS and ACT4 CSP programs.*
 
-- [ ] **L.1 Wire `Mr4MeshRouter` into `Ulx3sTop` & `NocMultiCoreCacheWrapper` (`ULX3S_NOC_TOPOLOGY=mesh|torus`)**
-  - Add `NocTopology.mesh2d` / `NocTopology.torus2d` (`meshW × meshH`) support to `NocMultiCoreCacheWrapper` and `Ulx3sTop` (keeping 1D `ring` as default for existing targets), reusing `PerCoreResetTree` (`mr4_reset_repeater`).
-  - Add new ULX3S-85F Makefile targets:
-    - `make ulx3s-mesh16-mr4os` (`4×4` 16-core live MR4OS + SDRAM + SPI + Math on 2D Mesh)
-    - `make ulx3s-mesh48` (`6×8` 48-core 2D Mesh many-core array — targeting `>= 80–90 MHz` on ECP5-85F!)
-  - Verify `make test-rohd`, Verilator 4×4 Mesh MR4OS boot, and exact ECP5-85F `LUT4`/`TRELLIS_FF`/`DP16KD`/`nextpnr` $F_{\max}$ reports.
-- [ ] **L.2 2D-Mesh Topology Discovery in `lib/csp.a4`, `tools/mr4sim.py` & MR4OS**
-  - Extend `NOC_INFO` (`0x002A`) upper bits to report `{mesh_h[3:0], mesh_w[3:0]}` alongside `num_cores[7:0]` (backwards-compatible: `0` means 1D ring!).
-  - Add `mesh_w()`, `mesh_h()`, `mesh_x(id)`, `mesh_y(id)`, `chan_xy(x, y)`, `chan_north()`, `chan_south()`, `chan_east()`, `chan_west()` helpers in `lib/csp.a4`, plus `--topology mesh --mesh-w W --mesh-h H` in `tools/mr4sim.py`.
-  - Update MR4OS `ps` to display `(x, y)` coordinates when running on a 2D mesh, and build a live 2D parallel demo (`mr4src/act4/apps/mesh_heat.a4` 2D stencil / Game of Life exchanging halo boundaries with N/S/E/W neighbors via `chan` + `select`!).
+- [x] **L.1 Wire `Mr4MeshRouter` into `Ulx3sTop` & `NocMultiCoreCacheWrapper` (`ULX3S_NOC_TOPOLOGY=mesh|torus`)**
+  - Added `enum NocTopology { ring1d, mesh2d, torus2d }` + `meshCols`/`meshRows`/`pipelineRouter` support to `NocMultiCoreCacheWrapper` (`hdl/mr4/lib/noc_cache_wrapper.dart`), `Ulx3sTop` (`hdl/mr4/lib/ulx3s_top.dart`), `hdl/mr4/bin/generate.dart` (`--noc-topology`, `--mesh-cols`, `--mesh-rows`, `--pipeline-router`), and `Makefile` (keeping 1D `ring` as default), reusing `PerCoreResetTree` (`mr4_reset_repeater`). Extended `Mr4MeshRouter` (`hdl/mr4/lib/mesh_router.dart`) to allow non-power-of-two `meshRows >= 2` on open 2D meshes (contiguous core IDs `0..W*H-1` for `8×4`, `8×5`, `8×6`, etc.).
+  - Added new ULX3S-85F Makefile targets (`ulx3s-mesh16-mr4os`, `ulx3s-mesh32`, `ulx3s-mesh40`) and closed both live ECP5-85F bitstreams cleanly at `72 MHz` (reset tree verified off critical path):
+    - **`make ulx3s-mesh16-mr4os` (`4×4` 16-core MR4OS + SDRAM + SPI + Math + Pipelined 5-Port Mesh Routers):** `41,428 LUT4` (`49.5%`), `22,754 TRELLIS_FF`, `370 DPR16X4`, `125 DP16KD`, `0 IOLOGIC` (`1 ODDRX1F`), `18 mr4_reset_repeater`, **`73.66 MHz`** (`PASS` at `72.00 MHz`).
+    - **`make ulx3s-mesh32` (`8×4` 32-core 2D Mesh Many-Core Array):** `55,274 LUT4` (`66.1%`), `25,264 TRELLIS_FF`, `256 DPR16X4`, `64 DP16KD`, `0 IOLOGIC`, `36 mr4_reset_repeater`, **`75.28 MHz`** (`PASS` at `72.00 MHz`; peaked `78.27 MHz` at 84 MHz target). *(48-core full 5-port 2D mesh measured `91,241 / 83,640` `TRELLIS_COMB` = `109%` of ECP5-85F, confirming 32–40 cores as the physical 5-port 2D mesh ceiling on ECP5-85F.)*
+  - Verified `make test-rohd` (**92/92 PASS**, including `10/10` in `hdl/mr4/test/mesh_noc_test.dart` covering `4×4` `NocMultiCoreCacheWrapper` 2D Mesh `NOC_INFO == 0x4410` + XY packet/MBOX delivery and `8×6` 48-core Mesh build).
+- [x] **L.2 2D-Mesh Topology Discovery in `lib/csp.a4`, `tools/mr4sim.py` & MR4OS**
+  - Extended `NOC_INFO` (`0x002A`) in `NocRouterNi`, `Mr4MeshTile`, `tools/mr4sim.py`, and `tools/mr4sim_fast.c`/`mr4sim_accel.py` to report `{mesh_h[3:0], mesh_w[3:0], num_cores[7:0]}` on 2D Mesh/Torus (e.g. `0x4410` for `4×4`, `0x2204` for `2×2`) while keeping 1D Ring `NOC_INFO` 100% unchanged (`{fifo_depth[7:0], num_cores[7:0]}` -> `mesh_w() == 0`).
+  - Added `mesh_w()`, `mesh_h()`, `mesh_x(id)`, `mesh_y(id)`, `chan_xy(x, y)`, `chan_north()`, `chan_south()`, `chan_east()`, `chan_west()`, and `CHAN_NONE` in `lib/csp.a4`, plus `--topology ring|mesh|torus --mesh-w W --mesh-h H` in `tools/mr4sim.py`.
+  - Updated MR4OS `proc_init()` and `proc_print_ps()` (`mr4src/act4/os/os_proc.a4`) to display `(x,y)` coordinates (`PID  POS    STATE  NAME`) when running on a 2D mesh while keeping 1D ring `ps` output unchanged, and built live 2D parallel demo `mr4src/act4/apps/mesh_heat.a4` (6-round 4-neighbor Jacobi heat diffusion using `chan_north/south/east/west()` + `select`).
+  - Verified `make test-mesh2d` (**3/3 PASS**: `4×4 mesh_heat.a4` `SUM=6040` exact match via `mr4sim --topology mesh --mesh-w 4 --mesh-h 4`, 16-core `4×4` MR4OS 2D-Mesh boot & `ps` `(x,y)` output, and 1D-ring `NOC_INFO` backwards compatibility).
 
 ---
 

@@ -78,8 +78,10 @@ class Mr4MeshRouter extends Module {
   })  : xWidth = coordWidth(meshCols),
         yWidth = coordWidth(meshRows),
         coreIdWidth = coordWidth(meshCols) + coordWidth(meshRows) {
-    assert(_isPow2(meshCols) && _isPow2(meshRows),
-        'meshCols and meshRows must be powers of two >= 2 (got ${meshCols}x$meshRows)');
+    assert(_isPow2(meshCols) && meshRows >= 2,
+        'meshCols must be power of two >= 2 and meshRows >= 2 (got ${meshCols}x$meshRows)');
+    assert(!torus || _isPow2(meshRows),
+        'Torus wrap-around requires meshRows to be a power of two >= 2 (got ${meshCols}x$meshRows)');
 
     const dw = MicroRISC4Constants.dataWidth;
 

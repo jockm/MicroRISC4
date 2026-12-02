@@ -118,6 +118,8 @@ class NocRouterNi extends Module {
   final int coreId;
   final int numCores;
   final int fifoDepth;
+  final int meshCols;
+  final int meshRows;
   final int coreIdWidth;
   final MemoryTarget memoryTarget;
 
@@ -139,6 +141,8 @@ class NocRouterNi extends Module {
     this.coreId = 0,
     this.numCores = 1,
     this.fifoDepth = 16,
+    this.meshCols = 0,
+    this.meshRows = 0,
     this.memoryTarget = MemoryTarget.fpgaEcp5,
     super.name = 'noc_router_ni',
   }) : coreIdWidth = idWidthForCores(numCores) {
@@ -278,7 +282,12 @@ class NocRouterNi extends Module {
         mux(rxNotEmpty, rxRamRdata, Const(0, width: MicroRISC4Constants.dataWidth));
     final mboxDataVal =
         mux(mboxValidQ, mboxDataQ, Const(0, width: MicroRISC4Constants.dataWidth));
-    final nocInfoVal = ((fifoDepth & 0xFF) << 8) | (numCores & 0xFF);
+    // NOC_INFO (0x002A):
+    //   1D Ring (meshCols==0): {fifoDepth[7:0], numCores[7:0]}
+    //   2D Mesh/Torus        : {meshRows[3:0], meshCols[3:0], numCores[7:0]}
+    final nocInfoVal = (meshCols >= 2 && meshRows >= 2)
+        ? (((meshRows & 0xF) << 12) | ((meshCols & 0xF) << 8) | (numCores & 0xFF))
+        : (((fifoDepth & 0xFF) << 8) | (numCores & 0xFF));
 
     final readMux = Logic(name: 'readMux', width: MicroRISC4Constants.dataWidth);
     Combinational([

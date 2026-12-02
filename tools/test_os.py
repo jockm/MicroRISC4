@@ -175,7 +175,11 @@ def run_until_prompt(sim, uart_out, max_steps=6000000, worker=None) -> bool:
     for _ in range(max_steps):
         sim.step()
         if worker is not None:
-            worker.step()
+            if isinstance(worker, (list, tuple)):
+                for w in worker:
+                    w.step()
+            else:
+                worker.step()
         if sim.halted:
             return False
         if len(uart_out) > start and is_shell_prompt("".join(uart_out[start:])):

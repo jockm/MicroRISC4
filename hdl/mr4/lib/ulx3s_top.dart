@@ -39,6 +39,10 @@ class Ulx3sTop extends Module {
       memWords: 65536,
     ),
     int nocCores = 0,
+    NocTopology nocTopology = NocTopology.ring1d,
+    int meshCols = 0,
+    int meshRows = 0,
+    bool pipelineRouter = false,
     int workerMemWords = 2048,
     bool enableWorkerMathAccel = false,
     int mboxTrapVec = 0x0E,
@@ -460,6 +464,10 @@ class Ulx3sTop extends Module {
         numCores: nocCores,
         serverCoreId: 0,
         fifoDepth: effectiveConfig.nocFifoDepth,
+        topology: nocTopology,
+        meshCols: meshCols,
+        meshRows: meshRows,
+        pipelineRouter: pipelineRouter,
         name: 'ulx3s_noc_fabric',
       );
 

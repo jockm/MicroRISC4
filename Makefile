@@ -38,6 +38,10 @@ ULX3S_BLD              := $(BUILD_DIR)/ulx3s
 ULX3S_PROGRAM          ?= mr4src/asm/monitor.asm
 ULX3S_WORKER_PROGRAM   ?=
 ULX3S_NOC_CORES        ?= 0
+ULX3S_NOC_TOPOLOGY     ?= ring
+ULX3S_MESH_COLS        ?= 0
+ULX3S_MESH_ROWS        ?= 0
+ULX3S_PIPELINE_ROUTER  ?= 0
 ULX3S_SDRAM_CACHE      ?= 0
 ULX3S_CACHE_LINES      ?= 64
 ifeq ($(ULX3S_SDRAM_CACHE),1)
@@ -207,8 +211,8 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-xi test-asm sim debug \
-        generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
+        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-mesh2d test-xi test-asm sim debug \
+        generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh48 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \
@@ -378,6 +382,11 @@ test-fp16:
 	@$(PYTHON) tools/test_fp16.py
 	@$(DOT_CLEAN_CMD)
 
+test-mesh2d:
+	@echo "==> Running Track L 2D Mesh topology discovery, MR4OS ps, and mesh_heat suite..."
+	@$(PYTHON) tools/test_mesh2d.py
+	@$(DOT_CLEAN_CMD)
+
 test-xi:
 	@echo "==> Running Track H.1 xi + /WORK + BOOT.DO + cwd prompt test suite..."
 	@$(PYTHON) tools/test_xi.py
@@ -429,6 +438,10 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 		--mem-words "$(ULX3S_MEM_WORDS)" \
 		--worker-mem-words "$(ULX3S_WORKER_MEM_WORDS)" \
 		--noc-cores "$(ULX3S_NOC_CORES)" \
+		--noc-topology "$(ULX3S_NOC_TOPOLOGY)" \
+		$(if $(filter-out 0,$(ULX3S_MESH_COLS)),--mesh-cols "$(ULX3S_MESH_COLS)",) \
+		$(if $(filter-out 0,$(ULX3S_MESH_ROWS)),--mesh-rows "$(ULX3S_MESH_ROWS)",) \
+		$(if $(filter 1,$(ULX3S_PIPELINE_ROUTER)),--pipeline-router,) \
 		--noc-channels "$(ULX3S_NOC_CHANNELS)" \
 		--noc-fifo-depth "$(ULX3S_NOC_FIFO_DEPTH)" \
 		$(if $(filter 1,$(ULX3S_SDRAM_CACHE)),--sdram-cache --cache-lines "$(ULX3S_CACHE_LINES)",) \
@@ -465,6 +478,48 @@ ulx3s-mr4os:
 		ULX3S_ENABLE_SPI=1 \
 		ULX3S_ENABLE_MATH=all \
 		ULX3S_MEM_WORDS=65536 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
+ulx3s-mesh16-mr4os:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		ULX3S_NOC_CORES=16 \
+		ULX3S_NOC_TOPOLOGY=mesh \
+		ULX3S_MESH_COLS=4 \
+		ULX3S_MESH_ROWS=4 \
+		ULX3S_PIPELINE_ROUTER=1 \
+		ULX3S_SDRAM_CACHE=1 \
+		ULX3S_ENABLE_SPI=1 \
+		ULX3S_ENABLE_MATH=core0 \
+		ULX3S_MEM_WORDS=65536 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
+ulx3s-mesh32:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/stress_manycore_worker.asm \
+		ULX3S_NOC_CORES=32 \
+		ULX3S_NOC_TOPOLOGY=mesh \
+		ULX3S_MESH_COLS=8 \
+		ULX3S_MESH_ROWS=4 \
+		ULX3S_PIPELINE_ROUTER=0 \
+		ULX3S_MEM_WORDS=2048 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
+ulx3s-mesh40:
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/stress_manycore_worker.asm \
+		ULX3S_NOC_CORES=40 \
+		ULX3S_NOC_TOPOLOGY=mesh \
+		ULX3S_MESH_COLS=8 \
+		ULX3S_MESH_ROWS=5 \
+		ULX3S_PIPELINE_ROUTER=0 \
+		ULX3S_MEM_WORDS=2048 \
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 

@@ -18,28 +18,28 @@ Because every MicroRISC4 core is strictly **distributed-memory** (private local 
 ## 2. The Four-Tier "Mesh of Meshes" Hierarchy
 
 ```text
-Tier 0: MR4 Tile         1 core      (1 × 1)         4–8 KB SRAM    ~0.02 mm² @ 7nm
+Tier 0: MR4 Tile         1 core      (1 × 1)         4–8 KB L1 SRAM  + 128 KB DRAM   ~0.02 mm² @ 7nm
    │  (16 × 16 on-die 2D Mesh/Torus)
    ▼
-Tier 1: MR4 Node       256 cores    (16 × 16 tiles)  1–2 MB SRAM    ~8.4 mm² die @ 7nm
+Tier 1: MR4 Node       256 cores    (16 × 16 tiles)  1–2 MB L1 SRAM  +  32 MB DRAM   ~8.4 mm² die @ 7nm
    │  (16 × 16 off-chip SerDes/UCIe 2D Torus or Dragonfly)
    ▼
-Tier 2: MR4 Cluster  65,536 cores   (256 Nodes)     256–512 MB SRAM  Pocket / Paperback Board
+Tier 2: MR4 Cluster  65,536 cores   (256 Nodes)     256–512 MB SRAM  +   8 GB DRAM   Pocket / Paperback Board
    │  (256 Clusters via optical / backplane Dragonfly / 3D Torus)
    ▼
-Tier 3: Mega Cluster 16,777,216 cores (256 Clusters) 64–128 GB SRAM  Desktop Cube / Rack
+Tier 3: Mega Cluster 16,777,216 cores (256 Clusters) 64–128 GB SRAM  +   2 TB DRAM   Desktop Cube / Rack
 ```
 
 ### Scale & Extrapolated Silicon Projections (Anchored to Phase 3 7 nm ASAP7 Measurements)
 
 > *Baseline anchor:* Our verified Phase 3 7 nm ASAP7 `mr4_mesh16_top_asap7` (`4×4 = 16` tiles, `64 KB` SRAM) closed RTL-to-GDSII at **`0.52 mm²`**, **`911 MHz`** (`1.64 GHz` tile), and **`330 mW`** @ `0.77 V` (`20.5 mW`/tile). Under Phase 4 Track I (`1.5–2.0 GHz` pipelined router) or low-voltage DVFS (`0.55 V` efficiency mode, `~4–6 mW`/tile @ `800 MHz`):
 
-| Tier | Topology | Total Cores | Total Local SRAM | Est. Silicon / Form Factor (7 nm) | Est. Peak Throughput (`1.0 GHz` / `0.55 V` eff.) | Est. Power (DVFS `0.55 V` eff.) |
-| :--- | :--- | ---: | ---: | :--- | ---: | ---: |
-| **Tier 0: MR4 Tile** | 5-port XY Router | **1** | `4–8 KB` | `0.021 mm²` | `1.0 GIPS` | `~5 mW` |
-| **Tier 1: MR4 Node** | `16×16` 2D Mesh/Torus (1 die) | **256** | `1–2 MB` | **`~8.4 mm²`** (`2.1 × 4.0 mm` die) | **`256 GIPS`** (`0.25 TIPS`) | **`~1.5 W`** *(typ `~5 W` @ `0.77 V`)* |
-| **Tier 2: MR4 Cluster** | `16×16` Nodes (4× 64-Node chiplets / interposer or 4 stacked PCBs) | **65,536** | `256–512 MB` | **`~21.5 cm²`** silicon (pocket / paperback chassis) | **`65.5 TIPS`** | **`~100–350 W`** *(compact vapor-chamber / liquid)* |
-| **Tier 3: Mega Cluster** | `256` Clusters (Dragonfly / Optical Torus) | **16,777,216** | `64–128 GB` | `1–2` standard 42U racks (or desktop 16-Cluster mini-cube = `1M` cores!) | **`16.8 PIPS`** | `~25–85 kW` |
+| Tier | Topology | Total Cores | On-Die L1 SRAM | Full 64K-Word Backing DRAM | Est. Silicon / Form Factor (7 nm) | Est. Peak Throughput (`1.0 GHz` / `0.55 V` eff.) | Est. Power (DVFS `0.55 V` eff.) |
+| :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
+| **Tier 0: MR4 Tile** | 5-port XY Router | **1** | `4–8 KB` | **`128 KB`** (`64K` words) | `0.021 mm²` | `1.0 GIPS` | `~5 mW` |
+| **Tier 1: MR4 Node** | `16×16` 2D Mesh/Torus (1 die) | **256** | `1–2 MB` | **`32 MB`** (1× LPDDR4X/5 or HyperRAM) | **`~8.4 mm²`** (`2.1 × 4.0 mm` die) | **`256 GIPS`** (`0.25 TIPS`) | **`~1.5 W`** *(typ `~5 W` @ `0.77 V`)* |
+| **Tier 2: MR4 Cluster** | `16×16` Nodes (4× 64-Node chiplets / interposer or 4 stacked PCBs) | **65,536** | `256–512 MB` | **`8 GB`** (smartphone-class LPDDR5 / HBM2E) | **`~21.5 cm²`** silicon (pocket / paperback chassis) | **`65.5 TIPS`** | **`~100–350 W`** *(compact vapor-chamber / liquid)* |
+| **Tier 3: Mega Cluster** | `256` Clusters (Dragonfly / Optical Torus) | **16,777,216** | `64–128 GB` | **`2 TB`** (`256 × 8 GB` DRAM) | `1–2` standard 42U racks (or desktop 16-Cluster mini-cube = `1M` cores!) | **`16.8 PIPS`** | `~25–85 kW` |
 
 *(Note: At 130 nm `ihp-sg13g2`, 1 tile with `4 KB` real hard SRAM is `0.64 mm²`, so a single `10 × 10 mm` 130 nm shuttle reticle fits ~`100–128` tiles, and a `2×2` or `4×4` board of 130 nm chiplets makes an accessible real-silicon multi-Node demonstrator!)*
 
@@ -91,9 +91,38 @@ Beyond `65,536` cores, a flat single-word address is no longer enough. Rather th
 
 ---
 
-## 4. Interconnect Architecture: Bridging On-Die Meshes to Multi-Chip Clusters
+## 4. Full 64K-Word (`128 KB`) Private Memory Architecture per Core (L1 Cache + Backing DRAM)
 
-### 4.1 Node Perimeter Gateway Routers (Edge Concentration)
+**Design Guarantee:** Every single MicroRISC4 core — whether inside a 256-core Node, a 65,536-core Cluster, or a 16.7M-core Mega Cluster — retains access to its **full architectural 64K-word (`128 KB`, `0x0000–0xFFFF`) private address space**, preserving 100% binary compatibility with MR4OS, `worker_stub.asm` (`RSP = 0xFEFF`, `ASP = 0xFAFF`), `XI.PRG`, `ASM.PRG`, `ACT4C.PRG`, and all ACT4 userland apps.
+
+### 4.1 Why Full `128 KB` per Core Scales Effortlessly
+- **Per Tile (`1` core):** `65,536 words × 2 bytes = 128 KB`.
+- **Per Node (`256` cores):** `256 × 128 KB = 32 MB` exact!
+  - Physical DRAM address inside a Node is a simple concatenation with **zero page-table or TLB overhead**:
+    ```text
+    dram_word_addr[23:0] = { tile_id[7:0], cpu_word_addr[15:0] }  // 16M words = 32 MB
+    ```
+  - Because each tile owns a strictly disjoint `128 KB` partition in DRAM, **zero cross-core cache coherency protocol is needed** — just like our hardware-proven `SdramCacheCluster` (`hdl/mr4/lib/cache_controllers.dart`) on ULX3S-85F!
+- **Per Cluster (`65,536` cores):** `65,536 × 128 KB = 8 GB` total backing DRAM — equivalent to a single smartphone's LPDDR5 package or a single HBM2E stack!
+- **Per Mega Cluster (`16,777,216` cores):** `16,777,216 × 128 KB = 2 TB` total DRAM (`256 × 8 GB`), completely standard for a modern 1-rack system.
+
+### 4.2 Tile Memory Hierarchy & Perimeter Memory Controllers
+Each tile's on-die `4–8 KB` SRAM operates in **hybrid scratchpad + write-back L1 cache** mode (extending our existing `ICache` + `DCache` design):
+1. **Zero-Wait Local Low RAM (`0x0000–0x03FF` = `2 KB`):** Direct-mapped in tile SRAM (vectors, `RSP`/`ASP` fast area, `worker_stub`, hot scratchpad).
+2. **Write-Back L1 I/D-Cache (`2–6 KB` of tile SRAM, 8–16 word cache lines):** Absorbs `95–99.5%` of instruction fetches and data accesses to `0x0400–0xFFFF` at full core clock (`1–2+ GHz`).
+3. **Quadrant Perimeter DRAM Controllers (`N`, `S`, `E`, `W` edges of each Node):**
+   - Each of the 4 die edges hosts a lightweight memory gateway serving its nearest **`64`-core quadrant (`8 MB` slice)** over a dedicated mesh virtual channel **`VC_MEM`** (strictly separate from `VC_DATA` and `VC_CTRL` so DRAM refills can never deadlock against CSP traffic).
+   - Average L1-miss round-trip inside a Node is only **`~4` mesh hops** + DRAM latency.
+   - **Technology options per Node:**
+     - *Low-cost / PCB prototype:* 1× 16-bit **LPDDR4X** (`6.4–8.5 GB/s`, `256 MB–2 GB`) or 2–4× **Octal HyperRAM / PSRAM** (`1–2 GB/s`, ultra-low pin count!).
+     - *High-bandwidth Pocket Supercomputer:* 2–4× **LPDDR5 / LPDDR5X** channels (`50–100 GB/s`) or 2.5D-interposer **HBM2E/HBM3** (`400+ GB/s` shared across a 16-Node or 64-Node interposer!).
+4. **Bonus Bulk Shared-Storage Window:** Because modern LPDDR4X/LPDDR5 dies start at `256 MB–4 GB` (8×–128× larger than a Node's `32 MB` private core backing!), the surplus DRAM capacity per Node can optionally be exposed as a **Node-level bulk RAM disk / dataset store** via an MMIO DMA window (`0x0040+`) for huge weights, meshes, or in-memory FAT32 volumes.
+
+---
+
+## 5. Interconnect Architecture: Bridging On-Die Meshes to Multi-Chip Clusters
+
+### 5.1 Node Perimeter Gateway Routers (Edge Concentration)
 A `16×16` MR4 Node has `16` mesh links exiting each of its 4 edges (`64` perimeter ports total × ~`40` wires = `2,560` raw wires — far too many pins for a cheap package!).
 
 **Solution: 4-to-1 / 16-to-1 Edge Concentration + High-Speed SerDes / UCIe Links**
@@ -104,7 +133,7 @@ A `16×16` MR4 Node has `16` mesh links exiting each of its 4 edges (`64` perime
   - Off-chip links have multi-cycle flight time (`5–30` cycles), so simple 1-cycle `valid/ready` backpressure wastes link bandwidth.
   - Replace perimeter `ready` with **credit counters** (`8–16` flit credits per VC) returned asynchronously in reverse link frames, maintaining **100% full-duplex line rate**.
 
-### 4.2 Topology Trade-Offs by Tier
+### 5.2 Topology Trade-Offs by Tier
 
 | Tier | Recommended Topology | Diameter (Hops) | Deadlock Prevention | Why This Topology Wins |
 | :--- | :--- | :---: | :--- | :--- |
@@ -112,16 +141,16 @@ A `16×16` MR4 Node has `16` mesh links exiting each of its 4 edges (`64` perime
 | **Tier 2 (256-Node Cluster = 65K Cores)** | **16×16 2D Torus** *(4× 64-Node stacked boards)* or **4×4×16 3D Torus** | `16` Node hops (2D) / `12` Node hops (3D) | **2-VC Bubble / Dateline** + Escape VC | 3D Torus maps cleanly onto **4 stacked 8×8 Node PCBs** connected vertically by high-density mezzanine connectors — literally a **pocket cube**! |
 | **Tier 3 (256-Cluster Mega Cluster = 16M Cores)** | **Dragonfly** *(all-to-all local groups + optical global links)* | **`<= 3` optical hops** between ANY of 16M cores! | **2–3 VCs** (Minimal + Valiant UGAL adaptive routing) | Avoids long-cable cost of high-dimensional tori; minimizes expensive optical transceivers while delivering full global bisection bandwidth. |
 
-### 4.3 Preventing Deadlock Across Tiers
+### 5.3 Preventing Deadlock Across Tiers
 - **Rule 1 (Strict Hierarchical Acyclicity):** Route strictly `Cluster → Node → Tile` (never re-enter a higher tier once descending into a destination Node!).
 - **Rule 2 (Escape Virtual Channel):** Every Torus or adaptive Dragonfly router keeps **VC0 as a strictly ordered Escape VC** (dateline/bubble XY or minimal Dragonfly) so even under 100% saturation, packets can never deadlock.
 - **Rule 3 (Protocol-Level Request/Reply Separation):** Separate **Data FIFO (`VC_DATA`)** from **Priority Doorbell/MBOX (`VC_CTRL`)** across gateways so a core blocked trying to send data can STILL receive a Trap 14 control/kill/syscall doorbell!
 
 ---
 
-## 5. System Mechanics at 65,536+ Cores
+## 6. System Mechanics at 65,536+ Cores
 
-### 5.1 Hardware Spanning-Tree Boot Broadcast
+### 6.1 Hardware Spanning-Tree Boot Broadcast
 Loading a `4 KB` kernel into `65,536` cores sequentially over a single host UART/PCIe link would take `256 MB` of serial traffic.
 - **Hardware Multicast Wave (`MCAST` flag):**
   - When a Gateway or Tile receives a packet tagged `BOOT_MCAST`:
@@ -131,14 +160,14 @@ Loading a `4 KB` kernel into `65,536` cores sequentially over a single host UART
   - **Result:** All **65,536 cores** receive an identical `4 KB` SPMD kernel in **`~2,048` payload cycles + `~60` wave-propagation hops = `< 50 µs` @ 100 MHz**!
   - Individual per-core data shards (`scatter`) follow via parallel hierarchical trees.
 
-### 5.2 Hardware Barrier & Collective Reduction Tree
+### 6.2 Hardware Barrier & Collective Reduction Tree
 Software point-to-point barriers (`65,535` messages to Core 0) create massive hot-spot congestion.
 - **Recursive-Doubling / Tree Collectives:**
   - Each Node elects its local coordinator `(0, 0)` which aggregates all 256 local tiles via an 8-step binary tree inside the Node (`~24` cycles), then participates in an 8-step inter-Node binary tree across the 256-Node Cluster (`~200` cycles).
   - Optional **1-bit Hardware Wired-AND / Tree Barrier Pin** per Node edge completes a full **65,536-core global barrier in `< 100 ns`**!
   - Hardware/firmware collectives exposed in `lib/csp_cluster.a4`: `csp_barrier()`, `csp_bcast(root, val)`, `csp_allreduce_sum(val)`, `csp_allreduce_max(val)`.
 
-### 5.3 Yield, Fault Tolerance & Self-Healing Routing
+### 6.3 Yield, Fault Tolerance & Self-Healing Routing
 At `65,536` cores across `256` dies, manufacturing defects and soft errors are inevitable.
 1. **Die-Level Spare Column (`17×16` → `16×16` logical):** Adding 1 spare column (+6% area) with eFuse/configuration bypass fuses lets a Node with up to 16 faulty tiles remap cleanly to a perfect logical `16×16` grid — boosting wafer yield dramatically.
 2. **Cluster-Level Health Map & Bypass Routing:** During boot, each Node runs a 1 ms self-test (SRAM march + ALU + local mesh loopback) and reports a 16-word health bitmap upstream. Dead Nodes are marked in neighbors' 256-bit bypass tables, and Gateway routers deflect packets around dead Nodes via turn-model adaptive routing.
@@ -146,7 +175,7 @@ At `65,536` cores across `256` dies, manufacturing defects and soft errors are i
 
 ---
 
-## 6. Programming Model: Hierarchical CSP & SPMD ACT4
+## 7. Programming Model: Hierarchical CSP & SPMD ACT4
 
 Writing software for `65,536` cores must feel as joyful as writing a 4-core ACT4 program on ULX3S:
 
@@ -173,7 +202,7 @@ void main(void) {
 
 ---
 
-## 7. Phased Implementation Roadmap (Post-Phase 4)
+## 8. Phased Implementation Roadmap (Post-Phase 4)
 
 Each stage is independently verifiable in software/Verilator/FPGA long before taping out a single multi-chip board:
 

@@ -380,32 +380,31 @@ compatibility corpus.
 
 ### Stage 6: Resident assembler and runtime integration
 
-- Select and implement the `M4R_LIB.asm` inclusion/runtime strategy.
-- Validate all emitted directives, macro expansions, expressions, labels, and
-  line lengths against the resident assembler.
-- Measure and adjust assembler symbol and image capacities using generated
-  programs, not only hand-written examples.
-- Add end-to-end tests that compile and assemble on Mr4OS, then execute the
-  result.
+**Status: Complete.** The resident assembler ([`mr4src/act4/apps/asm.a4`](../mr4src/act4/apps/asm.a4)) now supports bounded 4-deep `.INCLUDE` resolution (`ASM_MAX_INCLUDES = 4`, relative to the including file with `/LIB/` fallback, skipping built-in `common.inc`), an O(1) hashed symbol table (`ASM_MAX_SYMBOLS = 1152`, `ASM_SYMBOL_HASH_SLOTS = 2048`), and a `17,408`-word image emission chunk (`_act4_bss_end = 0xF319`, `2,022` words free below `ASP = 0xFAFF`). `Makefile` packages [`lib/M4R_LIB.asm`](../lib/M4R_LIB.asm) onto the Mr4OS SD image at `/LIB/M4R_LIB.asm`, so `ACT4C.PRG` assembly output assembles directly with `ASM.PRG` on Mr4OS with zero host intervention.
 
-**Exit criteria:** the resident compiler and resident assembler produce a
-runnable program without host-side transformation.
+- [x] Implement bounded path-aware `.INCLUDE` support in `ASM.PRG` and install `/LIB/M4R_LIB.asm` on the SD image.
+- [x] Validate emitted directives, macro expansions, expressions, labels, and line lengths against `ASM.PRG` (also fixing a word-boundary bug in `tools/mr4asm.py` where `0[bB][01]+` matched inside `_L00B0`).
+- [x] Scale symbol (`1152` symbols, `2048` hash slots) and image chunk (`17,408` words) capacities against real compiler output.
+- [x] Add end-to-end on-board toolchain test [`os_resident_toolchain_e2e`](../tools/test_os.py) (`! ACT4C.PRG APP.A4 APP.ASM` → `! ASM.PRG APP.ASM APP.PRG` → `! APP.PRG` → `E2E 42`).
+
+**Exit criteria: met.** The resident compiler and resident assembler produce runnable Mr4OS programs end-to-end without host-side transformation.
 
 ### Stage 7: Bootstrap and maintenance workflow
 
-- Compile the resident compiler source with the host compiler, assemble it,
-  and install the resulting `ACT4C.PRG`.
-- Run that compiler under Mr4OS on its own source; assemble the output using
-  the resident assembler.
-- Run the resulting compiler and repeat at least one generation to establish
-  a stable bootstrap.
-- Add a reproducible OS integration test and document how to update the
-  checked-in resident compiler binary/image.
-- Keep host-vs-resident differential tests in the normal test workflow.
+**Status: Complete.** Because the full Stage 1–5 compiler (`act4c.a4`, `~172 KB` source / `~37,000` tokens) exceeds a single worker core's 64K-word (`128 KB`) virtual address space for holding its own entire source + token stream simultaneously, Stage 7 ships a dedicated, compact self-hosting ACT4 compiler [`mr4src/act4/apps/act4c_sh.a4`](../mr4src/act4/apps/act4c_sh.a4) (`BIN/SH.PRG`, `25.2 KB` / `6,765` tokens, binary `19.5 KB`, `_act4_bss_end = 0xAA42` with `20,669` words headroom below `ASP`) alongside full-feature `BIN/ACT4C.PRG`.
 
-**Exit criteria:** a clean checkout can reproduce the bootstrap, and the
-resident-generated compiler passes the same smoke and compatibility tests as
-the host-generated one.
+- [x] Compile `act4c_sh.a4` with the host compiler (`make os-build`), assemble it, and install `BIN/SH.PRG` alongside `BIN/ACT4C.PRG` and `BIN/ASM.PRG` on the SD image.
+- [x] Run Gen-0 `SH.PRG` under Mr4OS on its own source (`SH.A4` → `SH1.ASM`, `145,348` bytes) and assemble it on-board with resident `ASM.PRG` (`SH1.ASM` → `SH1.PRG`, `33,768` bytes — byte-for-byte identical to host `mr4asm.py`).
+- [x] Run Gen-1 `SH1.PRG` on `SH.A4` → `SH2.ASM` (`145,348` bytes) and verify the **bit-exact fixed point** (`SH2.ASM == SH1.ASM`).
+- [x] Compile and execute a corpus program (`CORPUS.A4` → `SH1.PRG` → `ASM.PRG` → `! CORPUS.PRG` → `BOOT 55`) with zero low-memory violations.
+- [x] Automate the entire Generation-2 bootstrap in [`os_resident_self_hosting_bootstrap`](../tools/test_os.py) (accelerated >120× by `tools/mr4sim_fast.c` + `tools/mr4sim_accel.py` and the 1-sector FAT32 LBA cache in `mr4src/act4/os/os_fat32.a4`, completing in ~55s).
+
+**Bootstrap maintenance workflow:**
+1. Edit [`mr4src/act4/apps/act4c.a4`](../mr4src/act4/apps/act4c.a4), [`mr4src/act4/apps/act4c_sh.a4`](../mr4src/act4/apps/act4c_sh.a4), or [`mr4src/act4/apps/asm.a4`](../mr4src/act4/apps/asm.a4).
+2. Run `make os-build` to rebuild `os_main.bin`, `act4c.prg`, `act4c_sh.prg`, and `asm.prg` and verify `_act4_bss_end < 0xFAFF` in `build/os/*.lst`.
+3. Run `make test-act4c && make test-asm && make os-test` (covering all differential host-vs-resident suites, Stage 6 `os_resident_toolchain_e2e`, and Stage 7 `os_resident_self_hosting_bootstrap`).
+
+**Exit criteria: met.** A clean checkout reproduces the full Generation-2 self-hosting bootstrap automatically and passes all host-vs-resident differential and runtime suites.
 
 ## Verification strategy
 

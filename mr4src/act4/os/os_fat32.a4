@@ -12,6 +12,9 @@ const u16 ATTR_ARCHIVE    = 0x0020;
 const u16 ATTR_LFN        = 0x000F;
 
 u16 sec_buf[256];                       // Shared 512-byte (256-word) sector buffer
+u16 sec_cache_valid  = 0;               // 1-sector LBA read/write cache on sec_buf
+u16 sec_cache_lba_lo = 0;
+u16 sec_cache_lba_hi = 0;
 
 // Mounted volume geometry (32-bit LBAs stored as hi/lo u16 pairs)
 u16 fat_lba_lo     = 0;
@@ -85,6 +88,33 @@ void wr_u16(u16 *buf, u16 off, u16 val) {
     setbyte(buf, off + 1, val >> 8);
 }
 
+// Cached 512-byte sector read into sec_buf (returns 0 = OK)
+u16 fat32_read_sec(u16 lba_hi, u16 lba_lo) {
+    if (sec_cache_valid != 0 && sec_cache_lba_lo == lba_lo && sec_cache_lba_hi == lba_hi) {
+        return 0;
+    }
+    sec_cache_valid = 0;
+    if (sd_read_sector(lba_hi, lba_lo, sec_buf) != 0) {
+        return 1;
+    }
+    sec_cache_lba_hi = lba_hi;
+    sec_cache_lba_lo = lba_lo;
+    sec_cache_valid  = 1;
+    return 0;
+}
+
+// Write sec_buf to SD and update 1-sector cache on success (returns 0 = OK)
+u16 fat32_write_sec(u16 lba_hi, u16 lba_lo) {
+    sec_cache_valid = 0;
+    if (sd_write_sector(lba_hi, lba_lo, sec_buf) != 0) {
+        return 1;
+    }
+    sec_cache_lba_hi = lba_hi;
+    sec_cache_lba_lo = lba_lo;
+    sec_cache_valid  = 1;
+    return 0;
+}
+
 // 32-bit add: (tmp32_hi:tmp32_lo) = (a_hi:a_lo) + (b_hi:b_lo)
 u16 tmp32_lo = 0;
 u16 tmp32_hi = 0;
@@ -123,7 +153,7 @@ u16 fat32_next_cluster(u16 clus_hi, u16 clus_lo) {
     u16 ent_off    = (clus_lo & 0x007F) << 2;
 
     add32(fat_lba_hi, fat_lba_lo, fat_sec_hi, fat_sec_lo);
-    if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+    if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
         return 1;
     }
 
@@ -151,18 +181,19 @@ u16 fat32_mount(void) {
     u16 s           = 0;
     u16 i           = 0;
 
+    sec_cache_valid = 0;
     if (sd_init() != 0) {
         return 1;
     }
     // Read Sector 0 (MBR)
-    if (sd_read_sector(0, 0, sec_buf) != 0) {
+    if (fat32_read_sec(0, 0) != 0) {
         return 2;
     }
     part_lba_lo = rd_u16(sec_buf, 454);
     part_lba_hi = rd_u16(sec_buf, 456);
 
     // Read FAT32 Volume Boot Record (BPB)
-    if (sd_read_sector(part_lba_hi, part_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(part_lba_hi, part_lba_lo) != 0) {
         return 3;
     }
 
@@ -329,7 +360,7 @@ u16 fat32_free_chain(u16 clus_hi, u16 clus_lo) {
         add32(fat_lba_hi, fat_lba_lo, fat_sec_hi, fat_sec_lo);
         cur_lba_hi = tmp32_hi;
         cur_lba_lo = tmp32_lo;
-        if (sd_read_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(cur_lba_hi, cur_lba_lo) != 0) {
             return 1;
         }
 
@@ -344,7 +375,7 @@ u16 fat32_free_chain(u16 clus_hi, u16 clus_lo) {
         // Write updated FAT sector to every FAT copy
         f_idx = 0;
         while (f_idx < fat_num_fats) {
-            if (sd_write_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+            if (fat32_write_sec(cur_lba_hi, cur_lba_lo) != 0) {
                 return 1;
             }
             add32(cur_lba_hi, cur_lba_lo, fat_sz_hi, fat_sz_lo);
@@ -375,7 +406,7 @@ u16 fat32_set_entry(u16 clus_hi, u16 clus_lo, u16 val_hi, u16 val_lo) {
     add32(fat_lba_hi, fat_lba_lo, fat_sec_hi, fat_sec_lo);
     cur_lba_hi = tmp32_hi;
     cur_lba_lo = tmp32_lo;
-    if (sd_read_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(cur_lba_hi, cur_lba_lo) != 0) {
         return 1;
     }
 
@@ -384,7 +415,7 @@ u16 fat32_set_entry(u16 clus_hi, u16 clus_lo, u16 val_hi, u16 val_lo) {
     wr_u16(sec_buf, ent_off + 2, hi_rsvd | (val_hi & 0x0FFF));
 
     while (f_idx < fat_num_fats) {
-        if (sd_write_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+        if (fat32_write_sec(cur_lba_hi, cur_lba_lo) != 0) {
             return 1;
         }
         add32(cur_lba_hi, cur_lba_lo, fat_sz_hi, fat_sz_lo);
@@ -421,7 +452,7 @@ u16 fat32_alloc_cluster(void) {
         add32(fat_lba_hi, fat_lba_lo, 0, sec);
         cur_lba_hi = tmp32_hi;
         cur_lba_lo = tmp32_lo;
-        if (sd_read_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(cur_lba_hi, cur_lba_lo) != 0) {
             return 1;
         }
 
@@ -444,7 +475,7 @@ u16 fat32_alloc_cluster(void) {
 
                 f_idx = 0;
                 while (f_idx < fat_num_fats) {
-                    if (sd_write_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+                    if (fat32_write_sec(cur_lba_hi, cur_lba_lo) != 0) {
                         return 1;
                     }
                     add32(cur_lba_hi, cur_lba_lo, fat_sz_hi, fat_sz_lo);
@@ -454,6 +485,7 @@ u16 fat32_alloc_cluster(void) {
                 }
 
                 // Zero all sectors in the newly allocated cluster
+                sec_cache_valid = 0;
                 w_idx = 0;
                 while (w_idx < 256) {
                     sec_buf[w_idx] = 0;
@@ -463,7 +495,7 @@ u16 fat32_alloc_cluster(void) {
                 while (s_idx < sec_per_clus) {
                     cluster_to_lba(alloc_hi, alloc_lo);
                     add32(tmp32_hi, tmp32_lo, 0, s_idx);
-                    if (sd_write_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+                    if (fat32_write_sec(tmp32_hi, tmp32_lo) != 0) {
                         return 1;
                     }
                     s_idx++;
@@ -505,7 +537,7 @@ u16 fat32_find_in_dir(u16 dir_hi, u16 dir_lo, u16 *name) {
             add32(tmp32_hi, tmp32_lo, 0, sec_idx);
             lba_hi = tmp32_hi;
             lba_lo = tmp32_lo;
-            if (sd_read_sector(lba_hi, lba_lo, sec_buf) != 0) {
+            if (fat32_read_sec(lba_hi, lba_lo) != 0) {
                 return 1;
             }
             off = 0;
@@ -563,7 +595,7 @@ u16 fat32_alloc_dir_slot(u16 dir_hi, u16 dir_lo) {
             add32(tmp32_hi, tmp32_lo, 0, sec_idx);
             lba_hi = tmp32_hi;
             lba_lo = tmp32_lo;
-            if (sd_read_sector(lba_hi, lba_lo, sec_buf) != 0) {
+            if (fat32_read_sec(lba_hi, lba_lo) != 0) {
                 return 1;
             }
             off = 0;
@@ -800,6 +832,9 @@ u16 fat32_opendir_root(u16 owner_core) {
 
 void fat32_close(u16 fd) {
     if (fd < FD_MAX) {
+        if (fds[fd].in_use != 0 && fds[fd].writable != 0) {
+            fat32_sync_dir_size(fd);
+        }
         fds[fd].in_use = 0;
     }
 }
@@ -808,6 +843,9 @@ void fat32_close_owner(u16 owner_core) {
     u16 fd = 0;
     while (fd < FD_MAX) {
         if (fds[fd].in_use != 0 && fds[fd].owner_core == owner_core) {
+            if (fds[fd].writable != 0) {
+                fat32_sync_dir_size(fd);
+            }
             fds[fd].in_use = 0;
         }
         fd++;
@@ -890,7 +928,7 @@ u16 fat32_read_bytes(u16 fd, u16 *dst_buf, u16 max_bytes) {
 
         cluster_to_lba(fds[fd].cur_clus_hi, fds[fd].cur_clus_lo);
         add32(tmp32_hi, tmp32_lo, 0, fds[fd].sec_in_clus);
-        if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+        if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
             break;
         }
 
@@ -949,7 +987,7 @@ u16 fat32_readdir(u16 fd, DirEntry *out) {
     while (true) {
         cluster_to_lba(fds[fd].cur_clus_hi, fds[fd].cur_clus_lo);
         add32(tmp32_hi, tmp32_lo, 0, fds[fd].sec_in_clus);
-        if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+        if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
             return 1;
         }
 
@@ -1009,7 +1047,7 @@ u16 fat32_read_next_sector(u16 fd) {
     }
     cluster_to_lba(fds[fd].cur_clus_hi, fds[fd].cur_clus_lo);
     add32(tmp32_hi, tmp32_lo, 0, fds[fd].sec_in_clus);
-    if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+    if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
         return 1;
     }
     fds[fd].sec_in_clus++;
@@ -1048,11 +1086,11 @@ u16 fat32_unlink(u16 *path) {
     lba_lo  = fat_ent_lba_lo;
     off     = fat_ent_off;
 
-    if (sd_read_sector(lba_hi, lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(lba_hi, lba_lo) != 0) {
         return 1;
     }
     setbyte(sec_buf, off, 0xE5);
-    if (sd_write_sector(lba_hi, lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(lba_hi, lba_lo) != 0) {
         return 1;
     }
     if (clus_hi != 0 || clus_lo >= 2) {
@@ -1066,12 +1104,12 @@ u16 fat32_unlink(u16 *path) {
 // Sync open writable FileHandle's size back to its parent directory entry on disk
 u16 fat32_sync_dir_size(u16 fd) {
     u16 off = fds[fd].dir_off;
-    if (sd_read_sector(fds[fd].dir_lba_hi, fds[fd].dir_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(fds[fd].dir_lba_hi, fds[fd].dir_lba_lo) != 0) {
         return 1;
     }
     wr_u16(sec_buf, off + 28, fds[fd].size_lo);
     wr_u16(sec_buf, off + 30, fds[fd].size_hi);
-    return sd_write_sector(fds[fd].dir_lba_hi, fds[fd].dir_lba_lo, sec_buf);
+    return fat32_write_sec(fds[fd].dir_lba_hi, fds[fd].dir_lba_lo);
 }
 
 // Create/truncate an 8.3 file (relative/absolute path) and open it for writing.
@@ -1130,11 +1168,11 @@ u16 fat32_open_write(u16 owner_core, u16 *path) {
         old_lba_hi  = fat_ent_lba_hi;
         old_lba_lo  = fat_ent_lba_lo;
         old_off     = fat_ent_off;
-        if (sd_read_sector(old_lba_hi, old_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(old_lba_hi, old_lba_lo) != 0) {
             return 0xFFFF;
         }
         setbyte(sec_buf, old_off, 0xE5);
-        if (sd_write_sector(old_lba_hi, old_lba_lo, sec_buf) != 0) {
+        if (fat32_write_sec(old_lba_hi, old_lba_lo) != 0) {
             return 0xFFFF;
         }
         if (old_clus_hi != 0 || old_clus_lo >= 2) {
@@ -1160,7 +1198,7 @@ u16 fat32_open_write(u16 owner_core, u16 *path) {
 
     // Populate the 32-byte directory entry on disk
     encode_83_name(fat_leaf_name, name11);
-    if (sd_read_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(dir_lba_hi, dir_lba_lo) != 0) {
         return 0xFFFF;
     }
     i = 0;
@@ -1176,7 +1214,7 @@ u16 fat32_open_write(u16 owner_core, u16 *path) {
     setbyte(sec_buf, dir_off + 11, ATTR_ARCHIVE);
     wr_u16(sec_buf, dir_off + 20, new_clus_hi);
     wr_u16(sec_buf, dir_off + 26, new_clus_lo);
-    if (sd_write_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(dir_lba_hi, dir_lba_lo) != 0) {
         return 0xFFFF;
     }
 
@@ -1225,7 +1263,7 @@ u16 fat32_write_bytes(u16 fd, u16 *src_buf, u16 byte_count) {
         add32(tmp32_hi, tmp32_lo, 0, fds[fd].sec_in_clus);
         cur_lba_hi = tmp32_hi;
         cur_lba_lo = tmp32_lo;
-        if (sd_read_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(cur_lba_hi, cur_lba_lo) != 0) {
             break;
         }
 
@@ -1241,7 +1279,7 @@ u16 fat32_write_bytes(u16 fd, u16 *src_buf, u16 byte_count) {
             }
         }
 
-        if (sd_write_sector(cur_lba_hi, cur_lba_lo, sec_buf) != 0) {
+        if (fat32_write_sec(cur_lba_hi, cur_lba_lo) != 0) {
             break;
         }
 
@@ -1274,7 +1312,6 @@ u16 fat32_write_bytes(u16 fd, u16 *src_buf, u16 byte_count) {
         fds[fd].size_hi = p_hi;
     }
 
-    fat32_sync_dir_size(fd);
     return written;
 }
 
@@ -1366,6 +1403,7 @@ u16 fat32_mkdir(u16 *path) {
     new_lo = tmp32_lo;
 
     // Build sector 0 of new directory: "." and ".." entries
+    sec_cache_valid = 0;
     i = 0;
     while (i < 256) {
         sec_buf[i] = 0;
@@ -1403,13 +1441,13 @@ u16 fat32_mkdir(u16 *path) {
     wr_u16(sec_buf, 32 + 26, dotdot_lo);
 
     cluster_to_lba(new_hi, new_lo);
-    if (sd_write_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+    if (fat32_write_sec(tmp32_hi, tmp32_lo) != 0) {
         return 1;
     }
 
     // Write the 32-byte directory entry in the parent directory
     encode_83_name(fat_leaf_name, name11);
-    if (sd_read_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(dir_lba_hi, dir_lba_lo) != 0) {
         return 1;
     }
     i = 0;
@@ -1425,7 +1463,7 @@ u16 fat32_mkdir(u16 *path) {
     setbyte(sec_buf, dir_off + 11, ATTR_DIRECTORY);
     wr_u16(sec_buf, dir_off + 20, new_hi);
     wr_u16(sec_buf, dir_off + 26, new_lo);
-    if (sd_write_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(dir_lba_hi, dir_lba_lo) != 0) {
         return 1;
     }
     return 0;
@@ -1485,7 +1523,7 @@ u16 fat32_rmdir(u16 *path) {
         while (sec_idx < sec_per_clus && done == 0) {
             cluster_to_lba(scan_hi, scan_lo);
             add32(tmp32_hi, tmp32_lo, 0, sec_idx);
-            if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+            if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
                 return 1;
             }
             off = 0;
@@ -1517,11 +1555,11 @@ u16 fat32_rmdir(u16 *path) {
     }
 
     // Mark parent entry deleted and free directory cluster chain
-    if (sd_read_sector(parent_lba_hi, parent_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(parent_lba_hi, parent_lba_lo) != 0) {
         return 1;
     }
     setbyte(sec_buf, parent_off, 0xE5);
-    if (sd_write_sector(parent_lba_hi, parent_lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(parent_lba_hi, parent_lba_lo) != 0) {
         return 1;
     }
     if (target_hi != 0 || target_lo >= 2) {
@@ -1717,12 +1755,12 @@ u16 fat32_open_append(u16 owner_core, u16 *path) {
         }
         cur_hi = tmp32_hi;
         cur_lo = tmp32_lo;
-        if (sd_read_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(dir_lba_hi, dir_lba_lo) != 0) {
             return 0xFFFF;
         }
         wr_u16(sec_buf, dir_off + 20, cur_hi);
         wr_u16(sec_buf, dir_off + 26, cur_lo);
-        if (sd_write_sector(dir_lba_hi, dir_lba_lo, sec_buf) != 0) {
+        if (fat32_write_sec(dir_lba_hi, dir_lba_lo) != 0) {
             return 0xFFFF;
         }
     }
@@ -1852,7 +1890,7 @@ u16 fat32_rename(u16 *src_path, u16 *dst_path) {
 
     // Write new 32-byte directory entry at destination
     encode_83_name(fat_leaf_name, name11);
-    if (sd_read_sector(dst_lba_hi, dst_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(dst_lba_hi, dst_lba_lo) != 0) {
         return 1;
     }
     i = 0;
@@ -1870,16 +1908,16 @@ u16 fat32_rename(u16 *src_path, u16 *dst_path) {
     wr_u16(sec_buf, dst_off + 26, src_clus_lo);
     wr_u16(sec_buf, dst_off + 28, src_size_lo);
     wr_u16(sec_buf, dst_off + 30, src_size_hi);
-    if (sd_write_sector(dst_lba_hi, dst_lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(dst_lba_hi, dst_lba_lo) != 0) {
         return 1;
     }
 
     // Delete old directory entry
-    if (sd_read_sector(src_lba_hi, src_lba_lo, sec_buf) != 0) {
+    if (fat32_read_sec(src_lba_hi, src_lba_lo) != 0) {
         return 1;
     }
     setbyte(sec_buf, src_off, 0xE5);
-    if (sd_write_sector(src_lba_hi, src_lba_lo, sec_buf) != 0) {
+    if (fat32_write_sec(src_lba_hi, src_lba_lo) != 0) {
         return 1;
     }
 
@@ -1888,7 +1926,7 @@ u16 fat32_rename(u16 *src_path, u16 *dst_path) {
         cluster_to_lba(src_clus_hi, src_clus_lo);
         src_lba_hi = tmp32_hi;
         src_lba_lo = tmp32_lo;
-        if (sd_read_sector(src_lba_hi, src_lba_lo, sec_buf) != 0) {
+        if (fat32_read_sec(src_lba_hi, src_lba_lo) != 0) {
             return 1;
         }
         if (dst_par_hi == root_clus_hi && dst_par_lo == root_clus_lo) {
@@ -1900,7 +1938,7 @@ u16 fat32_rename(u16 *src_path, u16 *dst_path) {
         }
         wr_u16(sec_buf, 32 + 20, dotdot_hi);
         wr_u16(sec_buf, 32 + 26, dotdot_lo);
-        if (sd_write_sector(src_lba_hi, src_lba_lo, sec_buf) != 0) {
+        if (fat32_write_sec(src_lba_hi, src_lba_lo) != 0) {
             return 1;
         }
     }
@@ -1959,7 +1997,7 @@ u16 fat32_find_clus_in_dir(u16 dir_hi, u16 dir_lo, u16 want_hi, u16 want_lo, u16
         while (sec_idx < sec_per_clus) {
             cluster_to_lba(scan_hi, scan_lo);
             add32(tmp32_hi, tmp32_lo, 0, sec_idx);
-            if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+            if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
                 return 1;
             }
             off = 0;
@@ -2088,7 +2126,7 @@ u16 fat32_df(void) {
 
     while (rem > 0 && sec < fat_sz_lo) {
         add32(fat_lba_hi, fat_lba_lo, 0, sec);
-        if (sd_read_sector(tmp32_hi, tmp32_lo, sec_buf) != 0) {
+        if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
             return 1;
         }
         w = 0;

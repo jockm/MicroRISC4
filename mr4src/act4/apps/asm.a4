@@ -4,15 +4,25 @@ import "sys.a4";
 
 const u16 ASM_LINE_BYTES = 128;
 const u16 ASM_NAME_BYTES = 32;
-const u16 ASM_MAX_SYMBOLS = 384;
+const u16 ASM_PATH_BYTES = 64;
+const u16 ASM_MAX_SYMBOLS = 1152;
+const u16 ASM_SYMBOL_HASH_SLOTS = 2048;
 const u16 ASM_READ_WORDS = 64;
-const u16 ASM_CHUNK_WORDS = 8192;
+const u16 ASM_MAX_INCLUDES = 4;
+const u16 ASM_CHUNK_WORDS = 17408;
 const u16 ASM_EXPR_DEPTH = 48;
 
 u16 asm_args[32];
-u16 asm_input_path[32];
-u16 asm_output_path[32];
-u16 asm_read_buf[ASM_READ_WORDS];
+u16 asm_input_path[ASM_PATH_BYTES >> 1];
+u16 asm_output_path[ASM_PATH_BYTES >> 1];
+u16 asm_inc_cand[ASM_PATH_BYTES >> 1];
+u16 asm_inc_fd[ASM_MAX_INCLUDES];
+u16 asm_inc_rpos[ASM_MAX_INCLUDES];
+u16 asm_inc_rend[ASM_MAX_INCLUDES];
+u16 asm_inc_reof[ASM_MAX_INCLUDES];
+u16 asm_inc_line[ASM_MAX_INCLUDES];
+u16 asm_inc_buf[ASM_MAX_INCLUDES * ASM_READ_WORDS];
+u16 asm_inc_paths[ASM_MAX_INCLUDES * (ASM_PATH_BYTES >> 1)];
 u16 asm_line[ASM_LINE_BYTES >> 1];
 u16 asm_token[ASM_NAME_BYTES >> 1];
 u16 asm_mnemonic[ASM_NAME_BYTES >> 1];
@@ -20,6 +30,7 @@ u16 asm_operands[ASM_LINE_BYTES >> 1];
 u16 asm_macro_args[4 * (ASM_LINE_BYTES >> 1)];
 u16 asm_symbol_names[ASM_MAX_SYMBOLS * (ASM_NAME_BYTES >> 1)];
 u16 asm_symbol_values[ASM_MAX_SYMBOLS];
+u16 asm_symbol_slots[ASM_SYMBOL_HASH_SLOTS];
 u16 asm_image[ASM_CHUNK_WORDS];
 u16 asm_write_buf[ASM_READ_WORDS];
 u16 asm_expr_values[ASM_EXPR_DEPTH];
@@ -38,14 +49,10 @@ u16 asm_max_addr = 0;
 u16 asm_has_output = 0;
 u16 asm_chunk_base = 0;
 u16 asm_chunk_count = 0;
-u16 asm_source_fd = 0;
+u16 asm_inc_depth = 0;
 u16 asm_output_fd = 0;
-u16 asm_source_open = 0;
 u16 asm_output_open = 0;
 u16 asm_read_words = 0;
-u16 asm_read_pos = 0;
-u16 asm_read_end = 0;
-u16 asm_read_eof = 0;
 u16 asm_error = 0;
 u16 asm_error_line = 0;
 u16 *asm_error_text = 0;
@@ -72,10 +79,18 @@ u16 asm_equal_ci(u16 *a, u16 *b) {
     u16 ca = 0;
     u16 cb = 0;
     while (true) {
-        ca = asm_upper(getbyte(a, i));
-        cb = asm_upper(getbyte(b, i));
+        ca = getbyte(a, i);
+        cb = getbyte(b, i);
         if (ca != cb) {
-            return 0;
+            if (ca >= 97 && ca <= 122) {
+                ca -= 32;
+            }
+            if (cb >= 97 && cb <= 122) {
+                cb -= 32;
+            }
+            if (ca != cb) {
+                return 0;
+            }
         }
         if (ca == 0) {
             return 1;
@@ -183,13 +198,35 @@ u16 *asm_symbol_name(u16 index) {
     return &asm_symbol_names[index * (ASM_NAME_BYTES >> 1)];
 }
 
-u16 asm_symbol_find(u16 *name) {
+u16 asm_hash_ci(u16 *name) {
     u16 i = 0;
-    while (i < asm_symbol_count) {
-        if (asm_equal_ci(asm_symbol_name(i), name) == 1) {
-            return i;
+    u16 h = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(name, i);
+        if (ch == 0) {
+            return h;
         }
+        h = h + h + h + asm_upper(ch);
         i++;
+    }
+    return h;
+}
+
+u16 asm_symbol_find(u16 *name) {
+    u16 slot = asm_hash_ci(name) & (ASM_SYMBOL_HASH_SLOTS - 1);
+    u16 probe = 0;
+    u16 idx = 0;
+    while (probe < ASM_SYMBOL_HASH_SLOTS) {
+        idx = asm_symbol_slots[slot];
+        if (idx == 0xFFFF) {
+            return 0xFFFF;
+        }
+        if (asm_equal_ci(asm_symbol_name(idx), name) == 1) {
+            return idx;
+        }
+        slot = (slot + 1) & (ASM_SYMBOL_HASH_SLOTS - 1);
+        probe++;
     }
     return 0xFFFF;
 }
@@ -203,21 +240,32 @@ void asm_fail(u16 *message) {
 }
 
 void asm_symbol_set(u16 *name, u16 value, u16 replace) {
-    u16 index = asm_symbol_find(name);
-    if (index != 0xFFFF) {
-        if (replace == 0) {
-            asm_fail("duplicate symbol");
+    u16 slot = asm_hash_ci(name) & (ASM_SYMBOL_HASH_SLOTS - 1);
+    u16 probe = 0;
+    u16 idx = 0;
+    while (probe < ASM_SYMBOL_HASH_SLOTS) {
+        idx = asm_symbol_slots[slot];
+        if (idx == 0xFFFF) {
+            break;
+        }
+        if (asm_equal_ci(asm_symbol_name(idx), name) == 1) {
+            if (replace == 0) {
+                asm_fail("duplicate symbol");
+                return;
+            }
+            asm_symbol_values[idx] = value;
             return;
         }
-        asm_symbol_values[index] = value;
-        return;
+        slot = (slot + 1) & (ASM_SYMBOL_HASH_SLOTS - 1);
+        probe++;
     }
-    if (asm_symbol_count >= ASM_MAX_SYMBOLS) {
+    if (asm_symbol_count >= ASM_MAX_SYMBOLS || probe >= ASM_SYMBOL_HASH_SLOTS) {
         asm_fail("symbol table full");
         return;
     }
     asm_upper_copy(asm_symbol_name(asm_symbol_count), name, ASM_NAME_BYTES);
     asm_symbol_values[asm_symbol_count] = value;
+    asm_symbol_slots[slot] = asm_symbol_count;
     asm_symbol_count++;
 }
 
@@ -1321,20 +1369,23 @@ void asm_process_directive(u16 *mnemonic, u16 *operands) {
     }
     if (asm_equal_ci(mnemonic, ".INCLUDE") == 1) {
         i = 0;
-        while (getbyte(operands, i) != 34 && getbyte(operands, i) != 0) {
+        while (getbyte(operands, i) != 34 && getbyte(operands, i) != 39
+               && getbyte(operands, i) != 0) {
             i++;
         }
-        if (getbyte(operands, i) != 34) {
-            asm_fail(".INCLUDE only accepts common.inc");
+        ch = getbyte(operands, i);
+        if (ch != 34 && ch != 39) {
+            asm_fail(".INCLUDE expects a quoted path");
             return;
         }
         i++;
+        pos = i;
         start = i;
-        while (getbyte(operands, i) != 34 && getbyte(operands, i) != 0) {
+        while (getbyte(operands, i) != ch && getbyte(operands, i) != 0) {
             i++;
         }
-        if (getbyte(operands, i) != 34) {
-            asm_fail(".INCLUDE only accepts common.inc");
+        if (getbyte(operands, i) != ch) {
+            asm_fail("unterminated .INCLUDE path");
             return;
         }
         end = i;
@@ -1346,9 +1397,15 @@ void asm_process_directive(u16 *mnemonic, u16 *operands) {
             j++;
         }
         asm_copy_range(asm_token, operands, start, end, ASM_NAME_BYTES);
-        if (asm_equal_ci(asm_token, "common.inc") != 1) {
-            asm_fail("general .INCLUDE preprocessing is not supported");
+        if (asm_equal_ci(asm_token, "common.inc") == 1) {
+            return;
         }
+        if (end - pos >= ASM_PATH_BYTES) {
+            asm_fail(".INCLUDE path too long");
+            return;
+        }
+        asm_copy_range(asm_inc_cand, operands, pos, end, ASM_PATH_BYTES);
+        asm_push_include(asm_inc_cand);
         return;
     }
     if (asm_equal_ci(mnemonic, ".MACRO") == 1 ||
@@ -1445,33 +1502,51 @@ void asm_format_macro_label(u16 *prefix, u16 tag, u16 *out) {
 }
 
 u16 asm_is_macro(u16 *mnemonic) {
-    return asm_equal_ci(mnemonic, "GET_CPUID") ||
-           asm_equal_ci(mnemonic, "FIFO_POP") ||
-           asm_equal_ci(mnemonic, "FIFO_PUSH") ||
-           asm_equal_ci(mnemonic, "TRIGGER_TRAP") ||
-           asm_equal_ci(mnemonic, "START_PROGRAM") ||
-           asm_equal_ci(mnemonic, "SWAP") ||
-           asm_equal_ci(mnemonic, "LOAD16") ||
-           asm_equal_ci(mnemonic, "LD0") ||
-           asm_equal_ci(mnemonic, "NOT") ||
-           asm_equal_ci(mnemonic, "NEG") ||
-           asm_equal_ci(mnemonic, "XCHGALL") ||
-           asm_equal_ci(mnemonic, "SAVEALL") ||
-           asm_equal_ci(mnemonic, "LOADALL") ||
-           asm_equal_ci(mnemonic, "STPUSH") ||
-           asm_equal_ci(mnemonic, "STPOP") ||
-           asm_equal_ci(mnemonic, "RPUSH") ||
-           asm_equal_ci(mnemonic, "RPOP") ||
-           asm_equal_ci(mnemonic, "APUSH") ||
-           asm_equal_ci(mnemonic, "APOP") ||
-           asm_equal_ci(mnemonic, "PUSHALL") ||
-           asm_equal_ci(mnemonic, "POPALL") ||
-           asm_equal_ci(mnemonic, "RCALL") ||
-           asm_equal_ci(mnemonic, "RRET") ||
-           asm_equal_ci(mnemonic, "BYTE_GET_LO") ||
-           asm_equal_ci(mnemonic, "BYTE_GET_HI") ||
-           asm_equal_ci(mnemonic, "BYTE_SET_LO") ||
-           asm_equal_ci(mnemonic, "BYTE_SET_HI");
+    u16 c0 = asm_upper(getbyte(mnemonic, 0));
+    if (c0 == 76) {
+        return asm_equal_ci(mnemonic, "LOAD16") ||
+               asm_equal_ci(mnemonic, "LD0") ||
+               asm_equal_ci(mnemonic, "LOADALL");
+    }
+    if (c0 == 82) {
+        return asm_equal_ci(mnemonic, "RCALL") ||
+               asm_equal_ci(mnemonic, "RPUSH") ||
+               asm_equal_ci(mnemonic, "RPOP") ||
+               asm_equal_ci(mnemonic, "RRET");
+    }
+    if (c0 == 65) {
+        return asm_equal_ci(mnemonic, "APUSH") ||
+               asm_equal_ci(mnemonic, "APOP");
+    }
+    if (c0 == 66) {
+        return asm_equal_ci(mnemonic, "BYTE_GET_LO") ||
+               asm_equal_ci(mnemonic, "BYTE_GET_HI") ||
+               asm_equal_ci(mnemonic, "BYTE_SET_LO") ||
+               asm_equal_ci(mnemonic, "BYTE_SET_HI");
+    }
+    if (c0 == 83) {
+        return asm_equal_ci(mnemonic, "SWAP") ||
+               asm_equal_ci(mnemonic, "START_PROGRAM") ||
+               asm_equal_ci(mnemonic, "SAVEALL") ||
+               asm_equal_ci(mnemonic, "STPUSH") ||
+               asm_equal_ci(mnemonic, "STPOP");
+    }
+    if (c0 == 78) {
+        return asm_equal_ci(mnemonic, "NOT") ||
+               asm_equal_ci(mnemonic, "NEG");
+    }
+    if (c0 == 80) {
+        return asm_equal_ci(mnemonic, "PUSHALL") ||
+               asm_equal_ci(mnemonic, "POPALL");
+    }
+    if (c0 == 88) { return asm_equal_ci(mnemonic, "XCHGALL"); }
+    if (c0 == 71) { return asm_equal_ci(mnemonic, "GET_CPUID"); }
+    if (c0 == 70) {
+        return asm_equal_ci(mnemonic, "FIFO_POP") ||
+               asm_equal_ci(mnemonic, "FIFO_PUSH");
+    }
+    if (c0 == 84) { return asm_equal_ci(mnemonic, "TRIGGER_TRAP"); }
+    return 0;
 }
 
 u16 asm_macro_arg_total(u16 minimum, u16 maximum) {
@@ -1645,46 +1720,155 @@ void asm_process_line(u16 *text) {
         ch = getbyte(asm_line, 0);
     }
 
-u16 asm_read_char(void) {
-        u16 status = 0;
-        u16 ch = 0;
-        if (asm_read_eof != 0) {
-            return 0xFFFF;
+u16 *asm_inc_buf_ptr(u16 frame) {
+    return &asm_inc_buf[frame * ASM_READ_WORDS];
 }
-        if (asm_read_pos >= asm_read_end) {
-            status = sys_read(asm_source_fd, asm_read_buf, ASM_READ_WORDS,
-                              &asm_read_words);
-            if (status == 3 || asm_read_words == 0) {
-                asm_read_eof = 1;
-                return 0xFFFF;
-            }
-            if (status != 0) {
-                asm_fail("source read failed");
-                return 0xFFFF;
-            }
-            asm_read_pos = 0;
-            asm_read_end = asm_read_words << 1;
+
+u16 *asm_inc_path_ptr(u16 frame) {
+    return &asm_inc_paths[frame * (ASM_PATH_BYTES >> 1)];
+}
+
+u16 asm_open_frame(u16 *path) {
+    u16 fd = 0;
+    u16 frame = asm_inc_depth;
+    if (frame >= ASM_MAX_INCLUDES) {
+        asm_fail(".INCLUDE nesting limit exceeded");
+        return 0;
+    }
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        return 0;
+    }
+    asm_inc_fd[frame] = fd;
+    asm_inc_rpos[frame] = 0;
+    asm_inc_rend[frame] = 0;
+    asm_inc_reof[frame] = 0;
+    asm_inc_line[frame] = 0;
+    asm_copy(asm_inc_path_ptr(frame), path, ASM_PATH_BYTES);
+    asm_inc_depth++;
+    return 1;
+}
+
+void asm_push_include(u16 *rel_path) {
+    u16 prefix_len = 0;
+    u16 rel_len = 0;
+    u16 i = 0;
+    u16 *parent = 0;
+    u16 *dst = 0;
+    if (asm_inc_depth >= ASM_MAX_INCLUDES) {
+        asm_fail(".INCLUDE nesting limit exceeded");
+        return;
+    }
+    if (getbyte(rel_path, 0) == 47) {
+        if (asm_open_frame(rel_path) == 0) {
+            asm_fail("cannot open included file");
         }
-        ch = getbyte(asm_read_buf, asm_read_pos);
-        asm_read_pos++;
-        if (ch == 0) {
-            asm_read_eof = 1;
+        return;
+    }
+    while (getbyte(rel_path, rel_len) != 0) {
+        rel_len++;
+    }
+    dst = asm_inc_path_ptr(asm_inc_depth);
+    if (asm_inc_depth != 0) {
+        parent = asm_inc_path_ptr(asm_inc_depth - 1);
+        i = 0;
+        while (getbyte(parent, i) != 0) {
+            if (getbyte(parent, i) == 47) {
+                prefix_len = i + 1;
+            }
+            i++;
+        }
+    }
+    if (prefix_len + rel_len < ASM_PATH_BYTES) {
+        i = 0;
+        while (i < prefix_len) {
+            setbyte(dst, i, getbyte(parent, i));
+            i++;
+        }
+        i = 0;
+        while (i < rel_len) {
+            setbyte(dst, prefix_len + i, getbyte(rel_path, i));
+            i++;
+        }
+        setbyte(dst, prefix_len + rel_len, 0);
+        if (asm_open_frame(dst) != 0) {
+            return;
+        }
+    }
+    if (5 + rel_len < ASM_PATH_BYTES) {
+        asm_copy(dst, "/LIB/", ASM_PATH_BYTES);
+        i = 0;
+        while (i < rel_len) {
+            setbyte(dst, 5 + i, getbyte(rel_path, i));
+            i++;
+        }
+        setbyte(dst, 5 + rel_len, 0);
+        if (asm_open_frame(dst) != 0) {
+            return;
+        }
+    }
+    asm_fail("cannot open included file");
+}
+
+void asm_close_all_frames(void) {
+    while (asm_inc_depth != 0) {
+        asm_inc_depth--;
+        sys_close(asm_inc_fd[asm_inc_depth]);
+    }
+}
+
+u16 asm_read_char(void) {
+    u16 frame = 0;
+    u16 status = 0;
+    u16 ch = 0;
+    u16 *buf = 0;
+    if (asm_inc_depth == 0) {
+        return 0xFFFF;
+    }
+    frame = asm_inc_depth - 1;
+    if (asm_inc_reof[frame] != 0) {
+        return 0xFFFF;
+    }
+    buf = asm_inc_buf_ptr(frame);
+    if (asm_inc_rpos[frame] >= asm_inc_rend[frame]) {
+        status = sys_read(asm_inc_fd[frame], buf, ASM_READ_WORDS,
+                          &asm_read_words);
+        if (status == 3 || asm_read_words == 0) {
+            asm_inc_reof[frame] = 1;
             return 0xFFFF;
         }
-        return ch;
+        if (status != 0) {
+            asm_fail("source read failed");
+            return 0xFFFF;
+        }
+        asm_inc_rpos[frame] = 0;
+        asm_inc_rend[frame] = asm_read_words << 1;
     }
+    ch = getbyte(buf, asm_inc_rpos[frame]);
+    asm_inc_rpos[frame]++;
+    if (ch == 0) {
+        asm_inc_reof[frame] = 1;
+        return 0xFFFF;
+    }
+    return ch;
+}
 
 u16 asm_read_line(void) {
-        u16 length = 0;
-        u16 ch = 0;
-        u16 eof = 0;
+    u16 length = 0;
+    u16 raw_len = 0;
+    u16 in_comment = 0;
+    u16 ch = 0;
+    u16 eof = 0;
+    u16 frame = 0;
+    while (asm_inc_depth != 0) {
+        frame = asm_inc_depth - 1;
+        length = 0;
+        raw_len = 0;
+        in_comment = 0;
+        eof = 0;
         while (true) {
             ch = asm_read_char();
             if (ch == 0xFFFF) {
                 eof = 1;
-                if (length == 0) {
-                    return 0;
-}
                 break;
             }
             if (ch == 10) {
@@ -1693,57 +1877,70 @@ u16 asm_read_line(void) {
             if (ch == 13) {
                 continue;
             }
-            if (length >= ASM_LINE_BYTES - 1) {
+            if (raw_len >= ASM_LINE_BYTES - 1) {
                 asm_fail("source line exceeds 127 bytes");
                 return 0;
+            }
+            raw_len++;
+            if (in_comment != 0) {
+                continue;
+            }
+            if (length == 0) {
+                if (ch == 32 || ch == 9) {
+                    continue;
+                }
+                if (ch == 59) {
+                    in_comment = 1;
+                    continue;
+                }
             }
             setbyte(asm_line, length, ch);
             length++;
         }
-        setbyte(asm_line, length, 0);
-        asm_line_no++;
-        asm_process_line(asm_line);
+        if (eof != 0 && raw_len == 0) {
+            asm_inc_depth--;
+            sys_close(asm_inc_fd[asm_inc_depth]);
+            continue;
+        }
+        asm_inc_line[frame]++;
+        asm_line_no = asm_inc_line[frame];
         if (eof != 0) {
-            asm_read_eof = 1;
+            asm_inc_reof[frame] = 1;
+        }
+        if (length != 0) {
+            setbyte(asm_line, length, 0);
+            asm_process_line(asm_line);
         }
         return 1;
     }
-
-void asm_reset_reader(void) {
-        asm_read_pos = 0;
-        asm_read_end = 0;
-        asm_read_eof = 0;
-        asm_line_no = 0;
-        asm_macro_id = 0;
+    return 0;
 }
-
-u16 asm_open_source(void) {
-        if (sys_open(asm_input_path, O_RDONLY, &asm_source_fd) != 0) {
-            asm_fail("cannot open source file");
-            return 0;
-}
-        asm_source_open = 1;
-        asm_reset_reader();
-        return 1;
-    }
 
 void asm_process_source(void) {
-        u16 result = 0;
-        if (asm_open_source() == 0) {
-            return;
-}
-        while (asm_error == 0) {
-            result = asm_read_line();
-            if (result == 0) {
-                break;
-            }
-        }
-        sys_close(asm_source_fd);
-        asm_source_open = 0;
+    u16 result = 0;
+    asm_inc_depth = 0;
+    asm_line_no = 0;
+    asm_macro_id = 0;
+    if (asm_open_frame(asm_input_path) == 0) {
+        asm_fail("cannot open source file");
+        return;
     }
+    while (asm_error == 0) {
+        result = asm_read_line();
+        if (result == 0) {
+            break;
+        }
+    }
+    asm_close_all_frames();
+}
 
 void asm_seed_symbols(void) {
-        asm_symbol_count = 0;
+    u16 i = 0;
+    asm_symbol_count = 0;
+    while (i < ASM_SYMBOL_HASH_SLOTS) {
+        asm_symbol_slots[i] = 0xFFFF;
+        i++;
+    }
         asm_symbol_set("TRAP_BASE", 0x0100, 1);
         asm_symbol_set("CPUID_ADDR", 0x000D, 1);
         asm_symbol_set("CPUID", 0x000D, 1);
@@ -1971,7 +2168,25 @@ void asm_expand_macro_body(u16 *mnemonic) {
     u16 value1 = 0;
     u16 reg0 = 0;
     asm_macro_id++;
-    if (asm_equal_ci(mnemonic, "GET_CPUID") == 1) {
+    if (asm_equal_ci(mnemonic, "LOAD16") == 1) {
+        asm_macro_load16(a0, a1);
+    } else if (asm_equal_ci(mnemonic, "RCALL") == 1) {
+        asm_macro_load16("R0", a0);
+        asm_ins2("LINK", "R0", "R0");
+    } else if (asm_equal_ci(mnemonic, "LD0") == 1) {
+        asm_ins2("XOR", a0, a0);
+    } else if (asm_equal_ci(mnemonic, "RPUSH") == 1) {
+        asm_macro_stpush("4", a0);
+    } else if (asm_equal_ci(mnemonic, "RPOP") == 1) {
+        asm_macro_stpop("4", a0);
+    } else if (asm_equal_ci(mnemonic, "APUSH") == 1) {
+        asm_macro_stpush("5", a0);
+    } else if (asm_equal_ci(mnemonic, "APOP") == 1) {
+        asm_macro_stpop("5", a0);
+    } else if (asm_equal_ci(mnemonic, "RRET") == 1) {
+        asm_macro_stpop("4", "R0");
+        asm_ins1("JMP", "R0");
+    } else if (asm_equal_ci(mnemonic, "GET_CPUID") == 1) {
         asm_ins2("LD", "R0", "13");
         asm_ins2("LD", a0, "(R0)");
     } else if (asm_equal_ci(mnemonic, "FIFO_POP") == 1) {

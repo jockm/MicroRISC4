@@ -656,7 +656,6 @@ u16 act4c_lex_file(u16 file_id) {
             token_column = act4c_lex_column;
             next = act4c_source_char(act4c_lex_pos + 1);
             if (ch == ACT4C_CH_SLASH && next == ACT4C_CH_SLASH) {
-                kind = ACT4C_T_COMMENT;
                 act4c_lex_advance();
                 act4c_lex_advance();
                 while (act4c_lex_pos < act4c_lex_end
@@ -664,6 +663,7 @@ u16 act4c_lex_file(u16 file_id) {
                     && act4c_source_char(act4c_lex_pos) != ACT4C_CH_CR) {
                     act4c_lex_advance();
                 }
+                continue;
             } else if (act4c_is_alpha(ch)) {
                 act4c_lex_advance();
                 while (act4c_is_ident_part(act4c_source_char(act4c_lex_pos))) {

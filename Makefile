@@ -1652,7 +1652,7 @@ OS_BIN_NAMES := os_main
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
-OS_APP_NAMES := ls ps cat xi fibers mul asm act4c
+OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
@@ -1676,11 +1676,12 @@ $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 
 os-build: $(OS_MAIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
-$(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4)
+$(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm
 	rm -rf $(SD_SRC_DIR)
 	mkdir -p $(SD_SRC_DIR)/BIN $(SD_SRC_DIR)/LIB
 	cp -R $(SD_DATA_DIR)/. $(SD_SRC_DIR)/
 	cp $(LIB_DIR)/*.a4 $(SD_SRC_DIR)/LIB/
+	cp $(LIB_DIR)/M4R_LIB.asm $(SD_SRC_DIR)/LIB/M4R_LIB.asm
 	cp $(LS_PRG) $(SD_SRC_DIR)/BIN/LS.PRG
 	cp $(PS_PRG) $(SD_SRC_DIR)/BIN/PS.PRG
 	cp $(CAT_PRG) $(SD_SRC_DIR)/BIN/CAT.PRG
@@ -1689,6 +1690,7 @@ $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4)
 	cp $(MUL_PRG) $(SD_SRC_DIR)/BIN/MUL.PRG
 	cp $(ASM_PRG) $(SD_SRC_DIR)/BIN/ASM.PRG
 	cp $(ACT4C_PRG) $(SD_SRC_DIR)/BIN/ACT4C.PRG
+	cp $(ACT4C_SH_PRG) $(SD_SRC_DIR)/BIN/SH.PRG
 
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)

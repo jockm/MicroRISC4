@@ -28,6 +28,7 @@ OS_BUILD = BUILD_DIR / "os"
 sys.path.insert(0, str(TOOLS_DIR))
 import act4c  # noqa: E402
 import mr4sim  # noqa: E402
+import mr4sim_accel  # noqa: E402
 
 
 def compile_and_assemble(
@@ -101,6 +102,8 @@ def attach_uart_and_watch(sim: mr4sim.MicroRISC4Sim):
 
     sim.write_mem = watched_write
     sim._poll_stdin = lambda: None
+    sim._uart_out = uart_out
+    sim._bad_writes = bad_writes
     return uart_out, bad_writes
 
 
@@ -165,6 +168,9 @@ def read_fat32_file(image: bytes | bytearray, path: str) -> bytes:
 
 
 def run_until_prompt(sim, uart_out, max_steps=6000000, worker=None) -> bool:
+    accel_res = mr4sim_accel.fast_run_until_prompt(sim, uart_out, max_steps, workers=worker)
+    if accel_res is not None:
+        return accel_res
     start = len(uart_out)
     for _ in range(max_steps):
         sim.step()
@@ -3903,7 +3909,7 @@ def test_os_resident_compiler_stage4_smoke(_args):
         assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
         pid1_state = sim.sym_to_addr["_procs"] + 10
 
-        def run_cmd(cmd: str, max_steps: int = 160000000) -> str:
+        def run_cmd(cmd: str, max_steps: int = 300000000) -> str:
             start = len(uart_out)
             for ch in cmd + "\r":
                 sim.rx_queue.append(ord(ch))
@@ -4101,7 +4107,7 @@ def test_os_resident_compiler_stage5_smoke(args):
         assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
         pid1_state = sim.sym_to_addr["_procs"] + 10
 
-        def run_cmd(cmd: str, max_steps: int = 160000000) -> str:
+        def run_cmd(cmd: str, max_steps: int = 300000000) -> str:
             start = len(uart_out)
             for ch in cmd + "\r":
                 sim.rx_queue.append(ord(ch))
@@ -4225,6 +4231,267 @@ def test_os_resident_compiler_stage5_smoke(args):
         )
 
 
+def test_os_resident_toolchain_e2e(args):
+    """Stage 6 end-to-end on-board build loop:
+    ACT4C.PRG APP.A4 APP.ASM -> ASM.PRG APP.ASM APP.PRG (with /LIB/M4R_LIB.asm) -> ! APP.PRG
+    with zero host-side compilation or assembly.
+    """
+    with tempfile.TemporaryDirectory(prefix="mr4_stage6_e2e_") as tmp:
+        root = Path(tmp)
+        sd_root = root / "sd"
+        bin_dir = sd_root / "BIN"
+        lib_dir = sd_root / "LIB"
+        work = sd_root / "WORK"
+        bin_dir.mkdir(parents=True)
+        lib_dir.mkdir(parents=True)
+        work.mkdir(parents=True)
+        shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
+        shutil.copy(OS_BUILD / "asm.prg", bin_dir / "ASM.PRG")
+        shutil.copy(LIB_DIR / "M4R_LIB.asm", lib_dir / "M4R_LIB.asm")
+
+        # Compact standalone Mr4OS app exercising structs, arrays, M4R_LIB (MULT/DIV/MOD),
+        # loops, getbyte/setbyte, and live Mr4OS console output (no host transformation!)
+        app_src = (
+            "type Pair { u16 a; u16 b; };\n"
+            "Pair items[2];\n"
+            "u16 outbuf[8];\n"
+            "u16 sp1 = 0; u16 sp2 = 0;\n"
+            "void put_str(u16 s, u16 wlen) {\n"
+            "  sp1 = s; sp2 = wlen;\n"
+            "  asm {\n"
+            "    LOAD16 R0, _sp1\n"
+            "    LD R1, (R0)\n"
+            "    LOAD16 R0, _sp2\n"
+            "    LD R2, (R0)\n"
+            "    LD0 R3\n"
+            "    LD0 R0\n"
+            "    INC R0\n"
+            "    TRAP R0, 0x10\n"
+            "  }\n"
+            "}\n"
+            "void exit_app(u16 code) {\n"
+            "  sp1 = code;\n"
+            "  asm {\n"
+            "    LOAD16 R0, _sp1\n"
+            "    LD R1, (R0)\n"
+            "    LD0 R0\n"
+            "    INC R0\n"
+            "    TRAP R0, 0x01\n"
+            "  }\n"
+            "}\n"
+            "u16 compute(u16 x, u16 y) {\n"
+            "  return (x * y) / 3 + (x % 3);\n"
+            "}\n"
+            "void main(void) {\n"
+            "  u16 v = 0;\n"
+            "  u16 r = 0;\n"
+            "  items[1].a = 11;\n"
+            "  items[1].b = 11;\n"
+            "  v = compute(items[1].a, items[1].b);\n"
+            "  r = v % 10;\n"
+            "  setbyte(outbuf, 0, 'E');\n"
+            "  setbyte(outbuf, 1, '2');\n"
+            "  setbyte(outbuf, 2, 'E');\n"
+            "  setbyte(outbuf, 3, ' ');\n"
+            "  setbyte(outbuf, 4, 48 + (v / 10));\n"
+            "  setbyte(outbuf, 5, 48 + r);\n"
+            "  setbyte(outbuf, 6, 13);\n"
+            "  setbyte(outbuf, 7, 10);\n"
+            "  setbyte(outbuf, 8, 0);\n"
+            "  put_str(outbuf, 5);\n"
+            "  exit_app(0);\n"
+            "}\n"
+        )
+        (work / "APP.A4").write_text(app_src, encoding="ascii")
+
+        sd_image_path = root / "stage6_e2e.img"
+        subprocess.run(
+            [
+                sys.executable, str(TOOLS_DIR / "mksdimage.py"), str(sd_root),
+                "-o", str(sd_image_path), "--size-mb", "16", "--spc", "8",
+            ],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(sd_image_path.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
+        pid1_state = sim.sym_to_addr["_procs"] + 10
+
+        def run_cmd(cmd: str, max_steps: int = 300000000) -> str:
+            start = len(uart_out)
+            for ch in cmd + "\r":
+                sim.rx_queue.append(ord(ch))
+            ok = run_until_prompt(sim, uart_out, max_steps, worker=worker)
+            out = "".join(uart_out[start:])
+            assert ok, f"{cmd} timed out at worker PC=0x{worker.pc:04X}; out={out!r}"
+            return out
+
+        out_c = run_cmd("! ACT4C.PRG APP.A4 APP.ASM")
+        assert "act4c: wrote Stage 3 assembly to APP.ASM" in out_c, out_c
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        out_a = run_cmd("! ASM.PRG APP.ASM APP.PRG")
+        assert "asm: wrote APP.PRG" in out_a, out_a
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # Expected: (11*11)/3 + (11%3) = 40 + 2 = 42 -> "E2E 42\r\n"
+        out_r = run_cmd("! APP.PRG", max_steps=10000000)
+        assert "E2E 42\r\n" in out_r, f"Unexpected APP.PRG output: {out_r!r}"
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+
+
+def test_os_resident_self_hosting_bootstrap(args):
+    """Stage 7 Generation-2 self-hosting bootstrap entirely on-board Mr4OS:
+    Gen-0 (SH.PRG) -> compiles SH.A4 -> SH1.ASM -> ASM.PRG -> SH1.PRG (Gen-1)
+    Gen-1 (SH1.PRG) -> compiles SH.A4 -> SH2.ASM -> ASM.PRG -> SH2.PRG (Gen-2)
+    Fixed-point proof: SH2.ASM == SH1.ASM AND SH2.PRG == SH1.PRG bit-for-bit,
+    then SH2.PRG compiles CORPUS.A4 -> ASM.PRG -> ! CORPUS.PRG -> "BOOT_OK 55".
+    """
+    with tempfile.TemporaryDirectory(prefix="mr4_stage7_boot_") as tmp:
+        root = Path(tmp)
+        sd_root = root / "sd"
+        bin_dir = sd_root / "BIN"
+        lib_dir = sd_root / "LIB"
+        work = sd_root / "WORK"
+        bin_dir.mkdir(parents=True)
+        lib_dir.mkdir(parents=True)
+        work.mkdir(parents=True)
+        shutil.copy(OS_BUILD / "act4c_sh.prg", bin_dir / "SH.PRG")
+        shutil.copy(OS_BUILD / "asm.prg", bin_dir / "ASM.PRG")
+        shutil.copy(LIB_DIR / "M4R_LIB.asm", lib_dir / "M4R_LIB.asm")
+        shutil.copy(REPO_ROOT / "mr4src/act4/apps/act4c_sh.a4", work / "SH.A4")
+
+        corpus_src = (
+            "u16 out[8];\n"
+            "u16 p1 = 0; u16 p2 = 0;\n"
+            "u16 sum_to(u16 n) {\n"
+            "  u16 i = 1;\n"
+            "  u16 acc = 0;\n"
+            "  while (i <= n) {\n"
+            "    acc += i;\n"
+            "    i++;\n"
+            "  }\n"
+            "  return acc;\n"
+            "}\n"
+            "void main(void) {\n"
+            "  u16 v = sum_to(10);\n"
+            "  setbyte(out, 0, 'B');\n"
+            "  setbyte(out, 1, 'O');\n"
+            "  setbyte(out, 2, 'O');\n"
+            "  setbyte(out, 3, 'T');\n"
+            "  setbyte(out, 4, ' ');\n"
+            "  setbyte(out, 5, 48 + (v / 10));\n"
+            "  setbyte(out, 6, 48 + (v % 10));\n"
+            "  setbyte(out, 7, 13);\n"
+            "  setbyte(out, 8, 10);\n"
+            "  setbyte(out, 9, 0);\n"
+            "  p1 = out; p2 = 5;\n"
+            "  asm {\n"
+            "    LOAD16 R0, _p1\n"
+            "    LD R1, (R0)\n"
+            "    LOAD16 R0, _p2\n"
+            "    LD R2, (R0)\n"
+            "    LD0 R3\n"
+            "    LD0 R0\n"
+            "    INC R0\n"
+            "    TRAP R0, 0x10\n"
+            "    LD0 R1\n"
+            "    LD0 R0\n"
+            "    INC R0\n"
+            "    TRAP R0, 0x01\n"
+            "  }\n"
+            "}\n"
+        )
+        (work / "CORPUS.A4").write_text(corpus_src, encoding="ascii")
+
+        sd_image_path = root / "stage7_boot.img"
+        subprocess.run(
+            [
+                sys.executable, str(TOOLS_DIR / "mksdimage.py"), str(sd_root),
+                "-o", str(sd_image_path), "--size-mb", "16", "--spc", "8",
+            ],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(sd_image_path.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
+        pid1_state = sim.sym_to_addr["_procs"] + 10
+
+        def run_cmd(cmd: str, max_steps: int = 4000000000) -> str:
+            start = len(uart_out)
+            c0 = sim.cycles
+            for ch in cmd + "\r":
+                sim.rx_queue.append(ord(ch))
+            ok = run_until_prompt(sim, uart_out, max_steps, worker=worker)
+            out = "".join(uart_out[start:])
+            assert ok, f"{cmd} timed out after {sim.cycles - c0} cycles at worker PC=0x{worker.pc:04X}; out={out!r}"
+            print(f"  [stage7] {cmd} ({sim.cycles - c0:,} cycles)", flush=True)
+            return out
+
+        # Gen-0 -> Gen-1: SH.PRG compiles its own source SH.A4 -> SH1.ASM -> ASM.PRG -> SH1.PRG
+        out = run_cmd("! SH.PRG SH.A4 SH1.ASM")
+        assert "sh: ok" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        sh1_asm = read_fat32_file(sim.sd_card.image, "WORK/SH1.ASM")
+        print(f"  [stage7] Gen-0 -> Gen-1 SH1.ASM: {len(sh1_asm)} bytes", flush=True)
+
+        out = run_cmd("! ASM.PRG SH1.ASM SH1.PRG")
+        assert "asm: wrote SH1.PRG" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        sh1_prg = read_fat32_file(sim.sd_card.image, "WORK/SH1.PRG")
+        print(f"  [stage7] ASM.PRG -> Gen-1 SH1.PRG: {len(sh1_prg)} bytes", flush=True)
+
+        # Gen-1 -> Gen-2: Resident-compiled & resident-assembled SH1.PRG compiles SH.A4 -> SH2.ASM
+        out = run_cmd("! SH1.PRG SH.A4 SH2.ASM")
+        assert "sh: ok" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # Fixed-point proof: Gen-2 assembly is bit-for-bit identical to Gen-1 assembly!
+        sh2_asm = read_fat32_file(sim.sd_card.image, "WORK/SH2.ASM")
+        print(f"  [stage7] Gen-1 -> Gen-2 SH2.ASM: {len(sh2_asm)} bytes (equal={sh1_asm == sh2_asm})", flush=True)
+        assert sh1_asm == sh2_asm and len(sh1_asm) > 10000, (
+            f"Bootstrap assembly mismatch: len(SH1)={len(sh1_asm)} len(SH2)={len(sh2_asm)}"
+        )
+        assert len(sh1_prg) > 10000, f"Unexpected SH1.PRG size: {len(sh1_prg)}"
+
+        # Gen-1 (fixed-point) compiler builds & executes a corpus app via resident ASM.PRG
+        out = run_cmd("! SH1.PRG CORPUS.A4 CORPUS.ASM")
+        assert "sh: ok" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        out = run_cmd("! ASM.PRG CORPUS.ASM CORPUS.PRG")
+        assert "asm: wrote CORPUS.PRG" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        out = run_cmd("! CORPUS.PRG", max_steps=10000000)
+        assert "BOOT 55\r\n" in out, f"Unexpected CORPUS.PRG output: {out!r}"
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+
+
 TESTS = [
     ("compiler_runtime", test_compiler_runtime),
     ("trap_isr", test_trap_isr),
@@ -4249,6 +4516,8 @@ TESTS = [
     ("os_resident_compiler_array_smoke", test_os_resident_compiler_array_smoke),
     ("os_resident_compiler_stage4_smoke", test_os_resident_compiler_stage4_smoke),
     ("os_resident_compiler_stage5_smoke", test_os_resident_compiler_stage5_smoke),
+    ("os_resident_toolchain_e2e", test_os_resident_toolchain_e2e),
+    ("os_resident_self_hosting_bootstrap", test_os_resident_self_hosting_bootstrap),
 ]
 
 

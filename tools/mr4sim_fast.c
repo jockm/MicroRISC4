@@ -1,0 +1,1093 @@
+/*
+ * tools/mr4sim_fast.c - Native C99 batch-execution accelerator for tools/mr4sim.py.
+ *
+ * Mirrors MicroRISC4Sim.step(), read_mem(), write_mem(), SpiSdCard, and
+ * LeanNocNI/LeanNocFabric with 100% cycle- and state-exact parity.
+ * Compiled on demand by tools/mr4sim_accel.py into build/libmr4sim.{dylib,so,dll}.
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define MR4_EXPORT __declspec(dllexport)
+#else
+#define MR4_EXPORT __attribute__((visibility("default")))
+#endif
+
+#define MR4_MEM_WORDS      65536
+#define MR4_MAX_CORES      16
+#define MR4_NOC_FIFO_CAP   256
+#define MR4_TRAP_Q_CAP     16
+#define MR4_SD_TX_CAP      520
+#define MR4_SD_WR_CAP      514
+
+/* MMIO addresses */
+#define ADDR_UART_RX       0x000E
+#define ADDR_UART_TX       0x000F
+#define ADDR_CPU_VER       0x001B
+#define ADDR_CPU_CAPS      0x001C
+#define ADDR_CPU_CAPS2     0x001D
+#define ADDR_EPC           0x001E
+#define ADDR_NOC_TX_DATA   0x0020
+#define ADDR_NOC_SEL_CH    0x0021
+#define ADDR_NOC_RX_DATA   0x0022
+#define ADDR_NOC_RX_STAT   0x0023
+#define ADDR_NOC_RX_TRYR   0x0024
+#define ADDR_NOC_MBOX_SEND 0x0025
+#define ADDR_NOC_MBOX_DATA 0x0026
+#define ADDR_NOC_MBOX_SRC  0x0027
+#define ADDR_NOC_CFG_CH_IDX 0x0028
+#define ADDR_NOC_CFG_CH_MAP 0x0029
+#define ADDR_NOC_INFO      0x002A
+
+#define CPU_VERSION_WORD   0x0001
+#define CAP_SHADOW_REGS    (1u << 0)
+#define CAP_CPUID          (1u << 1)
+#define CAP_UART           (1u << 2)
+#define CAP_MATH_ACCEL     (1u << 3)
+#define CAP_FPU            (1u << 4)
+#define CAP_SPI            (1u << 5)
+#define CAP_NOC            (1u << 6)
+#define CAP_CROSS_TRAPS    (1u << 7)
+#define CAP_EPC_ERET       (1u << 8)
+#define CAP_SDRAM_CACHE    (1u << 9)
+
+/* Return codes for mr4_run_until_prompt / mr4_step_n */
+#define MR4_RC_MAX_STEPS   0
+#define MR4_RC_PROMPT      1
+#define MR4_RC_HALTED      2
+#define MR4_RC_TX_FULL     3
+#define MR4_RC_BADWR_FULL  4
+#define MR4_RC_NEWLINE     5
+
+typedef struct {
+    uint64_t cycles;
+    uint16_t pc;
+    uint16_t addr;
+    uint16_t val;
+    uint16_t core_id;
+} FastBadWrite;
+
+typedef struct {
+    uint8_t *image;
+    uint32_t img_len;
+    uint8_t  cs_n;
+    uint8_t  fast_clk;
+    uint8_t  app_cmd;
+    uint8_t  write_state;
+    uint32_t write_lba;
+    uint8_t  cmd_buf[6];
+    uint8_t  cmd_len;
+    uint8_t  last_rx;
+    uint16_t tx_pos;
+    uint16_t tx_len;
+    uint8_t  tx_buf[MR4_SD_TX_CAP];
+    uint16_t write_len;
+    uint8_t  write_buf[MR4_SD_WR_CAP];
+} FastSdCard;
+
+typedef struct {
+    uint8_t  is_lean;        /* 1 = LeanNocNI, 0 = CoreNetworkInterface stub */
+    uint16_t num_cores;
+    uint16_t num_ch;
+    uint16_t fifo_depth;
+    uint16_t dst_core;
+    uint16_t dst_mask;
+    uint8_t  dst_valid;
+    uint8_t  cfg_ch_idx;
+    /* RX FIFO ring buffer */
+    uint16_t rx_fifo[MR4_NOC_FIFO_CAP];
+    uint16_t rx_head;
+    uint16_t rx_count;
+    /* 1-entry TX holding register */
+    uint8_t  has_tx_pending;
+    uint8_t  tx_is_mbox;
+    uint16_t tx_dst;
+    uint16_t tx_payload;
+    /* 1-entry MBOX doorbell */
+    uint8_t  mbox_valid;
+    uint8_t  mbox_trap_inflight;
+    uint16_t mbox_data;
+    uint16_t last_mbox_src;
+} FastNocNI;
+
+typedef struct {
+    uint16_t *mem;           /* points to 65536-word array (or mem_words) */
+    uint32_t  mem_words;
+    uint16_t  r[4];
+    uint16_t  shadow_r[4];
+    uint16_t  pc;
+    uint16_t  epc;
+    uint16_t  trap_base;
+    uint16_t  core_id;
+    uint8_t   slot;
+    uint8_t   halted;
+    uint8_t   safe_trap_boundary;
+    uint8_t   enable_cpuid;
+    uint8_t   enable_uart;
+    uint8_t   enable_math;
+    uint8_t   enable_fpu;
+    uint8_t   has_sd;
+    uint8_t   watch_low_mem;
+    uint8_t   capture_uart;
+    uint64_t  cycles;
+
+    /* Pending traps ring */
+    uint8_t   pending_traps[MR4_TRAP_Q_CAP];
+    uint8_t   trap_head;
+    uint8_t   trap_count;
+
+    /* Math accelerator */
+    uint16_t  math_a_lo;
+    uint16_t  math_a_hi;
+    uint16_t  math_b_lo;
+    uint16_t  math_b_hi;
+    uint16_t  math_res_lo;
+    uint16_t  math_res_hi;
+    uint8_t   math_div_by_zero;
+
+    /* UART RX queue */
+    uint8_t  *rx_buf;
+    uint32_t  rx_pos;
+    uint32_t  rx_len;
+
+    /* UART TX capture buffer (shared or per-core) */
+    uint8_t  *tx_buf;
+    uint32_t  tx_len;
+    uint32_t  tx_cap;
+
+    /* Low-memory watchpoint violations */
+    FastBadWrite *bad_writes;
+    uint32_t  bad_write_len;
+    uint32_t  bad_write_cap;
+
+    /* Per-core SPI SD card & NoC NI */
+    FastSdCard sd;
+    FastNocNI  ni;
+} FastCore;
+
+typedef struct {
+    FastCore *cores;
+    uint32_t  num_cores;
+    uint8_t   tx_overflow;
+    uint8_t   badwr_overflow;
+} FastSystem;
+
+/* -------------------------------------------------------------------------- */
+/* SPI SDHC/SDv2 Block Device                                                 */
+/* -------------------------------------------------------------------------- */
+
+static inline void sd_set_ctrl(FastSdCard *sd, uint16_t val) {
+    uint8_t prev_cs = sd->cs_n;
+    sd->cs_n = (uint8_t)(val & 1u);
+    sd->fast_clk = (uint8_t)((val >> 1) & 1u);
+    if (sd->cs_n == 1 && prev_cs == 0) {
+        sd->cmd_len = 0;
+        sd->tx_pos = 0;
+        sd->tx_len = 0;
+        sd->write_state = 0;
+        sd->write_len = 0;
+    }
+}
+
+static inline uint8_t sd_xfer(FastSdCard *sd, uint16_t byte_val) {
+    uint8_t b = (uint8_t)(byte_val & 0xFFu);
+    if (sd->cs_n == 1) {
+        return 0xFFu;
+    }
+
+    if (sd->write_state == 1) {
+        if (sd->tx_pos < sd->tx_len) {
+            return sd->tx_buf[sd->tx_pos++];
+        }
+        if (b == 0xFEu) {
+            sd->write_state = 2;
+            sd->write_len = 0;
+        }
+        return 0xFFu;
+    }
+
+    if (sd->write_state == 2) {
+        if (sd->write_len < MR4_SD_WR_CAP) {
+            sd->write_buf[sd->write_len++] = b;
+        }
+        if (sd->write_len == 514) {
+            uint64_t off = (uint64_t)sd->write_lba * 512u;
+            if (sd->image != NULL && off + 512u <= (uint64_t)sd->img_len) {
+                memcpy(sd->image + off, sd->write_buf, 512);
+            }
+            sd->write_state = 0;
+            sd->write_len = 0;
+            sd->tx_buf[0] = 0x05u;
+            sd->tx_buf[1] = 0xFFu;
+            sd->tx_pos = 0;
+            sd->tx_len = 2;
+        }
+        return 0xFFu;
+    }
+
+    if (sd->cmd_len == 0) {
+        if ((b & 0xC0u) == 0x40u) {
+            sd->cmd_buf[0] = b;
+            sd->cmd_len = 1;
+            return 0xFFu;
+        }
+        if (sd->tx_pos < sd->tx_len) {
+            return sd->tx_buf[sd->tx_pos++];
+        }
+        return 0xFFu;
+    }
+
+    sd->cmd_buf[sd->cmd_len++] = b;
+    if (sd->cmd_len < 6) {
+        return 0xFFu;
+    }
+
+    uint8_t cmd = sd->cmd_buf[0] & 0x3Fu;
+    uint32_t arg = ((uint32_t)sd->cmd_buf[1] << 24) |
+                   ((uint32_t)sd->cmd_buf[2] << 16) |
+                   ((uint32_t)sd->cmd_buf[3] << 8)  |
+                   ((uint32_t)sd->cmd_buf[4]);
+    sd->cmd_len = 0;
+    sd->tx_pos = 0;
+
+    if (cmd == 0) {
+        sd->app_cmd = 0;
+        sd->tx_buf[0] = 0x01u;
+        sd->tx_len = 1;
+    } else if (cmd == 8) {
+        sd->app_cmd = 0;
+        sd->tx_buf[0] = 0x01u;
+        sd->tx_buf[1] = 0x00u;
+        sd->tx_buf[2] = 0x00u;
+        sd->tx_buf[3] = 0x01u;
+        sd->tx_buf[4] = (uint8_t)(arg & 0xFFu);
+        sd->tx_len = 5;
+    } else if (cmd == 55) {
+        sd->app_cmd = 1;
+        sd->tx_buf[0] = 0x01u;
+        sd->tx_len = 1;
+    } else if (cmd == 41 && sd->app_cmd) {
+        sd->app_cmd = 0;
+        sd->tx_buf[0] = 0x00u;
+        sd->tx_len = 1;
+    } else if (cmd == 17) {
+        sd->app_cmd = 0;
+        uint64_t off = (uint64_t)arg * 512u;
+        sd->tx_buf[0] = 0x00u;
+        sd->tx_buf[1] = 0xFFu;
+        sd->tx_buf[2] = 0xFEu;
+        if (sd->image != NULL && off < (uint64_t)sd->img_len) {
+            uint32_t avail = (uint32_t)((uint64_t)sd->img_len - off);
+            if (avail >= 512u) {
+                memcpy(sd->tx_buf + 3, sd->image + off, 512);
+            } else {
+                memcpy(sd->tx_buf + 3, sd->image + off, avail);
+                memset(sd->tx_buf + 3 + avail, 0, 512 - avail);
+            }
+        } else {
+            memset(sd->tx_buf + 3, 0, 512);
+        }
+        sd->tx_buf[515] = 0xFFu;
+        sd->tx_buf[516] = 0xFFu;
+        sd->tx_len = 517;
+    } else if (cmd == 24) {
+        sd->app_cmd = 0;
+        sd->write_lba = arg;
+        sd->write_state = 1;
+        sd->write_len = 0;
+        sd->tx_buf[0] = 0x00u;
+        sd->tx_len = 1;
+    } else {
+        sd->app_cmd = 0;
+        sd->tx_buf[0] = 0x00u;
+        sd->tx_len = 1;
+    }
+    return 0xFFu;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Lean Elastic Ring NoC Fabric                                               */
+/* -------------------------------------------------------------------------- */
+
+static inline FastCore *find_core_by_id(FastSystem *sys, uint16_t cid) {
+    for (uint32_t i = 0; i < sys->num_cores; i++) {
+        if (sys->cores[i].core_id == cid) {
+            return &sys->cores[i];
+        }
+    }
+    return NULL;
+}
+
+static int noc_deliver(FastSystem *sys, uint16_t src_cid, uint16_t dst_cid,
+                       uint8_t is_mbox, uint16_t payload) {
+    FastCore *dst = find_core_by_id(sys, dst_cid);
+    if (dst == NULL) {
+        return 1; /* Drop unpopulated core ID cleanly */
+    }
+    FastNocNI *ni = &dst->ni;
+    if (is_mbox) {
+        if (ni->mbox_valid) {
+            return 0;
+        }
+        ni->mbox_valid = 1;
+        ni->mbox_data = payload;
+        ni->last_mbox_src = src_cid;
+        if (!dst->halted && !ni->mbox_trap_inflight) {
+            ni->mbox_trap_inflight = 1;
+            if (dst->trap_count < MR4_TRAP_Q_CAP) {
+                uint8_t tail = (uint8_t)((dst->trap_head + dst->trap_count) & (MR4_TRAP_Q_CAP - 1));
+                dst->pending_traps[tail] = 14;
+                dst->trap_count++;
+            }
+        }
+        return 1;
+    }
+    if (ni->rx_count >= ni->fifo_depth || ni->rx_count >= MR4_NOC_FIFO_CAP) {
+        return 0;
+    }
+    uint16_t tail = (uint16_t)((ni->rx_head + ni->rx_count) & (MR4_NOC_FIFO_CAP - 1));
+    ni->rx_fifo[tail] = payload;
+    ni->rx_count++;
+    return 1;
+}
+
+static void noc_flush_pending(FastSystem *sys) {
+    int progressed = 1;
+    while (progressed) {
+        progressed = 0;
+        for (uint32_t i = 0; i < sys->num_cores; i++) {
+            FastCore *c = &sys->cores[i];
+            FastNocNI *ni = &c->ni;
+            if (ni->is_lean && ni->has_tx_pending) {
+                if (noc_deliver(sys, c->core_id, ni->tx_dst, ni->tx_is_mbox, ni->tx_payload)) {
+                    ni->has_tx_pending = 0;
+                    progressed = 1;
+                }
+            }
+        }
+    }
+}
+
+static inline uint16_t noc_rx_stat(FastSystem *sys, FastCore *c) {
+    FastNocNI *ni = &c->ni;
+    if (!ni->is_lean) {
+        /* CoreNetworkInterface single-core stub (empty FIFO, tx_ready=1) */
+        return 0x0004u;
+    }
+    if (ni->has_tx_pending) {
+        if (noc_deliver(sys, c->core_id, ni->tx_dst, ni->tx_is_mbox, ni->tx_payload)) {
+            ni->has_tx_pending = 0;
+        }
+    }
+    uint16_t rx_not_empty = (ni->rx_count > 0) ? 1u : 0u;
+    uint16_t rx_full = (ni->rx_count >= ni->fifo_depth) ? 1u : 0u;
+    uint16_t tx_empty = ni->has_tx_pending ? 0u : 1u;
+    uint16_t tx_ready = tx_empty;
+    uint16_t mbox_v = ni->mbox_valid ? 1u : 0u;
+    uint16_t cnt = (ni->rx_count > 255u ? 255u : ni->rx_count) << 8;
+    return (uint16_t)(cnt | (mbox_v << 4) | (tx_empty << 3) | (tx_ready << 2) | (rx_full << 1) | rx_not_empty);
+}
+
+static inline uint16_t noc_fifo_r(FastSystem *sys, FastCore *c) {
+    FastNocNI *ni = &c->ni;
+    if (!ni->is_lean) {
+        return 0x0000u;
+    }
+    uint16_t val = 0x0000u;
+    if (ni->rx_count > 0) {
+        val = ni->rx_fifo[ni->rx_head];
+        ni->rx_head = (uint16_t)((ni->rx_head + 1u) & (MR4_NOC_FIFO_CAP - 1));
+        ni->rx_count--;
+    }
+    noc_flush_pending(sys);
+    return val;
+}
+
+static inline uint16_t noc_pop_mbox(FastSystem *sys, FastCore *c) {
+    FastNocNI *ni = &c->ni;
+    if (!ni->is_lean) {
+        return 0x0000u;
+    }
+    uint16_t val = ni->mbox_valid ? ni->mbox_data : 0x0000u;
+    ni->mbox_valid = 0;
+    ni->mbox_trap_inflight = 0;
+    noc_flush_pending(sys);
+    return val;
+}
+
+static inline void noc_send(FastSystem *sys, FastCore *c, uint8_t is_mbox, uint16_t payload) {
+    FastNocNI *ni = &c->ni;
+    if (!ni->is_lean) {
+        return;
+    }
+    if (ni->has_tx_pending) {
+        if (!noc_deliver(sys, c->core_id, ni->tx_dst, ni->tx_is_mbox, ni->tx_payload)) {
+            return; /* Dropped when tx_ready == 0 */
+        }
+        ni->has_tx_pending = 0;
+    }
+    if (!ni->dst_valid) {
+        return;
+    }
+    if (noc_deliver(sys, c->core_id, ni->dst_core, is_mbox, payload)) {
+        return;
+    }
+    ni->has_tx_pending = 1;
+    ni->tx_is_mbox = is_mbox;
+    ni->tx_dst = ni->dst_core;
+    ni->tx_payload = payload;
+}
+
+static inline void noc_set_sel(FastCore *c, uint16_t val) {
+    FastNocNI *ni = &c->ni;
+    if (!ni->is_lean) {
+        ni->dst_core = (ni->num_ch > 0) ? (uint16_t)(val % ni->num_ch) : 0;
+        return;
+    }
+    ni->dst_valid = (val < ni->num_cores) ? 1u : 0u;
+    ni->dst_core = (uint16_t)(val & ni->dst_mask);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 32-bit Hardware Math Accelerator (0x0010-0x0016)                           */
+/* -------------------------------------------------------------------------- */
+
+static void exec_math_cmd(FastCore *c, uint16_t cmd_word) {
+    uint8_t cmd = (uint8_t)(cmd_word & 0x0Fu);
+    uint32_t a_u = ((uint32_t)c->math_a_hi << 16) | (uint32_t)c->math_a_lo;
+    uint32_t b_u = ((uint32_t)c->math_b_hi << 16) | (uint32_t)c->math_b_lo;
+    int32_t a_s = (int32_t)a_u;
+    int32_t b_s = (int32_t)b_u;
+    uint32_t shamt = (uint32_t)(c->math_b_lo & 0x1Fu);
+    uint32_t res = 0;
+    c->math_div_by_zero = 0;
+
+    switch (cmd) {
+        case 0x0: /* MUL */
+            res = (uint32_t)((uint64_t)a_u * (uint64_t)b_u);
+            break;
+        case 0x1: /* MULH */
+            res = (uint32_t)(((uint64_t)((int64_t)a_s * (int64_t)b_s)) >> 32);
+            break;
+        case 0x2: /* MULHU */
+            res = (uint32_t)(((uint64_t)a_u * (uint64_t)b_u) >> 32);
+            break;
+        case 0x3: /* MULHSU */
+            res = (uint32_t)(((uint64_t)((int64_t)a_s * (int64_t)(uint64_t)b_u)) >> 32);
+            break;
+        case 0x4: /* DIVU */
+            if (b_u == 0) {
+                c->math_div_by_zero = 1;
+                res = 0xFFFFFFFFu;
+            } else {
+                res = a_u / b_u;
+            }
+            break;
+        case 0x5: /* REMU */
+            if (b_u == 0) {
+                c->math_div_by_zero = 1;
+                res = a_u;
+            } else {
+                res = a_u % b_u;
+            }
+            break;
+        case 0x6: /* DIV (signed, trunc toward 0) */
+            if (b_s == 0) {
+                c->math_div_by_zero = 1;
+                res = 0xFFFFFFFFu;
+            } else if (a_u == 0x80000000u && b_s == -1) {
+                res = 0x80000000u;
+            } else {
+                res = (uint32_t)(a_s / b_s);
+            }
+            break;
+        case 0x7: /* REM (signed, sign matches dividend A) */
+            if (b_s == 0) {
+                c->math_div_by_zero = 1;
+                res = a_u;
+            } else if (a_u == 0x80000000u && b_s == -1) {
+                res = 0;
+            } else {
+                res = (uint32_t)(a_s % b_s);
+            }
+            break;
+        case 0x8: /* SLL */
+            res = a_u << shamt;
+            break;
+        case 0x9: /* SRL */
+            res = a_u >> shamt;
+            break;
+        case 0xA: /* SRA */
+            if (shamt == 0) {
+                res = a_u;
+            } else if (a_s < 0) {
+                res = ~((~a_u) >> shamt);
+            } else {
+                res = a_u >> shamt;
+            }
+            break;
+        default:
+            res = 0;
+            break;
+    }
+
+    c->math_res_lo = (uint16_t)(res & 0xFFFFu);
+    c->math_res_hi = (uint16_t)((res >> 16) & 0xFFFFu);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Memory Read / Write                                                        */
+/* -------------------------------------------------------------------------- */
+
+static uint16_t core_read_mmio(FastSystem *sys, FastCore *c, uint16_t addr) {
+    switch (addr) {
+        case ADDR_UART_RX:
+            if (c->rx_pos < c->rx_len) {
+                return (uint16_t)(0x8000u | (uint16_t)c->rx_buf[c->rx_pos++]);
+            }
+            return 0x0000u;
+        case ADDR_UART_TX:
+            return 0x0000u;
+        case 0x000D:
+            if (c->enable_cpuid) return c->core_id;
+            break;
+        case 0x0010: if (c->enable_math) return c->math_a_lo; break;
+        case 0x0011: if (c->enable_math) return c->math_a_hi; break;
+        case 0x0012: if (c->enable_math) return c->math_b_lo; break;
+        case 0x0013: if (c->enable_math) return c->math_b_hi; break;
+        case 0x0014: if (c->enable_math) return (uint16_t)((c->math_div_by_zero & 1u) << 1); break;
+        case 0x0015: if (c->enable_math) return c->math_res_lo; break;
+        case 0x0016: if (c->enable_math) return c->math_res_hi; break;
+        case 0x0018:
+            if (c->has_sd) return (uint16_t)((c->sd.cs_n ? 1u : 0u) | ((c->sd.fast_clk ? 1u : 0u) << 1));
+            break;
+        case 0x0019:
+            if (c->has_sd) return 0x0000u;
+            break;
+        case 0x001A:
+            if (c->has_sd) {
+                uint8_t v = c->sd.last_rx;
+                c->sd.last_rx = 0xFFu;
+                return (uint16_t)v;
+            }
+            break;
+        case ADDR_CPU_VER:
+            return CPU_VERSION_WORD;
+        case ADDR_CPU_CAPS: {
+            uint16_t caps = CAP_SHADOW_REGS | CAP_NOC | CAP_CROSS_TRAPS | CAP_EPC_ERET;
+            if (c->enable_cpuid) caps |= CAP_CPUID;
+            if (c->enable_uart)  caps |= CAP_UART;
+            if (c->enable_math)  caps |= CAP_MATH_ACCEL;
+            if (c->enable_fpu)   caps |= CAP_FPU;
+            if (c->has_sd)       caps |= CAP_SPI;
+            return caps;
+        }
+        case ADDR_CPU_CAPS2:
+            return 0x0000u;
+        case ADDR_EPC:
+            return c->epc;
+        case ADDR_NOC_SEL_CH:
+            return c->ni.dst_core;
+        case ADDR_NOC_RX_DATA:
+        case ADDR_NOC_RX_TRYR:
+            return noc_fifo_r(sys, c);
+        case ADDR_NOC_RX_STAT:
+            return noc_rx_stat(sys, c);
+        case ADDR_NOC_MBOX_DATA:
+            return noc_pop_mbox(sys, c);
+        case ADDR_NOC_MBOX_SRC:
+            return c->ni.last_mbox_src;
+        case ADDR_NOC_CFG_CH_IDX:
+            return (uint16_t)c->ni.cfg_ch_idx;
+        case ADDR_NOC_CFG_CH_MAP:
+            return (uint16_t)((c->ni.dst_core & 0xFFu) << 8);
+        case ADDR_NOC_INFO:
+            if (c->ni.is_lean) {
+                return (uint16_t)(((c->ni.fifo_depth & 0xFFu) << 8) | (c->ni.num_cores & 0xFFu));
+            } else {
+                return (uint16_t)(((c->ni.num_ch & 0xFFu) << 8) | (c->ni.num_cores & 0xFFu));
+            }
+        default:
+            break;
+    }
+    return c->mem[addr % c->mem_words];
+}
+
+static inline uint16_t core_read_mem(FastSystem *sys, FastCore *c, uint16_t addr) {
+    if (__builtin_expect(addr > 0x002Au, 1)) {
+        return (c->mem_words == MR4_MEM_WORDS) ? c->mem[addr] : c->mem[addr % c->mem_words];
+    }
+    if (addr < 0x000Du) {
+        return c->mem[addr];
+    }
+    return core_read_mmio(sys, c, addr);
+}
+
+static void core_write_mmio(FastSystem *sys, FastCore *c, uint16_t addr, uint16_t val) {
+    if (addr == ADDR_UART_TX) {
+        if (c->capture_uart && c->tx_buf != NULL) {
+            if (c->tx_len < c->tx_cap) {
+                c->tx_buf[c->tx_len++] = (uint8_t)(val & 0xFFu);
+                if (c->tx_len + 16u >= c->tx_cap) {
+                    sys->tx_overflow = 1;
+                }
+            } else {
+                sys->tx_overflow = 1;
+            }
+        }
+        return;
+    }
+
+    if (addr <= 0x0009u) {
+        if (c->watch_low_mem) {
+            int bad = 0;
+            if (addr == 0x0004u || addr == 0x0005u) {
+                if (val < 0xE000u) bad = 1;
+            } else {
+                bad = 1;
+            }
+            if (bad) {
+                if (c->bad_writes != NULL && c->bad_write_len < c->bad_write_cap) {
+                    FastBadWrite *bw = &c->bad_writes[c->bad_write_len++];
+                    bw->cycles = c->cycles;
+                    bw->pc = c->pc;
+                    bw->addr = addr;
+                    bw->val = val;
+                    bw->core_id = c->core_id;
+                    if (c->bad_write_len + 8u >= c->bad_write_cap) {
+                        sys->badwr_overflow = 1;
+                    }
+                } else {
+                    sys->badwr_overflow = 1;
+                }
+            }
+        }
+        c->mem[addr] = val;
+        return;
+    }
+
+    switch (addr) {
+        case 0x0010: if (c->enable_math) { c->math_a_lo = val; return; } break;
+        case 0x0011: if (c->enable_math) { c->math_a_hi = val; return; } break;
+        case 0x0012: if (c->enable_math) { c->math_b_lo = val; return; } break;
+        case 0x0013: if (c->enable_math) { c->math_b_hi = val; return; } break;
+        case 0x0014: if (c->enable_math) { exec_math_cmd(c, val); return; } break;
+        case 0x0015:
+        case 0x0016: if (c->enable_math) { return; } break;
+        case 0x0018:
+            if (c->has_sd) {
+                sd_set_ctrl(&c->sd, val);
+                c->mem[addr] = val;
+                return;
+            }
+            break;
+        case 0x001A:
+            if (c->has_sd) {
+                c->sd.last_rx = sd_xfer(&c->sd, val);
+                return;
+            }
+            break;
+        case ADDR_CPU_VER:
+        case ADDR_CPU_CAPS:
+        case ADDR_CPU_CAPS2:
+            return;
+        case ADDR_EPC:
+            c->epc = val;
+            c->mem[addr] = val;
+            return;
+        case ADDR_NOC_TX_DATA:
+            noc_send(sys, c, 0, val);
+            c->mem[addr] = val;
+            return;
+        case ADDR_NOC_SEL_CH:
+            noc_set_sel(c, val);
+            c->mem[addr] = c->ni.dst_core;
+            return;
+        case ADDR_NOC_MBOX_SEND:
+            noc_send(sys, c, 1, val);
+            c->mem[addr] = val;
+            return;
+        case ADDR_NOC_CFG_CH_IDX:
+            c->ni.cfg_ch_idx = (c->ni.num_ch > 0) ? (uint8_t)(val % c->ni.num_ch) : 0;
+            c->mem[addr] = c->ni.cfg_ch_idx;
+            return;
+        case ADDR_NOC_CFG_CH_MAP:
+            c->mem[addr] = val;
+            return;
+        default:
+            break;
+    }
+
+    c->mem[addr % c->mem_words] = val;
+}
+
+static inline void core_write_mem(FastSystem *sys, FastCore *c, uint16_t addr, uint16_t val) {
+    if (__builtin_expect(addr > 0x002Au, 1)) {
+        if (c->mem_words == MR4_MEM_WORDS) {
+            c->mem[addr] = val;
+        } else {
+            c->mem[addr % c->mem_words] = val;
+        }
+        return;
+    }
+    core_write_mmio(sys, c, addr, val);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Core Single-Slot Execution                                                 */
+/* -------------------------------------------------------------------------- */
+
+static inline void trigger_trap(FastCore *c, uint8_t vec) {
+    uint16_t target_slot = (uint16_t)(c->trap_base + ((uint16_t)(vec & 0x0Fu) << 4));
+    uint16_t ret_pc = (c->slot == 0) ? c->pc : (uint16_t)(c->pc + 1u);
+    c->epc = ret_pc;
+    if ((vec & 0x0Fu) != 14u) {
+        c->r[0] = ret_pc;
+    }
+    c->pc = target_slot;
+    c->slot = 0;
+}
+
+static inline void core_step(FastSystem *sys, FastCore *c) {
+    if (__builtin_expect(c->halted != 0, 0)) {
+        return;
+    }
+
+    if (__builtin_expect(c->trap_count > 0, 0)) {
+        uint8_t next_vec = c->pending_traps[c->trap_head];
+        if ((next_vec == 14u && c->slot == 0) || c->safe_trap_boundary) {
+            c->trap_head = (uint8_t)((c->trap_head + 1u) & (MR4_TRAP_Q_CAP - 1));
+            c->trap_count--;
+            c->safe_trap_boundary = 0;
+            trigger_trap(c, next_vec);
+            return;
+        }
+    }
+
+    c->safe_trap_boundary = 0;
+    uint16_t current_pc = c->pc;
+    uint8_t current_slot = c->slot;
+    uint16_t word = (c->mem_words == MR4_MEM_WORDS)
+                        ? c->mem[current_pc]
+                        : c->mem[current_pc % c->mem_words];
+    uint8_t instr = (current_slot == 0) ? (uint8_t)(word & 0xFFu) : (uint8_t)((word >> 8) & 0xFFu);
+
+    uint8_t opcode = (uint8_t)(instr >> 4);
+    uint8_t arg    = (uint8_t)(instr & 0x0Fu);
+    uint8_t rr     = (uint8_t)((arg >> 2) & 0x03u);
+    uint8_t rl     = (uint8_t)(arg & 0x03u);
+
+    if (current_slot == 0) {
+        c->slot = 1;
+    } else {
+        c->slot = 0;
+        c->pc = (uint16_t)(current_pc + 1u);
+    }
+    c->cycles++;
+
+    switch (opcode) {
+        case 0x0: /* OP_LD_REG / ERET */
+            if (rr == 3 && rl == 3) {
+                c->pc = c->epc;
+                c->slot = 0;
+            } else {
+                c->r[rr] = c->r[rl];
+            }
+            break;
+
+        case 0x1: /* OP_LD_IMM4 */
+            c->r[0] = (uint16_t)arg;
+            break;
+
+        case 0x2: /* OP_LD_PEEK */
+            c->r[rr] = core_read_mem(sys, c, c->r[rl]);
+            break;
+
+        case 0x3: /* OP_LD_POKE */
+            core_write_mem(sys, c, c->r[rr], c->r[rl]);
+            break;
+
+        case 0x4: { /* OP_LD_POP: LD Rr, (Rl++) */
+            uint16_t ptr = c->r[rl];
+            c->r[rr] = core_read_mem(sys, c, ptr);
+            c->r[rl] = (uint16_t)(ptr + 1u);
+            break;
+        }
+
+        case 0x5: { /* OP_LD_PUSH: LD (--Rr), Rl */
+            uint16_t ptr = (uint16_t)(c->r[rr] - 1u);
+            uint16_t val_to_write = c->r[rl];
+            c->r[rr] = ptr;
+            core_write_mem(sys, c, ptr, val_to_write);
+            break;
+        }
+
+        case 0x6: /* OP_ADD */
+            c->r[rr] = (uint16_t)(c->r[rr] + c->r[rl]);
+            break;
+
+        case 0x7: /* OP_SUB */
+            c->r[rr] = (uint16_t)(c->r[rr] - c->r[rl]);
+            break;
+
+        case 0x8: /* OP_OR */
+            c->r[rr] = (uint16_t)(c->r[rr] | c->r[rl]);
+            break;
+
+        case 0x9: /* OP_XOR */
+            c->r[rr] = (uint16_t)(c->r[rr] ^ c->r[rl]);
+            break;
+
+        case 0xA: /* OP_AND */
+            c->r[rr] = (uint16_t)(c->r[rr] & c->r[rl]);
+            break;
+
+        case 0xB: /* OP_SHIFT */
+            if (rr == 0) {
+                c->r[rl] = (uint16_t)(c->r[rl] << 1);
+            } else if (rr == 1) {
+                c->r[rl] = (uint16_t)(c->r[rl] >> 1);
+            } else if (rr == 2) {
+                uint16_t sign = (uint16_t)(c->r[rl] & 0x8000u);
+                c->r[rl] = (uint16_t)((c->r[rl] >> 1) | sign);
+            } else {
+                uint16_t tmp = c->r[rl];
+                c->r[rl] = c->shadow_r[rl];
+                c->shadow_r[rl] = tmp;
+            }
+            break;
+
+        case 0xC: /* OP_ROT_INC_DEC */
+            if (rr == 0) {
+                uint16_t msb = (uint16_t)((c->r[rl] >> 15) & 1u);
+                c->r[rl] = (uint16_t)((c->r[rl] << 1) | msb);
+            } else if (rr == 1) {
+                uint16_t lsb = (uint16_t)(c->r[rl] & 1u);
+                c->r[rl] = (uint16_t)((c->r[rl] >> 1) | (lsb << 15));
+            } else if (rr == 2) {
+                c->r[rl] = (uint16_t)(c->r[rl] + 1u);
+            } else {
+                c->r[rl] = (uint16_t)(c->r[rl] - 1u);
+            }
+            break;
+
+        case 0xD: /* OP_JMP_Z */
+            if (c->r[rl] == 0) {
+                c->pc = c->r[rr];
+                c->slot = 0;
+            }
+            break;
+
+        case 0xE: /* OP_JMP_M */
+            if ((c->r[rl] & 0x8000u) != 0) {
+                c->pc = c->r[rr];
+                c->slot = 0;
+            }
+            break;
+
+        case 0xF: /* OP_JMP_SPECIAL */
+            if (current_slot != 0 && rr != 0) {
+                /* Slot-1 alignment fault -> Trap 15 */
+                c->r[0] = (uint16_t)(current_pc + 1u);
+                c->epc = c->r[0];
+                c->pc = (uint16_t)(c->trap_base + (15u << 4));
+                c->slot = 0;
+                return;
+            }
+            if (rr == 0) { /* SUB_JMP */
+                c->pc = c->r[rl];
+                c->slot = 0;
+                if (rl == 0) {
+                    c->safe_trap_boundary = 1;
+                }
+            } else if (rr == 1) { /* SUB_LINK */
+                uint16_t target = c->r[rl];
+                c->r[0] = (uint16_t)(current_pc + 1u);
+                c->pc = target;
+                c->slot = 0;
+            } else if (rr == 2) { /* SUB_PUSH8 */
+                uint16_t imm8 = (uint16_t)((word >> 8) & 0xFFu);
+                c->r[rl] = (uint16_t)((c->r[rl] << 8) | imm8);
+                c->pc = (uint16_t)(current_pc + 1u);
+                c->slot = 0;
+            } else { /* SUB_TRAP */
+                uint16_t vec = (uint16_t)(c->r[rl] & 0x0Fu);
+                uint16_t target_slot = (uint16_t)(c->trap_base + (vec << 4));
+                c->r[0] = (uint16_t)(current_pc + 1u);
+                c->epc = c->r[0];
+                c->pc = target_slot;
+                c->slot = 0;
+            }
+            break;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Prompt Detection Helper                                                    */
+/* -------------------------------------------------------------------------- */
+
+static int tx_ends_with_prompt(const uint8_t *buf, uint32_t start, uint32_t len) {
+    if (len < start + 6u) {
+        return 0;
+    }
+    if (buf[len - 1] != ' ' || buf[len - 2] != '>') {
+        return 0;
+    }
+    /* Scan back to last '\n' or start */
+    uint32_t line_start = len;
+    while (line_start > start && buf[line_start - 1] != '\n') {
+        line_start--;
+    }
+    if (len - line_start < 6u) {
+        return 0;
+    }
+    /* Search for "mr4:" inside buf[line_start .. len-2] */
+    for (uint32_t i = line_start; i + 4u <= len - 2u; i++) {
+        if (buf[i] == 'm' && buf[i + 1] == 'r' && buf[i + 2] == '4' && buf[i + 3] == ':') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Exported Batch-Execution API                                               */
+/* -------------------------------------------------------------------------- */
+
+MR4_EXPORT int mr4_run_until_prompt(FastSystem *sys, uint64_t max_steps,
+                                    uint64_t *steps_executed) {
+    if (sys == NULL || sys->num_cores == 0) {
+        if (steps_executed) *steps_executed = 0;
+        return MR4_RC_MAX_STEPS;
+    }
+    FastCore *c0 = &sys->cores[0];
+    uint32_t tx_start = c0->tx_len;
+    uint32_t ncores = sys->num_cores;
+    sys->tx_overflow = 0;
+    sys->badwr_overflow = 0;
+
+    if (ncores == 2) {
+        /* Hot specialization for OS (Core 0) + 1 Worker (Core 1) */
+        FastCore *c1 = &sys->cores[1];
+        for (uint64_t s = 0; s < max_steps; s++) {
+            uint32_t prev_tx = c0->tx_len;
+            core_step(sys, c0);
+            core_step(sys, c1);
+            if (__builtin_expect(c0->halted != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_HALTED;
+            }
+            if (__builtin_expect(c0->tx_len != prev_tx, 0)) {
+                if (c0->tx_buf[c0->tx_len - 1] == ' ' &&
+                    tx_ends_with_prompt(c0->tx_buf, tx_start, c0->tx_len)) {
+                    if (steps_executed) *steps_executed = s + 1;
+                    return MR4_RC_PROMPT;
+                }
+            }
+            if (__builtin_expect(sys->tx_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_TX_FULL;
+            }
+            if (__builtin_expect(sys->badwr_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_BADWR_FULL;
+            }
+        }
+    } else if (ncores == 1) {
+        for (uint64_t s = 0; s < max_steps; s++) {
+            uint32_t prev_tx = c0->tx_len;
+            core_step(sys, c0);
+            if (__builtin_expect(c0->halted != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_HALTED;
+            }
+            if (__builtin_expect(c0->tx_len != prev_tx, 0)) {
+                if (c0->tx_buf[c0->tx_len - 1] == ' ' &&
+                    tx_ends_with_prompt(c0->tx_buf, tx_start, c0->tx_len)) {
+                    if (steps_executed) *steps_executed = s + 1;
+                    return MR4_RC_PROMPT;
+                }
+            }
+            if (__builtin_expect(sys->tx_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_TX_FULL;
+            }
+            if (__builtin_expect(sys->badwr_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_BADWR_FULL;
+            }
+        }
+    } else {
+        for (uint64_t s = 0; s < max_steps; s++) {
+            uint32_t prev_tx = c0->tx_len;
+            for (uint32_t i = 0; i < ncores; i++) {
+                core_step(sys, &sys->cores[i]);
+            }
+            if (__builtin_expect(c0->halted != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_HALTED;
+            }
+            if (__builtin_expect(c0->tx_len != prev_tx, 0)) {
+                if (c0->tx_buf[c0->tx_len - 1] == ' ' &&
+                    tx_ends_with_prompt(c0->tx_buf, tx_start, c0->tx_len)) {
+                    if (steps_executed) *steps_executed = s + 1;
+                    return MR4_RC_PROMPT;
+                }
+            }
+            if (__builtin_expect(sys->tx_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_TX_FULL;
+            }
+            if (__builtin_expect(sys->badwr_overflow != 0, 0)) {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_BADWR_FULL;
+            }
+        }
+    }
+
+    if (steps_executed) *steps_executed = max_steps;
+    return MR4_RC_MAX_STEPS;
+}
+
+MR4_EXPORT int mr4_step_n(FastSystem *sys, uint64_t max_steps,
+                          uint8_t stop_on_newline, uint64_t *steps_executed) {
+    if (sys == NULL || sys->num_cores == 0) {
+        if (steps_executed) *steps_executed = 0;
+        return MR4_RC_MAX_STEPS;
+    }
+    FastCore *c0 = &sys->cores[0];
+    uint32_t ncores = sys->num_cores;
+    sys->tx_overflow = 0;
+    sys->badwr_overflow = 0;
+
+    for (uint64_t s = 0; s < max_steps; s++) {
+        uint32_t prev_tx = c0->tx_len;
+        for (uint32_t i = 0; i < ncores; i++) {
+            core_step(sys, &sys->cores[i]);
+        }
+        if (__builtin_expect(c0->halted != 0, 0)) {
+            if (steps_executed) *steps_executed = s + 1;
+            return MR4_RC_HALTED;
+        }
+        if (stop_on_newline && __builtin_expect(c0->tx_len != prev_tx, 0)) {
+            if (c0->tx_buf[c0->tx_len - 1] == '\n') {
+                if (steps_executed) *steps_executed = s + 1;
+                return MR4_RC_NEWLINE;
+            }
+        }
+        if (__builtin_expect(sys->tx_overflow != 0, 0)) {
+            if (steps_executed) *steps_executed = s + 1;
+            return MR4_RC_TX_FULL;
+        }
+        if (__builtin_expect(sys->badwr_overflow != 0, 0)) {
+            if (steps_executed) *steps_executed = s + 1;
+            return MR4_RC_BADWR_FULL;
+        }
+    }
+
+    if (steps_executed) *steps_executed = max_steps;
+    return MR4_RC_MAX_STEPS;
+}

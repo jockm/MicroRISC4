@@ -1,0 +1,1008 @@
+// MicroRISC4 Stage 7 Self-Hosting ACT4 Compiler (ACT4C_SH.A4)
+// Compiles itself (<1,700 tokens) and Mr4OS ACT4 apps -> ASM.PRG -> PRG.
+
+const u16 NONE    = 0xFFFF;
+const u16 MAX_SRC = 28672;
+const u16 MAX_TOK = 8192;
+const u16 MAX_SYM = 160;
+const u16 MAX_LOC = 128;
+const u16 MAX_STR = 128;
+const u16 OUT_CAP = 64;
+
+const u16 TK_EOF = 0;
+const u16 TK_ID  = 1;
+const u16 TK_NUM = 2;
+const u16 TK_STR = 3;
+const u16 TK_CHR = 4;
+const u16 TK_OP  = 5;
+
+const u16 SK_CONST = 1;
+const u16 SK_GLOB  = 2;
+const u16 SK_ARR   = 3;
+const u16 SK_FUNC  = 4;
+
+u16 sp1 = 0;
+u16 sp2 = 0;
+u16 sp3 = 0;
+u16 sr1 = 0;
+u16 sr2 = 0;
+
+u16 args[32];
+u16 ipath[32];
+u16 opath[32];
+u16 rbuf[64];
+u16 obuf[32];
+u16 src[14336];
+u16 src_len = 0;
+u16 out_len = 0;
+u16 ifd = 0;
+u16 ofd = 0;
+
+u16 tk_kl[8192];
+u16 tk_p[8192];
+u16 ntok = 0;
+u16 pos = 0;
+
+u16 sy_t[160];
+u16 sy_k[160];
+u16 sy_v[160];
+u16 sy_a[160];
+u16 sy_b[160];
+u16 sy_h[256];
+u16 nsym = 0;
+
+u16 pr_t[160];
+u16 npr = 0;
+
+u16 lc_f[128];
+u16 lc_t[128];
+u16 nloc = 0;
+
+u16 st_t[128];
+u16 nstr = 0;
+
+u16 ar_op[8];
+u16 nar = 0;
+u16 cf_s[8];
+u16 cf_a[8];
+u16 ncf = 0;
+
+u16 ct_k[16];
+u16 ct_l1[16];
+u16 ct_l2[16];
+u16 ct_st[16];
+u16 nct = 0;
+u16 lp_s[16];
+u16 lp_e[16];
+u16 nlp = 0;
+
+u16 cur_fn = 0;
+u16 lbl_id = 0;
+
+// --- Syscalls ----------------------------------------------------------------
+
+u16 slen_w(u16 s) {
+    u16 i = 0;
+    while (getbyte(s, i) != 0) { i++; }
+    return (i >> 1) + 1;
+}
+
+void s_exit(u16 c) {
+    sp1 = c;
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LD0 R0
+          INC R0
+          TRAP R0, 0x01 }
+}
+
+void s_puts(u16 s) {
+    sp1 = s;
+    sp2 = slen_w(s);
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LOAD16 R0, _sp2
+          LD R2, (R0)
+          LD0 R3
+          LD0 R0
+          INC R0
+          TRAP R0, 0x10 }
+}
+
+u16 s_open(u16 p, u16 m) {
+    sp1 = p;
+    sp2 = slen_w(p);
+    sp3 = m;
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LOAD16 R0, _sp2
+          LD R2, (R0)
+          LOAD16 R0, _sp3
+          LD R3, (R0)
+          LD0 R0
+          INC R0
+          TRAP R0, 0x12
+          LOAD16 R0, _sr1
+          LD (R0), R1
+          LOAD16 R0, _sr2
+          LD (R0), R2 }
+    return sr1;
+}
+
+void s_close(u16 fd) {
+    sp1 = fd;
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LD0 R2
+          LD0 R0
+          INC R0
+          TRAP R0, 0x05 }
+}
+
+u16 s_read(u16 fd) {
+    sp1 = rbuf;
+    sp2 = 64;
+    sp3 = fd;
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LOAD16 R0, _sp2
+          LD R2, (R0)
+          LOAD16 R0, _sp3
+          LD R3, (R0)
+          LD0 R0
+          INC R0
+          TRAP R0, 0x20
+          LOAD16 R0, _sr1
+          LD (R0), R1
+          LOAD16 R0, _sr2
+          LD (R0), R2 }
+    return sr1;
+}
+
+u16 s_write(u16 fd, u16 n) {
+    sp1 = obuf;
+    sp2 = (n + 1) >> 1;
+    sp3 = (n << 4) | (fd & 15);
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LOAD16 R0, _sp2
+          LD R2, (R0)
+          LOAD16 R0, _sp3
+          LD R3, (R0)
+          LD0 R0
+          INC R0
+          TRAP R0, 0x13
+          LOAD16 R0, _sr1
+          LD (R0), R1 }
+    return sr1;
+}
+
+void fail(u16 m) {
+    s_puts(m);
+    s_exit(1);
+}
+
+// --- Output & Token Helpers --------------------------------------------------
+
+void flsh(void) {
+    if (out_len == 0) { return; }
+    if (s_write(ofd, out_len) != 0) { fail("W\r\n"); }
+    out_len = 0;
+}
+
+void emc(u16 c) {
+    if (out_len >= OUT_CAP) { flsh(); }
+    setbyte(obuf, out_len, c);
+    out_len++;
+}
+
+void em(u16 s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (1) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        emc(c);
+        i++;
+    }
+}
+
+void emx(u16 v) {
+    u16 sh = 12;
+    u16 d = 0;
+    while (1) {
+        d = (v >> sh) & 15;
+        if (d < 10) { emc(48 + d); } else { emc(55 + d); }
+        if (sh == 0) { return; }
+        sh -= 4;
+    }
+}
+
+u16 tkk(u16 t) { return tk_kl[t] >> 12; }
+u16 tkl(u16 t) { return tk_kl[t] & 0x0FFF; }
+
+void emtok(u16 t) {
+    u16 p = tk_p[t];
+    u16 n = tkl(t);
+    u16 i = 0;
+    while (i < n) { emc(getbyte(src, p + i)); i++; }
+}
+
+void em_lbl(u16 id) { em("_L"); emx(id); }
+void em_ldef(u16 id) { em_lbl(id); em(":\n"); }
+void em_jmp(u16 id) { em("LOAD16 R0, "); em_lbl(id); em("\nJMP R0\n"); }
+void em_jz(u16 id) { em("LOAD16 R0, "); em_lbl(id); em("\nJMP.Z R0, R1\n"); }
+
+void em_num(u16 v) {
+    if (v == 0) { em("LD0 R1\n"); return; }
+    if (v == 1) { em("LD0 R1\nINC R1\n"); return; }
+    em("LOAD16 R1, 0x"); emx(v); em("\n");
+}
+
+u16 is_sp(u16 c) {
+    if (c == 32) { return 1; }
+    if (c == 9)  { return 1; }
+    if (c == 10) { return 1; }
+    if (c == 13) { return 1; }
+    return 0;
+}
+
+u16 hexv(u16 c) {
+    if (c >= 48) { if (c <= 57)  { return c - 48; } }
+    if (c >= 65) { if (c <= 70)  { return c - 55; } }
+    if (c >= 97) { if (c <= 102) { return c - 87; } }
+    return NONE;
+}
+
+u16 is_id(u16 c) {
+    if (c == 95) { return 1; }
+    if (c >= 65) { if (c <= 90)  { return 1; } }
+    if (c >= 97) { if (c <= 122) { return 1; } }
+    return 0;
+}
+
+u16 teq(u16 t, u16 s) {
+    u16 p = tk_p[t];
+    u16 n = tkl(t);
+    u16 i = 0;
+    while (i < n) {
+        if (getbyte(s, i) != getbyte(src, p + i)) { return 0; }
+        i++;
+    }
+    return getbyte(s, n) == 0;
+}
+
+u16 tteq(u16 a, u16 b) {
+    u16 n = tkl(a);
+    u16 pa = tk_p[a];
+    u16 pb = tk_p[b];
+    u16 i = 0;
+    if (n != tkl(b)) { return 0; }
+    while (i < n) {
+        if (getbyte(src, pa + i) != getbyte(src, pb + i)) { return 0; }
+        i++;
+    }
+    return 1;
+}
+
+u16 at(u16 s) {
+    if (pos >= ntok) { return 0; }
+    return teq(pos, s);
+}
+
+void exp(u16 s) {
+    if (at(s) == 0) { fail("E\r\n"); }
+    pos++;
+}
+
+// --- Lexer -------------------------------------------------------------------
+
+void add_tok(u16 k, u16 p, u16 l) {
+    if (ntok >= MAX_TOK) { fail("T\r\n"); }
+    tk_kl[ntok] = (k << 12) | (l & 0x0FFF);
+    tk_p[ntok] = p;
+    ntok++;
+}
+
+void lex(void) {
+    u16 i = 0;
+    u16 c = 0;
+    u16 nx = 0;
+    u16 s = 0;
+    u16 q = 0;
+    while (i < src_len) {
+        c = getbyte(src, i);
+        if (is_sp(c) != 0) { i++; continue; }
+        nx = 0;
+        if (i + 1 < src_len) { nx = getbyte(src, i + 1); }
+        if (c == 47) {
+            if (nx == 47) {
+                i += 2;
+                while (i < src_len) {
+                    if (getbyte(src, i) == 10) { break; }
+                    i++;
+                }
+                continue;
+            }
+        }
+        s = i;
+        if (is_id(c) != 0) {
+            i++;
+            while (i < src_len) {
+                c = getbyte(src, i);
+                if (is_id(c) != 0) { i++; continue; }
+                if (c >= 48) { if (c <= 57) { i++; continue; } }
+                break;
+            }
+            add_tok(TK_ID, s, i - s);
+            continue;
+        }
+        if (c >= 48) {
+            if (c <= 57) {
+                i++;
+                while (i < src_len) {
+                    c = getbyte(src, i);
+                    if (hexv(c) != NONE) { i++; continue; }
+                    if (c == 120) { i++; continue; }
+                    if (c == 88)  { i++; continue; }
+                    break;
+                }
+                add_tok(TK_NUM, s, i - s);
+                continue;
+            }
+        }
+        if (c == 34) { q = 34; } else { q = 0; }
+        if (c == 39) { q = 39; }
+        if (q != 0) {
+            i++;
+            while (i < src_len) {
+                c = getbyte(src, i);
+                if (c == q) { break; }
+                if (c == 92) { i++; }
+                i++;
+            }
+            i++;
+            if (q == 34) { add_tok(TK_STR, s, i - s); }
+            else { add_tok(TK_CHR, s, i - s); }
+            continue;
+        }
+        q = 0;
+        if (nx == 61) {
+            if (c == 61) { q = 1; }
+            if (c == 33) { q = 1; }
+            if (c == 60) { q = 1; }
+            if (c == 62) { q = 1; }
+            if (c == 43) { q = 1; }
+            if (c == 45) { q = 1; }
+        }
+        if (c == 60) { if (nx == 60) { q = 1; } }
+        if (c == 62) { if (nx == 62) { q = 1; } }
+        if (c == 43) { if (nx == 43) { q = 1; } }
+        if (c == 45) { if (nx == 45) { q = 1; } }
+        if (q != 0) { i += 2; add_tok(TK_OP, s, 2); continue; }
+        i++;
+        add_tok(TK_OP, s, 1);
+    }
+    add_tok(TK_EOF, src_len, 0);
+}
+
+// --- Tables & Pass 1 ---------------------------------------------------------
+
+u16 thash(u16 t) {
+    u16 p = tk_p[t];
+    u16 n = tkl(t);
+    u16 i = 0;
+    u16 h = 0;
+    while (i < n) {
+        h = h + h + h + getbyte(src, p + i);
+        i++;
+    }
+    return h & 255;
+}
+
+u16 find_sym(u16 t) {
+    u16 sl = thash(t);
+    u16 pr = 0;
+    u16 id = 0;
+    while (pr < 256) {
+        id = sy_h[sl];
+        if (id == NONE) { return NONE; }
+        if (tteq(sy_t[id], t) != 0) { return id; }
+        sl = (sl + 1) & 255;
+        pr++;
+    }
+    return NONE;
+}
+
+u16 add_sym(u16 t, u16 k) {
+    u16 id = nsym;
+    u16 sl = thash(t);
+    if (nsym >= MAX_SYM) { fail("S\r\n"); }
+    while (sy_h[sl] != NONE) { sl = (sl + 1) & 255; }
+    sy_t[id] = t;
+    sy_k[id] = k;
+    sy_v[id] = 0;
+    sy_a[id] = 0;
+    sy_b[id] = 0;
+    sy_h[sl] = id;
+    nsym++;
+    return id;
+}
+
+u16 intern(u16 t) {
+    u16 i = 0;
+    while (i < nstr) {
+        if (tteq(st_t[i], t) != 0) { return i; }
+        i++;
+    }
+    if (nstr >= MAX_STR) { fail("R\r\n"); }
+    st_t[nstr] = t;
+    nstr++;
+    return nstr - 1;
+}
+
+u16 find_pr(u16 fn, u16 t) {
+    u16 st = sy_a[fn];
+    u16 n = sy_v[fn];
+    u16 i = 0;
+    while (i < n) {
+        if (tteq(pr_t[st + i], t) != 0) { return st + i; }
+        i++;
+    }
+    return NONE;
+}
+
+u16 find_lc(u16 fn, u16 t) {
+    u16 i = 0;
+    while (i < nloc) {
+        if (lc_f[i] == fn) {
+            if (tteq(lc_t[i], t) != 0) { return i; }
+        }
+        i++;
+    }
+    return NONE;
+}
+
+u16 pnum(u16 t) {
+    u16 p = tk_p[t];
+    u16 n = tkl(t);
+    u16 i = 0;
+    u16 base = 10;
+    u16 v = 0;
+    u16 c1 = 0;
+    if (n > 2) {
+        if (getbyte(src, p) == 48) {
+            c1 = getbyte(src, p + 1);
+            if (c1 == 120) { base = 16; i = 2; }
+            if (c1 == 88)  { base = 16; i = 2; }
+        }
+    }
+    while (i < n) {
+        v = v * base + hexv(getbyte(src, p + i));
+        i++;
+    }
+    return v;
+}
+
+u16 pconst(void) {
+    u16 s = 0;
+    u16 v = 0;
+    if (tkk(pos) == TK_NUM) { v = pnum(pos); pos++; return v; }
+    s = find_sym(pos);
+    if (s == NONE) { fail("C\r\n"); }
+    pos++;
+    return sy_v[s];
+}
+
+void pass1(void) {
+    u16 id = 0;
+    u16 tid = 0;
+    u16 dp = 0;
+    u16 p0 = 0;
+    u16 hi = 0;
+    while (hi < 256) { sy_h[hi] = NONE; hi++; }
+    pos = 0;
+    while (tkk(pos) != TK_EOF) {
+        if (at("const") != 0) {
+            pos += 2;
+            tid = pos; pos++;
+            exp("=");
+            id = add_sym(tid, SK_CONST);
+            sy_v[id] = pconst();
+            exp(";");
+            continue;
+        }
+        pos++;
+        tid = pos; pos++;
+        if (at("(") != 0) {
+            id = add_sym(tid, SK_FUNC);
+            sy_a[id] = npr;
+            pos++;
+            if (at(")") == 0) {
+                if (at("void") != 0) {
+                    pos++;
+                } else {
+                    while (1) {
+                        pos++;
+                        pr_t[npr] = pos;
+                        npr++;
+                        sy_v[id] = sy_v[id] + 1;
+                        pos++;
+                        if (at(",") != 0) { pos++; } else { break; }
+                    }
+                }
+            }
+            exp(")");
+            exp("{");
+            sy_b[id] = pos;
+            dp = 1;
+            while (pos < ntok) {
+                if (dp == 0) { break; }
+                if (tkk(pos) == TK_STR) { intern(pos); }
+                if (at("asm") != 0) {
+                    pos += 2;
+                    p0 = 1;
+                    while (pos < ntok) {
+                        if (p0 == 0) { break; }
+                        if (at("{") != 0) { p0++; }
+                        if (at("}") != 0) { p0--; }
+                        pos++;
+                    }
+                    continue;
+                }
+                if (dp == 1) {
+                    if (at("u16") != 0) {
+                        pos++;
+                        if (nloc >= MAX_LOC) { fail("L\r\n"); }
+                        lc_f[nloc] = id;
+                        lc_t[nloc] = pos;
+                        nloc++;
+                        pos++;
+                        continue;
+                    }
+                }
+                if (at("{") != 0) { dp++; }
+                if (at("}") != 0) { dp--; }
+                pos++;
+            }
+            continue;
+        }
+        if (at("[") != 0) {
+            pos++;
+            id = add_sym(tid, SK_ARR);
+            sy_v[id] = pconst();
+            exp("]");
+            exp(";");
+            continue;
+        }
+        id = add_sym(tid, SK_GLOB);
+        if (at("=") != 0) { pos++; sy_v[id] = pconst(); }
+        exp(";");
+    }
+}
+
+// --- Codegen -----------------------------------------------------------------
+
+void em_vlbl(u16 t) {
+    u16 i = find_pr(cur_fn, t);
+    if (i != NONE) { em("_"); emtok(sy_t[cur_fn]); em("_"); emtok(pr_t[i]); return; }
+    i = find_lc(cur_fn, t);
+    if (i != NONE) { em("_"); emtok(sy_t[cur_fn]); em("_"); emtok(lc_t[i]); return; }
+    i = find_sym(t);
+    if (i == NONE) { fail("V\r\n"); }
+    em("_"); emtok(sy_t[i]);
+}
+
+void em_store(u16 t) {
+    em("LOAD16 R0, "); em_vlbl(t); em("\nLD (R0), R1\n");
+}
+
+void em_bool(u16 inv) {
+    u16 l0 = lbl_id;
+    u16 l1 = lbl_id + 1;
+    lbl_id += 2;
+    em_jz(l0);
+    em("LD0 R1\n");
+    if (inv == 0) { em("INC R1\n"); }
+    em_jmp(l1);
+    em_ldef(l0);
+    em("LD0 R1\n");
+    if (inv != 0) { em("INC R1\n"); }
+    em_ldef(l1);
+}
+
+void em_shift(u16 left) {
+    u16 l0 = lbl_id;
+    u16 l1 = lbl_id + 1;
+    lbl_id += 2;
+    em_ldef(l0);
+    em("LOAD16 R0, "); em_lbl(l1); em("\nJMP.Z R0, R2\n");
+    if (left != 0) { em("SHIFT.L R1\n"); } else { em("SHIFT.R R1\n"); }
+    em("DEC R2\n");
+    em_jmp(l0);
+    em_ldef(l1);
+}
+
+void cg_call(void) {
+    u16 f = ncf;
+    u16 s = find_sym(pos);
+    u16 na = 0;
+    u16 p0 = 0;
+    if (s == NONE) { fail("F\r\n"); }
+    cf_s[f] = s;
+    cf_a[f] = 0;
+    ncf++;
+    pos++;
+    exp("(");
+    if (at(")") == 0) {
+        while (1) {
+            cg_arith();
+            em("RCALL _ACT4_APUSH_R1\n");
+            f = ncf - 1;
+            cf_a[f] = cf_a[f] + 1;
+            if (at(",") != 0) { pos++; } else { break; }
+        }
+    }
+    exp(")");
+    ncf--;
+    s = cf_s[ncf];
+    na = cf_a[ncf];
+    p0 = sy_a[s];
+    while (na != 0) {
+        na--;
+        em("RCALL _ACT4_APOP_R1\nLOAD16 R0, _");
+        emtok(sy_t[s]); em("_"); emtok(pr_t[p0 + na]);
+        em("\nLD (R0), R1\n");
+    }
+    em("RCALL _"); emtok(sy_t[s]); em("\n");
+}
+
+void cg_atom(void) {
+    u16 t = pos;
+    u16 k = tkk(t);
+    u16 s = 0;
+    if (at("(") != 0) {
+        pos++;
+        cg_arith();
+        exp(")");
+        return;
+    }
+    if (k == TK_NUM) { em_num(pnum(t)); pos++; return; }
+    if (k == TK_CHR) { em_num(getbyte(src, tk_p[t] + 1)); pos++; return; }
+    if (k == TK_STR) { em("LOAD16 R1, _S"); emx(intern(t)); em("\n"); pos++; return; }
+    if (teq(t, "getbyte") != 0) {
+        pos++; exp("(");
+        cg_arith(); em("RCALL _ACT4_APUSH_R1\n");
+        exp(",");
+        cg_arith(); em("LD R2, R1\nRCALL _ACT4_APOP_R1\n");
+        exp(")");
+        em("RCALL _ACT4_GETBYTE\n");
+        return;
+    }
+    if (teq(t + 1, "(") != 0) { cg_call(); return; }
+    if (teq(t + 1, "[") != 0) {
+        em("LOAD16 R1, "); em_vlbl(t); em("\nRCALL _ACT4_APUSH_R1\n");
+        pos += 2;
+        cg_arith();
+        exp("]");
+        em("RCALL _ACT4_APOP_R2\nADD R1, R2\nLD R0, R1\nLD R1, (R0)\n");
+        return;
+    }
+    pos++;
+    if (find_pr(cur_fn, t) != NONE) { em("LOAD16 R0, "); em_vlbl(t); em("\nLD R1, (R0)\n"); return; }
+    if (find_lc(cur_fn, t) != NONE) { em("LOAD16 R0, "); em_vlbl(t); em("\nLD R1, (R0)\n"); return; }
+    s = find_sym(t);
+    if (s == NONE) { fail("I\r\n"); }
+    if (sy_k[s] == SK_CONST) { em_num(sy_v[s]); return; }
+    if (sy_k[s] == SK_ARR) { em("LOAD16 R1, _"); emtok(sy_t[s]); em("\n"); return; }
+    em("LOAD16 R0, _"); emtok(sy_t[s]); em("\nLD R1, (R0)\n");
+}
+
+u16 aop(void) {
+    if (at("+") != 0)  { return 1; }
+    if (at("-") != 0)  { return 2; }
+    if (at("*") != 0)  { return 3; }
+    if (at("/") != 0)  { return 4; }
+    if (at("%") != 0)  { return 5; }
+    if (at("&") != 0)  { return 6; }
+    if (at("|") != 0)  { return 7; }
+    if (at("<<") != 0) { return 8; }
+    if (at(">>") != 0) { return 9; }
+    return 0;
+}
+
+void cg_arith(void) {
+    u16 op = 0;
+    cg_atom();
+    while (1) {
+        op = aop();
+        if (op == 0) { return; }
+        ar_op[nar] = op;
+        nar++;
+        pos++;
+        em("RCALL _ACT4_APUSH_R1\n");
+        cg_atom();
+        em("LD R2, R1\nRCALL _ACT4_APOP_R1\n");
+        nar--;
+        op = ar_op[nar];
+        if (op == 1) { em("ADD R1, R2\n"); }
+        if (op == 2) { em("SUB R1, R2\n"); }
+        if (op == 3) { em("RCALL _ACT4_APUSH_R1\nAPUSH R2\nRCALL MULT\nRCALL _ACT4_APOP_R1\n"); }
+        if (op == 4) { em("RCALL _ACT4_APUSH_R1\nAPUSH R2\nRCALL DIV\nRCALL _ACT4_APOP_R1\n"); }
+        if (op == 5) { em("RCALL _ACT4_APUSH_R1\nAPUSH R2\nRCALL MOD\nRCALL _ACT4_APOP_R1\n"); }
+        if (op == 6) { em("AND R1, R2\n"); }
+        if (op == 7) { em("OR R1, R2\n"); }
+        if (op == 8) { em_shift(1); }
+        if (op == 9) { em_shift(0); }
+    }
+}
+
+void cg_expr(void) {
+    u16 op = 0;
+    cg_arith();
+    if (at("==") != 0) { op = 1; }
+    if (at("!=") != 0) { op = 2; }
+    if (at("<") != 0)  { op = 3; }
+    if (at(">") != 0)  { op = 4; }
+    if (at("<=") != 0) { op = 5; }
+    if (at(">=") != 0) { op = 6; }
+    if (op == 0) { return; }
+    ar_op[nar] = op;
+    nar++;
+    pos++;
+    em("RCALL _ACT4_APUSH_R1\n");
+    cg_arith();
+    em("LD R2, R1\nRCALL _ACT4_APOP_R1\n");
+    nar--;
+    op = ar_op[nar];
+    if (op == 1) { em("SUB R1, R2\n"); em_bool(1); }
+    if (op == 2) { em("SUB R1, R2\n"); em_bool(0); }
+    if (op == 3) { em("RCALL _CMP_LT\n"); }
+    if (op == 4) { em("RCALL _CMP_GT\n"); }
+    if (op == 5) { em("RCALL _CMP_LE\n"); }
+    if (op == 6) { em("RCALL _CMP_GE\n"); }
+}
+
+void cg_fn(u16 fid) {
+    u16 t = 0;
+    u16 k = 0;
+    u16 l0 = 0;
+    u16 l1 = 0;
+    u16 dp = 0;
+    u16 s = 0;
+    cur_fn = fid;
+    nct = 0;
+    nlp = 0;
+    em(".align\n_"); emtok(sy_t[fid]); em(":\nRPUSH R0\n");
+    if (teq(sy_t[fid], "main") != 0) { em("RCALL _act4_zero_bss\n"); }
+    pos = sy_b[fid];
+    while (pos < ntok) {
+        if (at("}") != 0) {
+            pos++;
+            if (nct == 0) { break; }
+            nct--;
+            if (ct_k[nct] == 2) {
+                nlp--;
+                em_jmp(lp_s[nlp]);
+                em_ldef(lp_e[nlp]);
+                continue;
+            }
+            if (ct_st[nct] == 0) {
+                if (at("else") != 0) {
+                    em_jmp(ct_l2[nct]);
+                    em_ldef(ct_l1[nct]);
+                    ct_st[nct] = 1;
+                    nct++;
+                    pos++;
+                    exp("{");
+                    continue;
+                }
+                em_ldef(ct_l1[nct]);
+            } else {
+                em_ldef(ct_l2[nct]);
+            }
+            continue;
+        }
+        if (at("if") != 0) {
+            pos++; exp("("); cg_expr(); exp(")"); exp("{");
+            l0 = lbl_id; l1 = lbl_id + 1; lbl_id += 2;
+            ct_k[nct] = 1; ct_l1[nct] = l0; ct_l2[nct] = l1; ct_st[nct] = 0;
+            nct++;
+            em_jz(l0);
+            continue;
+        }
+        if (at("while") != 0) {
+            pos++;
+            l0 = lbl_id; l1 = lbl_id + 1; lbl_id += 2;
+            ct_k[nct] = 2; nct++;
+            lp_s[nlp] = l0; lp_e[nlp] = l1; nlp++;
+            em_ldef(l0);
+            exp("("); cg_expr(); exp(")");
+            em_jz(l1);
+            exp("{");
+            continue;
+        }
+        if (at("break") != 0) { pos++; exp(";"); em_jmp(lp_e[nlp - 1]); continue; }
+        if (at("continue") != 0) { pos++; exp(";"); em_jmp(lp_s[nlp - 1]); continue; }
+        if (at("return") != 0) {
+            pos++;
+            if (at(";") == 0) { cg_expr(); }
+            exp(";");
+            em("LOAD16 R0, _ACT4_RET\nJMP R0\n");
+            continue;
+        }
+        if (at("asm") != 0) {
+            pos++; exp("{");
+            s = tk_p[pos - 1] + 1;
+            dp = 1;
+            while (pos < ntok) {
+                if (at("{") != 0) { dp++; }
+                if (at("}") != 0) { dp--; if (dp == 0) { break; } }
+                pos++;
+            }
+            l0 = tk_p[pos];
+            while (s < l0) { emc(getbyte(src, s)); s++; }
+            emc(10);
+            pos++;
+            continue;
+        }
+        if (at("setbyte") != 0) {
+            pos++; exp("(");
+            cg_arith(); em("RCALL _ACT4_APUSH_R1\n"); exp(",");
+            cg_arith(); em("RCALL _ACT4_APUSH_R1\n"); exp(",");
+            cg_arith(); em("LD R3, R1\n"); exp(")"); exp(";");
+            em("RCALL _ACT4_APOP_R2\nRCALL _ACT4_APOP_R1\nRCALL _ACT4_SETBYTE\n");
+            continue;
+        }
+        if (at("u16") != 0) {
+            pos++; t = pos; pos++;
+            if (at("=") != 0) { pos++; cg_expr(); em_store(t); }
+            exp(";");
+            continue;
+        }
+        t = pos;
+        if (teq(t + 1, "(") != 0) { cg_call(); exp(";"); continue; }
+        if (teq(t + 1, "[") != 0) {
+            em("LOAD16 R1, "); em_vlbl(t); em("\nRCALL _ACT4_APUSH_R1\n");
+            pos += 2; cg_arith(); exp("]");
+            em("RCALL _ACT4_APOP_R2\nADD R1, R2\nRCALL _ACT4_APUSH_R1\n");
+            exp("="); cg_expr(); exp(";");
+            em("RCALL _ACT4_APOP_R2\nLD (R2), R1\n");
+            continue;
+        }
+        if (teq(t + 1, "++") != 0) {
+            pos += 2; exp(";");
+            em("LOAD16 R0, "); em_vlbl(t); em("\nLD R1, (R0)\nINC R1\nLD (R0), R1\n");
+            continue;
+        }
+        if (teq(t + 1, "--") != 0) {
+            pos += 2; exp(";");
+            em("LOAD16 R0, "); em_vlbl(t); em("\nLD R1, (R0)\nDEC R1\nLD (R0), R1\n");
+            continue;
+        }
+        if (teq(t + 1, "+=") != 0) { k = 1; } else { k = 0; }
+        if (teq(t + 1, "-=") != 0) { k = 2; }
+        if (k != 0) {
+            pos += 2;
+            em("LOAD16 R0, "); em_vlbl(t); em("\nLD R1, (R0)\nRCALL _ACT4_APUSH_R1\n");
+            cg_arith(); exp(";");
+            em("LD R2, R1\nRCALL _ACT4_APOP_R1\n");
+            if (k == 1) { em("ADD R1, R2\n"); } else { em("SUB R1, R2\n"); }
+            em_store(t);
+            continue;
+        }
+        pos++; exp("="); cg_expr(); exp(";");
+        em_store(t);
+    }
+    em("LOAD16 R0, _ACT4_RET\nJMP R0\n");
+}
+
+// --- Driver ------------------------------------------------------------------
+
+void main(void) {
+    u16 i = 0;
+    u16 j = 0;
+    u16 c = 0;
+    u16 d = 0;
+    u16 n = 0;
+    sp1 = args; sp2 = 32;
+    asm { LOAD16 R0, _sp1
+          LD R1, (R0)
+          LOAD16 R0, _sp2
+          LD R2, (R0)
+          LD0 R3
+          LD0 R0
+          INC R0
+          TRAP R0, 0x23 }
+    while (j < 2) {
+        while (is_sp(getbyte(args, i)) != 0) { i++; }
+        if (j == 0) { d = ipath; } else { d = opath; }
+        n = 0;
+        while (1) {
+            c = getbyte(args, i);
+            if (c == 0) { break; }
+            if (is_sp(c) != 0) { break; }
+            setbyte(d, n, c);
+            n++; i++;
+        }
+        setbyte(d, n, 0);
+        j++;
+    }
+    if (s_open(ipath, 0) != 0) { fail("O\r\n"); }
+    ifd = sr2;
+    while (1) {
+        c = s_read(ifd);
+        if (c == 3) { break; }
+        if (sr2 == 0) { break; }
+        i = 0;
+        n = sr2 << 1;
+        while (i < n) {
+            d = getbyte(rbuf, i);
+            if (d == 0) { break; }
+            setbyte(src, src_len, d);
+            src_len++; i++;
+        }
+    }
+    setbyte(src, src_len, 0);
+    s_close(ifd);
+    lex();
+    pass1();
+    if (s_open(opath, 1) != 0) { fail("P\r\n"); }
+    ofd = sr2;
+    em(".include "); emc(34); em("common.inc"); emc(34);
+    em("\n.org 0x0400\n_entry:\nLOAD16 R1, _main\nJMP R1\n");
+    i = 0;
+    while (i < nsym) {
+        if (sy_k[i] == SK_GLOB) {
+            if (sy_v[i] != 0) {
+                em(".align\n_"); emtok(sy_t[i]); em(": .word 0x"); emx(sy_v[i]); em("\n");
+            }
+        }
+        i++;
+    }
+    i = 0;
+    while (i < nstr) {
+        em(".align\n_S"); emx(i); em(": .asciz "); emtok(st_t[i]); em("\n");
+        i++;
+    }
+    i = 0;
+    while (i < nsym) {
+        if (sy_k[i] == SK_FUNC) { cg_fn(i); }
+        i++;
+    }
+    em(".align\n_act4_zero_bss:\nRPUSH R0\n");
+    em("LOAD16 R2, _act4_bss_start\nLOAD16 R3, _act4_bss_end\n");
+    em("SUB R3, R2\nLOAD16 R0, _zb_d\nJMP.Z R0, R3\nLD0 R1\n");
+    em("_zb_l:\nLD (R2), R1\nINC R2\nDEC R3\n");
+    em("LOAD16 R0, _zb_d\nJMP.Z R0, R3\n");
+    em("LOAD16 R0, _zb_l\nJMP R0\n_zb_d:\nRRET\n.include ");
+    emc(34); em("M4R_LIB.asm"); emc(34); em("\n.align\n_act4_bss_start:\n");
+    i = 0;
+    while (i < nsym) {
+        if (sy_k[i] == SK_GLOB) {
+            if (sy_v[i] == 0) { em("_"); emtok(sy_t[i]); em(": .resw 1\n"); }
+        }
+        if (sy_k[i] == SK_ARR) {
+            em("_"); emtok(sy_t[i]); em(": .resw 0x"); emx(sy_v[i]); em("\n");
+        }
+        if (sy_k[i] == SK_FUNC) {
+            n = sy_a[i];
+            j = 0;
+            while (j < sy_v[i]) {
+                em("_"); emtok(sy_t[i]); em("_"); emtok(pr_t[n + j]); em(": .resw 1\n");
+                j++;
+            }
+        }
+        i++;
+    }
+    i = 0;
+    while (i < nloc) {
+        em("_"); emtok(sy_t[lc_f[i]]); em("_"); emtok(lc_t[i]); em(": .resw 1\n");
+        i++;
+    }
+    em("_act4_bss_end:\n");
+    flsh();
+    s_close(ofd);
+    s_puts("sh: ok\r\n");
+    s_exit(0);
+}

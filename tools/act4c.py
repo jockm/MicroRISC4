@@ -2440,18 +2440,20 @@ class CodeGen:
                 continue
             lbl = f"_{name}"
             if decl.array_inits is not None:
-                vals = [self.eval_const_init(e) & 0xFFFF for e in decl.array_inits]
-                if any(v != 0 for v in vals):
-                    inits = [f"0x{v:04X}" for v in vals]
+                items = [self.eval_global_init_word(e) for e in decl.array_inits]
+                if any(sym is not None or v != 0 for sym, v in items):
+                    inits = [sym if sym is not None else f"0x{v:04X}" for sym, v in items]
                     self.emit_raw(f"{lbl}: .word " + ", ".join(inits))
                 else:
-                    bss_globals.append((lbl, len(vals)))
+                    bss_globals.append((lbl, len(items)))
             elif decl.typ.array_size is not None:
                 sz = decl.typ.word_size(self.structs)
                 bss_globals.append((lbl, sz))
             elif decl.init_expr is not None:
-                v = self.eval_const_init(decl.init_expr) & 0xFFFF
-                if v != 0:
+                sym, v = self.eval_global_init_word(decl.init_expr)
+                if sym is not None:
+                    self.emit_raw(f"{lbl}: .word {sym}")
+                elif v != 0:
                     self.emit_raw(f"{lbl}: .word 0x{v:04X}")
                 else:
                     bss_globals.append((lbl, 1))
@@ -2606,6 +2608,29 @@ class CodeGen:
                     safe.add(f"_{fn.name}_{decl.name}")
 
         return safe
+
+    def eval_global_init_word(self, expr: Any) -> Tuple[Optional[str], int]:
+        if isinstance(expr, StrLit):
+            return (expr.label, 0)
+        if isinstance(expr, UnaryOp) and expr.op == "&" and isinstance(expr.operand, VarRef):
+            target = expr.operand.name
+            if target in self.global_vars:
+                g = self.global_vars[target]
+                if g.address is not None:
+                    return (None, g.address & 0xFFFF)
+                return (f"_{target}", 0)
+            if target in self.functions:
+                return (f"_{target}", 0)
+        if isinstance(expr, VarRef):
+            if expr.name in self.functions:
+                return (f"_{expr.name}", 0)
+            if expr.name in self.global_vars:
+                g = self.global_vars[expr.name]
+                if g.typ.array_size is not None:
+                    if g.address is not None:
+                        return (None, g.address & 0xFFFF)
+                    return (f"_{expr.name}", 0)
+        return (None, self.eval_const_init(expr) & 0xFFFF)
 
     def eval_const_init(self, expr: Any) -> int:
         if isinstance(expr, IntLit):

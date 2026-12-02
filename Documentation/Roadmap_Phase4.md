@@ -110,11 +110,11 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track J: Resident ACT4 Compiler (`act4c.a4`) Cleanup, Completion & Full Self-Hosting
 *Goal: Clean up `mr4src/act4/apps/act4c.a4`, finish Stages 4–7 of [Road_to_Resident_Compiler.md](Road_to_Resident_Compiler.md), bring it into compliance with Phase 3 language additions, and achieve a reproducible on-board Generation-2 self-hosting bootstrap.*
 
-- [ ] **J.1 Code Audit, Magic-Number Elimination & Documentation Refactor (`act4c.a4`)**
-  - Audit all functions and tables in `mr4src/act4/apps/act4c.a4`:
-    - Replace all raw magic numbers (token tags, AST node kinds, operator precedence IDs, type/storage flags, ASCII character codes, table capacities, syscall constants) with clear named `const u16` definitions grouped at the top of the file (or in a companion `act4c_defs.a4` imported module if helpful).
-    - Add concise section headers, data-structure layout tables, and per-function doc comments explaining inputs, outputs, invariants, and static-frame/stack usage.
-    - Keep `make os-test` (all existing resident compiler smoke & shell tests) 100% green after cleanup with zero behavioral regressions.
+- [x] **J.1 Code Audit, Magic-Number Elimination & Documentation Refactor (`act4c.a4`)**
+  - Refactored `mr4src/act4/apps/act4c.a4` into 12 clearly documented sections with per-function doc comments, data-structure layout summary, and zero raw magic numbers (`ACT4C_T_*`, `ACT4C_SYM_*`, `ACT4C_TYPE_*`, `ACT4C_FLAG_*`, `ACT4C_INIT_*`, `ACT4C_OP_*`, `ACT4C_PREC_*`, `ACT4C_CTRL_*`, `ACT4C_LEX_*`, `ACT4C_ARG_*`, `ACT4C_READ_*`, `ACT4C_CH_*`).
+  - Resolved the `fd8175a` 16-bit BSS overflow (`0x101DC` → **`0xDCF9`**, reclaiming **`7,686` words** of RAM below `ASP = 0xFAFF` and shrinking `ACT4C.PRG` `61,026 B → 56,578 B`) via token-referenced symbol names (`act4c_symbol_name_token`), packed `(kind, file_id)` token metadata (`act4c_token_kind_file`), a flat parameter token arena (`act4c_param_tokens`), length-dispatched `act4c_keyword` (fixing the hidden `"fun"` → `"func"` ASCII typo), and shared codegen emission helpers.
+  - Added symbolic global initializer support (`&global`, array decay, function refs, string literals) in both `mr4src/act4/apps/act4c.a4` and `tools/act4c.py` (fixing host compiler dropping `Pair *p = &pair;` to BSS `0`).
+  - **Verified:** `make os-build` PASS, `os_resident_compiler_array_smoke` PASS (`31/31` resident == host), `os_resident_compiler_shell` PASS (`14/14` subtests), `make test-act4c` (`6/6` bit-exact SHA-256), `make test-act4c-opt` (`2/2`), `make test-csp` (`4/4`), `make test-xi` (`3/3`).
 - [ ] **J.2 Complete Stage 4 Full Language Semantics (`Road_to_Resident_Compiler.md`)**
   - Finish all remaining Stage 4 checklist slices in order, adding a host-vs-resident differential fixture for each:
     - General index expressions, pointer indexing (`p[i]`), and local-array indexing.

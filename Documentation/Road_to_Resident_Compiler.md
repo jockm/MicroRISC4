@@ -325,8 +325,10 @@ update this checklist.
   - [x] Static local u16 array declarations and expression-indexed reads,
     assignments, compound assignments, and prefix/postfix updates.
   - [x] Pointer indexing (`p[i]`) and pointer index expressions.
-- [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
+- [x] `sizeof` and complete byte-operation support (`getbyte` has basic
   coverage; add `setbyte` and edge cases).
+  - [x] Runtime `sizeof(u16)` and `sizeof(u16 *)` expressions.
+  - [x] `setbyte` statements and low/high-byte `getbyte` edge coverage.
 - [ ] Structure member access (`.` and `->`) and aggregate array indexing.
 - [ ] Function-pointer assignment, calls, and validation.
 - [ ] Complete inline-assembly coverage, then runtime traps, trap-bound

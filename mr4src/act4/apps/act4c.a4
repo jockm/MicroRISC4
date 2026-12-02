@@ -2850,15 +2850,47 @@ void act4c_codegen_call(void) {
 void act4c_codegen_getbyte(void) {
     act4c_expect_text("getbyte");
     act4c_expect_text("(");
-    act4c_codegen_load_simple(act4c_parse_pos);
-    act4c_parse_pos++;
+    act4c_codegen_expression();
     act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
     act4c_expect_text(",");
-    act4c_codegen_load_simple(act4c_parse_pos);
-    act4c_parse_pos++;
+    act4c_codegen_expression();
     act4c_emit_text("LD      R2, R1\r\nRCALL   _ACT4_APOP_R1\r\n");
     act4c_expect_text(")");
     act4c_emit_text("RCALL   _ACT4_GETBYTE\r\n");
+}
+
+void act4c_codegen_setbyte(void) {
+    act4c_expect_text("setbyte");
+    act4c_expect_text("(");
+    act4c_codegen_expression();
+    act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+    act4c_expect_text(",");
+    act4c_codegen_expression();
+    act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+    act4c_expect_text(",");
+    act4c_codegen_expression();
+    act4c_emit_text("LD      R3, R1\r\n");
+    act4c_expect_text(")");
+    act4c_emit_text("RCALL   _ACT4_APOP_R2\r\nRCALL   _ACT4_APOP_R1\r\nRCALL   _ACT4_SETBYTE\r\n");
+}
+
+void act4c_codegen_sizeof(void) {
+    u16 size = 0;
+    u16 count = 0;
+    act4c_expect_text("sizeof");
+    act4c_expect_text("(");
+    act4c_parse_type();
+    size = act4c_parse_type_size;
+    if (act4c_at_text("[") != 0) {
+        act4c_parse_pos++;
+        count = act4c_parse_const_expr();
+        act4c_expect_text("]");
+        size = size * count;
+    }
+    act4c_expect_text(")");
+    act4c_emit_text("LOAD16  R1, 0x");
+    act4c_emit_hex16(size);
+    act4c_emit_text("\r\n");
 }
 
 void act4c_codegen_expression(void) {
@@ -2885,6 +2917,17 @@ void act4c_codegen_expression(void) {
     while (act4c_parse_pos < act4c_token_count) {
         token_id = act4c_parse_pos;
         if (want_value != 0) {
+            if (act4c_token_equals(token_id, "sizeof") != 0) {
+                act4c_codegen_sizeof();
+                act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+                want_value = 0;
+                while (act4c_expr_op_count != 0
+                    && act4c_expr_ops[act4c_expr_op_count - 1] != 0
+                    && act4c_expr_ops[act4c_expr_op_count - 1] <= 6) {
+                    act4c_codegen_reduce_top();
+                }
+                continue;
+            }
             op = act4c_codegen_operator(token_id, 1);
             if (act4c_at_text("(") != 0) {
                 if (act4c_expr_op_count >= ACT4C_EXPR_DEPTH) {
@@ -3222,6 +3265,9 @@ void act4c_codegen_statement(void) {
             act4c_emit_text("\r\nJMP     R0\r\n");
         } else if (act4c_at_text("asm") != 0) {
             act4c_codegen_inline_asm();
+        } else if (act4c_at_text("setbyte") != 0) {
+            act4c_codegen_setbyte();
+            act4c_expect_text(";");
         } else if (act4c_codegen_is_type_start(act4c_parse_pos) != 0) {
             act4c_codegen_local_declaration();
         } else if (act4c_parse_pos + 5

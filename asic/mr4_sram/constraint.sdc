@@ -51,6 +51,13 @@ if {$sram_div > 1} {
             set sram_edges {5 9 13}
         }
         create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_drv
+        if {[llength $sram_clk_nets] > 0} {
+            set_dont_touch $sram_clk_nets
+        }
+        set sram_clk_cells [get_cells -quiet -of_objects $sram_clk_drv]
+        if {[llength $sram_clk_cells] > 0} {
+            set_dont_touch $sram_clk_cells
+        }
         set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks sram_clk]
         set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks sram_clk]
         # Hard SRAM launches A_DOUT on sram_clk rise; core_clk captures sramDiv cycles later

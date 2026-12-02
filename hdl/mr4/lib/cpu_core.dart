@@ -1454,11 +1454,33 @@ class CpuCore extends Module {
     }
 
     // =========================================================================
-    // Unconditional Non-Reset IF1->IF2 BTB Target/Slot Latch (Track I.2b)
-    // Removes paLaunch MUX2_X1 and sync-reset AND2_X1 from if2BtbTargetQ.D!
-    // (Safe in 4-state sim: if2BtbHitQ resets to 0 and only asserts after a
-    // valid BTB entry has been written into btb_tgt_{lo,hi}_ram.)
+    // Unconditional Non-Reset Datapath Latches (Track I.2b & I.3c)
+    // Removes sync-reset gates from if2BtbTargetQ, mDataQ/mDataInvQ, and
+    // wbDataQ/wbDataInvQ (all consumers are gated by reset-to-0 valid/fwd FFs).
     // =========================================================================
+    if (use5Stage) {
+      mDataQ!.put(0);
+      mDataInvQ!.put(0);
+      if (config.enableShadowRegs) mShadowDataQ!.put(0);
+      wbDataQ.put(0);
+      if (config.enableShadowRegs) wbShadowDataQ.put(0);
+      Sequential(clk, [
+        wbDataQ < mDataQ,
+        if (config.enableShadowRegs) wbShadowDataQ < mShadowDataQ!,
+        mDataQ < nextWbData,
+        mDataInvQ < nextWbDataInv,
+        if (config.enableShadowRegs) mShadowDataQ! < effL,
+      ]);
+    } else {
+      wbDataQ.put(0);
+      wbDataInvQ!.put(0);
+      if (config.enableShadowRegs) wbShadowDataQ.put(0);
+      Sequential(clk, [
+        wbDataQ < nextWbData,
+        wbDataInvQ < nextWbDataInv,
+        if (config.enableShadowRegs) wbShadowDataQ < effL,
+      ]);
+    }
     if (use7Stage && useBtb) {
       Sequential(clk, [
         if2BtbSlotQ! < btbRdSlot,
@@ -1671,22 +1693,17 @@ class CpuCore extends Module {
       // Stage 3 -> Stage 4 (-> Stage 5 in 5-stage mode) Pipeline Latches
       // =======================================================================
       if (use5Stage) ...[
-        // Stage 4 (M) -> Stage 5 (WB) pure-FF advance
+        // Stage 4 (M) -> Stage 5 (WB) control advance (data regs in non-reset Sequential)
         wbValidQ < mValidQ!,
         wbWbEnQ < mWbEnQ!,
         wbWbIdxQ < mWbIdxQ!,
-        wbDataQ < mDataQ!,
         if (config.enableShadowRegs) wbXchgQ < mXchgQ!,
-        if (config.enableShadowRegs) wbShadowDataQ < mShadowDataQ!,
 
-        // Stage 3 (EX / memIsWb / crossTrap) -> Stage 4 (BR/MEM) latch
+        // Stage 3 (EX / memIsWb / crossTrap) -> Stage 4 (BR/MEM) control latch
         mValidQ < (memIsWb | crossTrapClobbersR0 | exFire),
         mWbEnQ < nextWbEn,
         mWbIdxQ < nextWbIdx,
-        mDataQ < nextWbData,
-        mDataInvQ! < nextWbDataInv,
         if (config.enableShadowRegs) mXchgQ! < nextWbXchg,
-        if (config.enableShadowRegs) mShadowDataQ! < effL,
 
         // Port B & Branch control registered cleanly for Stage 4 (BR/MEM)
         mIsLoadQ! < (exFire & exIsLoadQ),
@@ -1725,14 +1742,11 @@ class CpuCore extends Module {
           mBtbUpdTargetQ! < exRegBranchTarget,
         ],
       ] else ...[
-        // 4-stage: Stage 3 (EX / MEM) -> Stage 4 (WB) Pipeline Latch
+        // 4-stage: Stage 3 (EX / MEM) -> Stage 4 (WB) control latch
         wbValidQ < (memIsWb | crossTrapClobbersR0 | exFire),
         wbWbEnQ < nextWbEn,
         wbWbIdxQ < nextWbIdx,
-        wbDataQ < nextWbData,
-        wbDataInvQ! < nextWbDataInv,
         if (config.enableShadowRegs) wbXchgQ < nextWbXchg,
-        if (config.enableShadowRegs) wbShadowDataQ < effL,
       ],
 
       // Compact BTB Valid + 2-Bit Saturating Counter Updates (Track G.2)

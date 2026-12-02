@@ -317,14 +317,14 @@ update this checklist.
     expressions (`++*(p + n)`, `(*(p + n))--`).
   - [x] Pointer-variable arithmetic and updates (`p++`, `p--`, `p += n`,
     `p -= n`) and expression-based pointer lvalue validation.
-- [ ] General index expressions; pointer and local-array indexing. This
+- [x] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.
   - [x] General expression indices for global u16 arrays, including reads,
     assignments, compound assignments, and prefix/postfix updates
     (`values[index - 1]`).
   - [x] Static local u16 array declarations and expression-indexed reads,
     assignments, compound assignments, and prefix/postfix updates.
-  - [ ] Pointer indexing (`p[i]`) and pointer index expressions.
+  - [x] Pointer indexing (`p[i]`) and pointer index expressions.
 - [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
   coverage; add `setbyte` and edge cases).
 - [ ] Structure member access (`.` and `->`) and aggregate array indexing.

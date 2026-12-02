@@ -212,7 +212,7 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
         test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-mesh2d test-xi test-asm sim debug \
-        generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh48 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
+        generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh32 ulx3s-mesh40 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \

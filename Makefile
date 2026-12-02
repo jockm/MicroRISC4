@@ -55,6 +55,7 @@ ULX3S_ENABLE_SPI       ?= 0
 ULX3S_ENABLE_MATH      ?= 0
 ULX3S_ENABLE_FPU       ?= 0
 ULX3S_ENABLE_5STAGE    ?= 0
+ULX3S_PIPELINE_DEPTH   ?= 4
 ULX3S_BTB_ENTRIES      ?= 0
 ULX3S_LPF              := $(ROHD_DIR)/boards/ulx3s/ulx3s_v20.lpf
 ULX3S_TOP              := Ulx3sTop
@@ -75,6 +76,7 @@ CL5_CLOCK_MHZ          ?= 48
 CL5_ENABLE_MATH        ?= 0
 CL5_ENABLE_FPU         ?= 0
 CL5_ENABLE_5STAGE      ?= 0
+CL5_PIPELINE_DEPTH     ?= 4
 CL5_BTB_ENTRIES        ?= 0
 CL5_DEVICE             ?= 25k
 CL5_PACKAGE            ?= CABGA256
@@ -108,6 +110,7 @@ ASIC_ENABLE_SPI        ?= 0
 ASIC_ENABLE_MATH       ?= 0
 ASIC_ENABLE_FPU        ?= 0
 ASIC_ENABLE_5STAGE     ?= 0
+ASIC_PIPELINE_DEPTH    ?= 4
 ASIC_BTB_ENTRIES       ?= 0
 ASIC_PLATFORM          ?= nangate45
 ORFS_USE_DOCKER        ?= 1
@@ -425,6 +428,7 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 		$(if $(filter-out 0 none,$(ULX3S_ENABLE_MATH)),--enable-math "$(ULX3S_ENABLE_MATH)",) \
 		$(if $(filter 1,$(ULX3S_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ULX3S_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ULX3S_PIPELINE_DEPTH)),--pipeline-depth $(ULX3S_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ULX3S_BTB_ENTRIES)),--btb-entries "$(ULX3S_BTB_ENTRIES)",) \
 		$(if $(ULX3S_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
@@ -608,6 +612,7 @@ generate-cl5: setup | $(CL5_BLD)
 		$(if $(filter-out 0 none,$(CL5_ENABLE_MATH)),--enable-math "$(CL5_ENABLE_MATH)",) \
 		$(if $(filter 1,$(CL5_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(CL5_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(CL5_PIPELINE_DEPTH)),--pipeline-depth $(CL5_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(CL5_BTB_ENTRIES)),--btb-entries "$(CL5_BTB_ENTRIES)",) \
 		$(if $(CL5_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
@@ -686,6 +691,7 @@ generate-asic: setup | $(ASIC_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -762,6 +768,7 @@ generate-asic-tile: setup | $(ASIC_TILE_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -978,6 +985,7 @@ generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -1110,6 +1118,7 @@ generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -1252,6 +1261,7 @@ generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -1312,6 +1322,7 @@ generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		--num-tiles 4 \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
@@ -1411,6 +1422,7 @@ generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
 		$(if $(filter 1,$(ASIC_MESH_TORUS)),--torus,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_MESH_TOP)"

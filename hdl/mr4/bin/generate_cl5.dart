@@ -24,6 +24,7 @@ void main(List<String> args) async {
   var mathMode = 'none'; // none | core0 | all
   var enableFpu = false;
   var enable5Stage = false;
+  var pipelineDepth = 4;
   var btbEntries = 0;
 
   for (var i = 0; i < args.length; i++) {
@@ -56,6 +57,10 @@ void main(List<String> args) async {
       enableFpu = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
+      if (pipelineDepth < 5) pipelineDepth = 5;
+    } else if (args[i] == '--pipeline-depth' && i + 1 < args.length) {
+      pipelineDepth = int.tryParse(args[++i]) ?? pipelineDepth;
+      if (pipelineDepth >= 5) enable5Stage = true;
     } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
       btbEntries = int.tryParse(args[++i]) ?? btbEntries;
     }
@@ -76,7 +81,7 @@ void main(List<String> args) async {
     '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
     '${enableCore0Math ? ', math=$mathMode' : ''}'
     '${enableFpu ? ', fpu=fp16' : ''}'
-    '${enable5Stage ? ', pipe=5stage' : ''}'
+    '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''})...',
   );
 
@@ -94,6 +99,7 @@ void main(List<String> args) async {
     enableNoc: nocCores >= 2,
     enableSdramCache: false,
     enable5Stage: enable5Stage,
+    pipelineDepth: pipelineDepth,
     btbEntries: btbEntries,
     clkFreqMhz: clkFreqMhz,
     nocChannels: nocChannels,

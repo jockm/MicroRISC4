@@ -21,6 +21,7 @@ class CpuConfig {
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
+  final int pipelineDepth;
   final int btbEntries;
   final bool? usePrefixAdder;
   final int memReadLatency;
@@ -59,6 +60,7 @@ class CpuConfig {
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
+    this.pipelineDepth = 4,
     this.btbEntries = 0,
     this.usePrefixAdder,
     this.memReadLatency = 2,
@@ -88,6 +90,8 @@ class CpuConfig {
   bool get hasEpc => enableEpc ?? enableCrossTraps;
   bool get hasPrefixAdder =>
       usePrefixAdder ?? (memoryTarget != MemoryTarget.fpgaEcp5);
+  bool get use5Stage => enable5Stage || pipelineDepth >= 5;
+  bool get use7Stage => pipelineDepth == 7;
 
   /// Read-only CPU_VER (0x001B): {major[7:0], minor[7:0]}.
   int get cpuVersionWord =>

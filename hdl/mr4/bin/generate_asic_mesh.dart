@@ -34,6 +34,7 @@ void main(List<String> args) async {
   var enableMath = false;
   var enableFpu = false;
   var enable5Stage = false;
+  var pipelineDepth = 4;
   var btbEntries = 0;
   var sramInterleaved = false;
   var sramPdk = SramPdk.fakeram7;
@@ -74,6 +75,10 @@ void main(List<String> args) async {
       enableFpu = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
+      if (pipelineDepth < 5) pipelineDepth = 5;
+    } else if (args[i] == '--pipeline-depth' && i + 1 < args.length) {
+      pipelineDepth = int.tryParse(args[++i]) ?? pipelineDepth;
+      if (pipelineDepth >= 5) enable5Stage = true;
     } else if (args[i] == '--btb-entries' && i + 1 < args.length) {
       btbEntries = int.tryParse(args[++i]) ?? btbEntries;
     } else if (args[i] == '--sram-interleaved') {
@@ -126,6 +131,7 @@ void main(List<String> args) async {
     enableSdramCache: false,
     isPipelined: true,
     enable5Stage: enable5Stage,
+    pipelineDepth: pipelineDepth,
     btbEntries: btbEntries,
     memReadLatency: memLatency,
     memoryTarget: target,
@@ -149,7 +155,7 @@ void main(List<String> args) async {
     '${romWords != null ? ', bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w' : ', bootRom=none'}'
     '${enableMath ? ', math=on' : ''}'
     '${enableFpu ? ', fpu=fp16' : ''}'
-    '${enable5Stage ? ', pipe=5stage' : ''}'
+    '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''}'
     '${uartDivisor != null ? ', uartDiv=$uartDivisor' : ''})...',
   );

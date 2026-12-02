@@ -134,6 +134,8 @@ class Mr4Tile extends Module {
       enableSdramCache: false,
       isPipelined: true,
       enable5Stage: baseCfg.enable5Stage,
+      pipelineDepth: baseCfg.pipelineDepth,
+      usePrefixAdder: baseCfg.usePrefixAdder,
       btbEntries: baseCfg.btbEntries,
       memReadLatency: baseCfg.memReadLatency,
       memoryTarget: baseCfg.memoryTarget,

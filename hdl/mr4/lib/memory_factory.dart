@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:rohd/rohd.dart';
 import 'cache_controllers.dart';
+import 'multicycle_sram.dart';
 import 'noc_router.dart';
 import 'tdp_bram.dart';
 
@@ -96,8 +97,12 @@ abstract interface class DualPortMemory {
   Logic get portBRdata;
 
   /// Optional combinational Port A stall asserted when a single-port (1P) SRAM
-  /// bank is temporarily owned by Port B. Null for true dual-port memories.
+  /// bank is temporarily owned by Port B or refilling the L0 buffer.
   Logic? get portAStall;
+
+  /// Optional combinational Port B stall asserted when a multi-cycle decoupled
+  /// SRAM (`sramDiv > 1`) is completing a slow SRAM read or write.
+  Logic? get portBStall;
 }
 
 /// Foundry-ready 1-cycle True Dual-Port SRAM macro wrapper
@@ -499,6 +504,9 @@ class AsicDualPortSram extends Module implements DualPortMemory {
 
   @override
   Logic? get portAStall => null;
+
+  @override
+  Logic? get portBStall => null;
 }
 
 /// Pure standard-cell flip-flop 1-cycle True Dual-Port RAM (zero FPGA
@@ -830,9 +838,11 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
   late final Uint16List _mem;
   late final AsicBootRom bootRom;
   Logic? _portAStallOut;
+  Logic? _portBStallOut;
 
   DualPortRamWithBootRom({
     required Logic clk,
+    Logic? reset,
     required Logic portAAddr,
     required Logic portAEn,
     required Logic portBAddr,
@@ -848,6 +858,8 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     bool useMacroBlackbox = true,
     bool useSinglePortSram = false,
     bool sramInterleaved = false,
+    int sramDiv = 1,
+    int l0BufferWords = 16,
     bool bootRomPortBRead = true,
     String? macroName,
     SramPdk sramPdk = SramPdk.generic,
@@ -866,6 +878,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     final romAddrWidth = (romWords.length <= 1) ? 1 : (romWords.length - 1).bitLength;
 
     clk = addInput('clk', clk);
+    final Logic? resetIn = reset != null ? addInput('reset', reset) : null;
     portAAddr = addInput('port_a_addr', portAAddr, width: addrWidth);
     portAEn = addInput('port_a_en', portAEn);
     portBAddr = addInput('port_b_addr', portBAddr, width: addrWidth);
@@ -943,7 +956,35 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
 
     // Mask writes into the Boot ROM address window; SRAM serves all other addresses
     final DualPortMemory sram;
-    if (useSinglePortSram) {
+    if (useSinglePortSram && sramDiv > 1) {
+      assert(resetIn != null, 'DualPortRamWithBootRom with sramDiv > 1 requires reset');
+      final mcAdapter = AsicMultiCycleSramAdapter(
+        clk: clk,
+        reset: resetIn!,
+        portAAddr: sramAddrA,
+        portAEn: portAEn & (~inRomA) & inSramA,
+        portBAddr: sramAddrB,
+        portBWdata: portBWdata,
+        portBWe: portBWe & (~inRomB) & inSramB,
+        portBEn: portBEn & (~inRomB) & inSramB,
+        depth: this.sramDepth,
+        dataWidth: dataWidth,
+        readLatency: readLatency,
+        sramDiv: sramDiv,
+        l0BufferWords: l0BufferWords,
+        interleaved: sramInterleaved,
+        useMacroBlackbox: useMacroBlackbox,
+        macroName: macroName,
+        sramPdk: sramPdk,
+        initialMemory: initialMemory,
+        name: '${name}_sram',
+      );
+      sram = mcAdapter;
+      _portAStallOut = addOutput('port_a_stall');
+      _portAStallOut! <= mcAdapter.portAStall!;
+      _portBStallOut = addOutput('port_b_stall');
+      _portBStallOut! <= mcAdapter.portBStall!;
+    } else if (useSinglePortSram) {
       final spAdapter = AsicSinglePortSramAdapter(
         clk: clk,
         portAAddr: sramAddrA,
@@ -1066,6 +1107,9 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
 
   @override
   Logic? get portAStall => _portAStallOut;
+
+  @override
+  Logic? get portBStall => _portBStallOut;
 }
 
 /// Pure standard-cell 1W1R flip-flop register file for small ASIC queues/tags
@@ -1861,6 +1905,9 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
 
   @override
   Logic? get portAStall => output('port_a_stall');
+
+  @override
+  Logic? get portBStall => null;
 }
 
 /// Central target-selectable memory factory decoupling shared RTL (`CpuCore`,
@@ -1893,6 +1940,7 @@ class MemoryFactory {
   static DualPortMemory createMainRam({
     required MemoryTarget target,
     required Logic clk,
+    Logic? reset,
     required Logic portAAddr,
     required Logic portAEn,
     required Logic portBAddr,
@@ -1911,6 +1959,8 @@ class MemoryFactory {
     String? sramMacroName,
     SramPdk sramPdk = SramPdk.generic,
     bool sramInterleaved = false,
+    int sramDiv = 1,
+    int l0BufferWords = 16,
     String name = 'tdp_bram',
   }) {
     if (target == MemoryTarget.fpgaEcp5) {
@@ -1946,6 +1996,7 @@ class MemoryFactory {
     if (resolvedRom != null && resolvedRom.isNotEmpty) {
       return DualPortRamWithBootRom(
         clk: clk,
+        reset: reset,
         portAAddr: portAAddr,
         portAEn: portAEn,
         portBAddr: portBAddr,
@@ -1961,7 +2012,34 @@ class MemoryFactory {
         useMacroBlackbox: useMacro,
         useSinglePortSram: useSinglePort,
         sramInterleaved: sramInterleaved,
+        sramDiv: sramDiv,
+        l0BufferWords: l0BufferWords,
         bootRomPortBRead: bootRomPortBRead,
+        macroName: sramMacroName,
+        sramPdk: sramPdk,
+        initialMemory: initialMemory,
+        name: name,
+      );
+    }
+
+    if (useSinglePort && sramDiv > 1) {
+      assert(reset != null, 'createMainRam with sramDiv > 1 requires reset');
+      return AsicMultiCycleSramAdapter(
+        clk: clk,
+        reset: reset!,
+        portAAddr: portAAddr,
+        portAEn: portAEn,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+        depth: depth,
+        dataWidth: dataWidth,
+        readLatency: readLatency,
+        sramDiv: sramDiv,
+        l0BufferWords: l0BufferWords,
+        interleaved: sramInterleaved,
+        useMacroBlackbox: useMacro,
         macroName: sramMacroName,
         sramPdk: sramPdk,
         initialMemory: initialMemory,

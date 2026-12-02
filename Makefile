@@ -112,6 +112,8 @@ ASIC_ENABLE_FPU        ?= 0
 ASIC_ENABLE_5STAGE     ?= 0
 ASIC_PIPELINE_DEPTH    ?= 4
 ASIC_BTB_ENTRIES       ?= 0
+ASIC_SRAM_DIV          ?= 1
+ASIC_L0_WORDS          ?= 16
 ASIC_PLATFORM          ?= nangate45
 ORFS_USE_DOCKER        ?= 1
 ORFS_DOCKER_IMAGE      ?= openroad/orfs:latest
@@ -986,7 +988,8 @@ generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
 		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
-		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
+		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-sram-check: generate-asic-sram
@@ -1037,7 +1040,10 @@ asic-sram-flow: generate-asic-sram
 	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ]; then \
 		"$(MAKE)" sky130-sram-fetch; \
 	fi
-	@mkdir -p "$(ASIC_BLD)/orfs"
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \
+		"$(ASIC_BLD)/orfs/objects/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \
+		"$(ASIC_BLD)/orfs/reports/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \
+		"$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { \
 			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
@@ -1050,13 +1056,13 @@ asic-sram-flow: generate-asic-sram
 		if [ "$$(uname -s)" = "Linux" ]; then \
 			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
 		fi; \
-		echo "==> Running 130nm hard-SRAM ORFS ($(ASIC_SRAM_PLATFORM), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
+		echo "==> Running 130nm hard-SRAM ORFS ($(ASIC_SRAM_PLATFORM), sramDiv=$(ASIC_SRAM_DIV), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
 		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
 			-v "$$HOST_ROOT:/work/mr4" \
 			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	fi
 	@echo "==> 130nm hard-SRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/"
 	@$(DOT_CLEAN_CMD)
@@ -1262,7 +1268,8 @@ generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
 		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
-		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
+		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
 
 asic-fakeram-check: generate-asic-fakeram
@@ -1287,20 +1294,23 @@ asic-fakeram-sim:
 	@$(DOT_CLEAN_CMD)
 
 asic-fakeram-flow: generate-asic-fakeram
-	@mkdir -p "$(ASIC_BLD)/orfs"
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
+		"$(ASIC_BLD)/orfs/objects/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
+		"$(ASIC_BLD)/orfs/reports/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
+		"$(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \
 		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Running 2-cycle FakeRAM ORFS ($(FAKERAM_PLATFORM), target=$(ORFS_TARGET)) in Docker..."; \
+		echo "==> Running 2-cycle FakeRAM ORFS ($(FAKERAM_PLATFORM), sramDiv=$(ASIC_SRAM_DIV), target=$(ORFS_TARGET)) in Docker..."; \
 		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
 			-v "$$HOST_ROOT:/work/mr4" \
 			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_fakeram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(FAKERAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_fakeram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(FAKERAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_fakeram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(FAKERAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_fakeram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(FAKERAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	fi
 	@echo "==> FakeRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base/"
 	@$(DOT_CLEAN_CMD)

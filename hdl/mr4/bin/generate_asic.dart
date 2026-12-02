@@ -26,6 +26,8 @@ void main(List<String> args) async {
   var pipelineDepth = 4;
   var btbEntries = 0;
   var sramInterleaved = false;
+  var sramDiv = 1;
+  var l0BufferWords = 16;
   var sramPdk = SramPdk.generic;
   String? sramMacroName;
 
@@ -64,6 +66,10 @@ void main(List<String> args) async {
       btbEntries = int.tryParse(args[++i]) ?? btbEntries;
     } else if (args[i] == '--sram-interleaved') {
       sramInterleaved = true;
+    } else if (args[i] == '--sram-div' && i + 1 < args.length) {
+      sramDiv = int.tryParse(args[++i]) ?? sramDiv;
+    } else if (args[i] == '--l0-words' && i + 1 < args.length) {
+      l0BufferWords = int.tryParse(args[++i]) ?? l0BufferWords;
     } else if (args[i] == '--sram-pdk' && i + 1 < args.length) {
       sramPdk = SramPdk.parse(args[++i]);
     } else if (args[i] == '--sram-macro' && i + 1 < args.length) {
@@ -99,7 +105,8 @@ void main(List<String> args) async {
   print(
     'Building MicroRISC4 ASIC Top (mr4_asic_top) in ROHD '
     '(target=$memTargetStr, sramPdk=${sramPdk.name}'
-    '${sramInterleaved ? ', interleaved=2bank' : ''}, '
+    '${sramInterleaved ? ', interleaved=2bank' : ''}'
+    '${sramDiv > 1 ? ', sramDiv=$sramDiv, l0=${l0BufferWords}w' : ''}, '
     'clk=${clkFreqMhz}MHz, memWords=$memWords, '
     'memLatency=$memLatency'
     '${romWords != null ? ', bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w' : ', bootRom=none'}'
@@ -138,6 +145,8 @@ void main(List<String> args) async {
       sramMacroName: sramMacroName,
       sramPdk: sramPdk,
       sramInterleaved: sramInterleaved,
+      sramDiv: sramDiv,
+      l0BufferWords: l0BufferWords,
       clkFreqMhz: clkFreqMhz,
       trapTableBase: 0x0100,
       memWords: memWords,

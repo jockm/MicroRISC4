@@ -26,6 +26,7 @@ export PLATFORM       ?= ihp-sg13g2
 
 export VERILOG_FILES   = $(MR4_REPO_ROOT)/build/asic_sram/mr4_asic_top.sv
 export SDC_FILE        = $(MR4_SRAM_DIR)/constraint.sdc
+export SRAM_DIV       ?= 1
 
 # Only tiny register files (4-8 entry iqRam) remain in standard cells; main RAM
 # is 100% hard SRAM macros!

@@ -20,6 +20,7 @@ export PLATFORM       ?= nangate45
 
 export VERILOG_FILES   = $(MR4_REPO_ROOT)/build/asic_fakeram/mr4_asic_top.sv
 export SDC_FILE        = $(MR4_FAKERAM_DIR)/constraint.sdc
+export SRAM_DIV       ?= 1
 
 export SYNTH_MEMORY_MAX_BITS  ?= 4096
 export PLACE_DENSITY_LB_ADDON ?= 0.15

@@ -331,10 +331,13 @@ class CpuCore extends Module {
     final ramBWe =
         useExtCache ? (portBWe & ~isMmio & ~isExtPortB) : (portBWe & ~isMmio);
 
+    final resetActive = ~rstN;
+
     // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
       target: config.memoryTarget,
       clk: clk,
+      reset: resetActive,
       portAAddr: portAAddr.slice(addrHigh, 0),
       portAEn: portAEn,
       portBAddr: portBAddr.slice(addrHigh, 0),
@@ -353,11 +356,14 @@ class CpuCore extends Module {
       sramMacroName: config.sramMacroName,
       sramPdk: config.sramPdk,
       sramInterleaved: config.sramInterleaved,
+      sramDiv: config.sramDiv,
+      l0BufferWords: config.l0BufferWords,
       name: '${name}_ram',
     );
     portARdata <= ram.portARdata;
     portBRdata <= ram.portBRdata;
     final ramPortAStall = ram.portAStall;
+    final ramPortBStall = ram.portBStall;
 
     // Direct Stride Vector Table Constants (default 0x0100, stride 16 words)
     final trapTableBaseConst = Const(config.trapTableBase, width: 16);
@@ -668,10 +674,10 @@ class CpuCore extends Module {
     final memDestQ = Logic(name: 'mem_dest_q', width: 2);
     final memDestMaskQ = Logic(name: 'mem_dest_mask_q', width: 4);
     final memIsExtWrQ = Logic(name: 'mem_is_ext_wr_q');
+    final memIsLocalWrQ =
+        ramPortBStall != null ? Logic(name: 'mem_is_local_wr_q') : null;
 
     debugPc <= exPcQ;
-
-    final resetActive = ~rstN;
 
     // =========================================================================
     // Parallel Memory / Hazard / Stall Logic (2 LUT4 levels from pure FFs!)
@@ -692,11 +698,13 @@ class CpuCore extends Module {
         (exRegMaskQ[3] & activeLoadMask[3]);
     final mPendingMemBlock = use5Stage
         ? (mIsLoadQ! |
-            (useExtCache ? mIsExtStoreQ! : Const(0)) |
-            (mIsStoreQ! &
-                ((hasEpc ? exIsEretQ : Const(0)) |
-                    exIsTrapQ |
-                    exIllegalSlot1Q)))
+            (ramPortBStall != null
+                ? mIsStoreQ!
+                : ((useExtCache ? mIsExtStoreQ! : Const(0)) |
+                    (mIsStoreQ! &
+                        ((hasEpc ? exIsEretQ : Const(0)) |
+                            exIsTrapQ |
+                            exIllegalSlot1Q)))))
         : Const(0);
     final memCtrlStall =
         memIsWb | ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ);
@@ -1547,6 +1555,7 @@ class CpuCore extends Module {
       memDestQ: Const(0, width: 2),
       memDestMaskQ: Const(0, width: 4),
       if (useExtCache) memIsExtWrQ: Const(0, width: 1),
+      if (ramPortBStall != null) memIsLocalWrQ!: Const(0, width: 1),
       portBAddr: Const(0, width: 16),
       portBWdata: Const(0, width: 16),
       portBWe: Const(0, width: 1),
@@ -1709,6 +1718,7 @@ class CpuCore extends Module {
               memDestQ < mLoadDestQ!,
               memDestMaskQ < mLoadDestMaskQ!,
               if (useExtCache) memIsExtWrQ < 0,
+              if (ramPortBStall != null) memIsLocalWrQ! < 0,
               memStQ < Const(_memWait1, width: 2),
               memBusyQ < 1,
               memIsWbQ < 0,
@@ -1734,11 +1744,28 @@ class CpuCore extends Module {
                 if (useExtCache)
                   If(mIsExtStoreQ!, then: [
                     memIsExtWrQ < 1,
+                    if (ramPortBStall != null) memIsLocalWrQ! < 0,
                     memDestMaskQ < Const(0, width: 4),
                     memStQ < Const(_memWait1, width: 2),
                     memBusyQ < 1,
                     memIsWbQ < 0,
-                  ]),
+                  ], orElse: [
+                    if (ramPortBStall != null) ...[
+                      memIsExtWrQ < 0,
+                      memIsLocalWrQ! < 1,
+                      memDestMaskQ < Const(0, width: 4),
+                      memStQ < Const(_memWait1, width: 2),
+                      memBusyQ < 1,
+                      memIsWbQ < 0,
+                    ],
+                  ])
+                else if (ramPortBStall != null) ...[
+                  memIsLocalWrQ! < 1,
+                  memDestMaskQ < Const(0, width: 4),
+                  memStQ < Const(_memWait1, width: 2),
+                  memBusyQ < 1,
+                  memIsWbQ < 0,
+                ],
               ], orElse: [
                 portBEn < 0,
                 portBWe < 0,
@@ -1757,6 +1784,7 @@ class CpuCore extends Module {
                 exRrQ.eq(Const(0, width: 2)),
               ].swizzle(),
               if (useExtCache) memIsExtWrQ < 0,
+              if (ramPortBStall != null) memIsLocalWrQ! < 0,
               memStQ < Const(_memWait1, width: 2),
               memBusyQ < 1,
               memIsWbQ < 0,
@@ -1781,11 +1809,28 @@ class CpuCore extends Module {
                 if (useExtCache)
                   If(exIsExtStore, then: [
                     memIsExtWrQ < 1,
+                    if (ramPortBStall != null) memIsLocalWrQ! < 0,
                     memDestMaskQ < Const(0, width: 4),
                     memStQ < Const(_memWait1, width: 2),
                     memBusyQ < 1,
                     memIsWbQ < 0,
-                  ]),
+                  ], orElse: [
+                    if (ramPortBStall != null) ...[
+                      memIsExtWrQ < 0,
+                      memIsLocalWrQ! < 1,
+                      memDestMaskQ < Const(0, width: 4),
+                      memStQ < Const(_memWait1, width: 2),
+                      memBusyQ < 1,
+                      memIsWbQ < 0,
+                    ],
+                  ])
+                else if (ramPortBStall != null) ...[
+                  memIsLocalWrQ! < 1,
+                  memDestMaskQ < Const(0, width: 4),
+                  memStQ < Const(_memWait1, width: 2),
+                  memBusyQ < 1,
+                  memIsWbQ < 0,
+                ],
               ], orElse: [
                 portBEn < 0,
                 portBWe < 0,
@@ -1793,7 +1838,7 @@ class CpuCore extends Module {
             ]),
         ]),
 
-        // _memWait1: Cycle 1 of Port B BRAM read (or DCache req handshake)
+        // _memWait1: Cycle 1 of Port B BRAM read (or DCache/Multi-Cycle SRAM handshake)
         CaseItem(Const(_memWait1, width: 2), [
           if (useExtCache)
             If(isExtPortB, then: [
@@ -1803,11 +1848,54 @@ class CpuCore extends Module {
                 memStQ < Const(_memWait2, width: 2),
               ]),
             ], orElse: [
+              if (ramPortBStall != null)
+                If(~ramPortBStall, then: [
+                  portBEn < 0,
+                  portBWe < 0,
+                  If(memIsExtWrQ | memIsLocalWrQ!, then: [
+                    memIsExtWrQ < 0,
+                    memIsLocalWrQ < 0,
+                    memDestMaskQ < Const(0, width: 4),
+                    memStQ < Const(_memIdle, width: 2),
+                    memBusyQ < 0,
+                    memIsWbQ < 0,
+                  ], orElse: [
+                    if (config.memReadLatency == 1) ...[
+                      mmioRdataReg < mmioOnlyData,
+                      isMmioRdReg < isMmio,
+                      memStQ < Const(_memWb, width: 2),
+                      memIsWbQ < 1,
+                    ] else
+                      memStQ < Const(_memWait2, width: 2),
+                  ]),
+                ])
+              else ...[
+                portBEn < 0,
+                portBWe < 0,
+                If(memIsExtWrQ, then: [
+                  // Boundary case: pre-decrement crossed memWords -> memWords-1 (local BRAM)
+                  memIsExtWrQ < 0,
+                  memDestMaskQ < Const(0, width: 4),
+                  memStQ < Const(_memIdle, width: 2),
+                  memBusyQ < 0,
+                  memIsWbQ < 0,
+                ], orElse: [
+                  if (config.memReadLatency == 1) ...[
+                    mmioRdataReg < mmioOnlyData,
+                    isMmioRdReg < isMmio,
+                    memStQ < Const(_memWb, width: 2),
+                    memIsWbQ < 1,
+                  ] else
+                    memStQ < Const(_memWait2, width: 2),
+                ]),
+              ],
+            ])
+          else if (ramPortBStall != null)
+            If(~ramPortBStall, then: [
               portBEn < 0,
               portBWe < 0,
-              If(memIsExtWrQ, then: [
-                // Boundary case: pre-decrement crossed memWords -> memWords-1 (local BRAM)
-                memIsExtWrQ < 0,
+              If(memIsLocalWrQ!, then: [
+                memIsLocalWrQ < 0,
                 memDestMaskQ < Const(0, width: 4),
                 memStQ < Const(_memIdle, width: 2),
                 memBusyQ < 0,

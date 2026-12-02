@@ -179,6 +179,8 @@ class TdpBram extends Module with SystemVerilog implements DualPortMemory {
   Logic get portBRdata => output('port_b_rdata');
   @override
   Logic? get portAStall => null;
+  @override
+  Logic? get portBStall => null;
 
   @override
   String definitionVerilog(String definitionType) {

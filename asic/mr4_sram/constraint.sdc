@@ -14,10 +14,10 @@ if {$current_platform eq "sky130hd"} {
     set clk_period [expr {[info exists ::env(CLOCK_PERIOD)] ? $::env(CLOCK_PERIOD) : 10.0}]
 }
 
-set clk_uncertainty_setup 0.25
+set clk_uncertainty_setup [expr {min(0.25, $clk_period * 0.05)}]
 set clk_uncertainty_hold  0.05
-set clk_slew              0.20
-set io_slew               0.25
+set clk_slew              [expr {min(0.20, $clk_period * 0.08)}]
+set io_slew               [expr {min(0.25, $clk_period * 0.10)}]
 set out_load              0.05
 
 set clk_port [get_ports "clk"]
@@ -25,6 +25,36 @@ create_clock -name core_clk -period $clk_period $clk_port
 set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks core_clk]
 set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks core_clk]
 set_clock_transition         $clk_slew              [get_clocks core_clk]
+
+# Optional decoupled multi-cycle SRAM clock (Track I.3: SRAM_DIV = 2 | 3 | 4)
+# sram_clk_q divides core_clk synchronously:
+#   div=2 -> rise T=1, fall T=2, next T=3 -> edges {3 5 7}
+#   div=3 -> rise T=1, fall T=3, next T=4 -> edges {3 7 9}
+#   div=4 -> rise T=2, fall T=4, next T=6 -> edges {5 9 13}
+set sram_div [expr {[info exists ::env(SRAM_DIV)] ? int($::env(SRAM_DIV)) : 1}]
+if {$sram_div > 1} {
+    set sram_clk_pins [get_pins -quiet {*u_sram/A_CLK *u_sram/clk *u_sram/clk0}]
+    if {[llength $sram_clk_pins] > 0} {
+        if {$sram_div == 2} {
+            set sram_edges {3 5 7}
+        } elseif {$sram_div == 3} {
+            set sram_edges {3 7 9}
+        } else {
+            set sram_edges {5 9 13}
+        }
+        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_pins
+        set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks sram_clk]
+        set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks sram_clk]
+        # Hard SRAM launches A_DOUT on sram_clk rise; core_clk captures sramDiv cycles later
+        set_multicycle_path -setup $sram_div             -from [get_clocks sram_clk] -to [get_clocks core_clk]
+        set_multicycle_path -hold  [expr {$sram_div - 1}] -from [get_clocks sram_clk] -to [get_clocks core_clk]
+        # For div=4 (risePhase=2), core_clk launches sram_addr_q 2 cycles before sram_clk rise
+        if {$sram_div == 4} {
+            set_multicycle_path -setup 2 -start -from [get_clocks core_clk] -to [get_clocks sram_clk]
+            set_multicycle_path -hold  1 -start -from [get_clocks core_clk] -to [get_clocks sram_clk]
+        }
+    }
+}
 
 set non_clk_inputs [lsearch -inline -all -not -exact [all_inputs] $clk_port]
 set in_delay_max   [expr {$clk_period * 0.25}]

@@ -30,6 +30,30 @@ set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks core_clk]
 set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks core_clk]
 set_clock_transition         $clk_slew              [get_clocks core_clk]
 
+# Optional decoupled multi-cycle SRAM clock (Track I.3: SRAM_DIV = 2 | 3 | 4)
+set sram_div [expr {[info exists ::env(SRAM_DIV)] ? int($::env(SRAM_DIV)) : 1}]
+if {$sram_div > 1} {
+    set sram_clk_pins [get_pins -quiet {*u_sram/clk *u_sram/A_CLK}]
+    if {[llength $sram_clk_pins] > 0} {
+        if {$sram_div == 2} {
+            set sram_edges {3 5 7}
+        } elseif {$sram_div == 3} {
+            set sram_edges {3 7 9}
+        } else {
+            set sram_edges {5 9 13}
+        }
+        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_pins
+        set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks sram_clk]
+        set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks sram_clk]
+        set_multicycle_path -setup $sram_div             -from [get_clocks sram_clk] -to [get_clocks core_clk]
+        set_multicycle_path -hold  [expr {$sram_div - 1}] -from [get_clocks sram_clk] -to [get_clocks core_clk]
+        if {$sram_div == 4} {
+            set_multicycle_path -setup 2 -start -from [get_clocks core_clk] -to [get_clocks sram_clk]
+            set_multicycle_path -hold  1 -start -from [get_clocks core_clk] -to [get_clocks sram_clk]
+        }
+    }
+}
+
 set non_clk_inputs [lsearch -inline -all -not -exact [all_inputs] $clk_port]
 set in_delay_max   [expr {$clk_period * 0.20}]
 set in_delay_min   [expr {$clk_period * 0.05}]

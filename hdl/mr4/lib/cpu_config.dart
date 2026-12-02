@@ -31,6 +31,8 @@ class CpuConfig {
   final String? sramMacroName;
   final SramPdk sramPdk;
   final bool sramInterleaved;
+  final int sramDiv;
+  final int l0BufferWords;
   final int clkFreqMhz;
   final int cpuVersionMajor;
   final int cpuVersionMinor;
@@ -70,6 +72,8 @@ class CpuConfig {
     this.sramMacroName,
     this.sramPdk = SramPdk.generic,
     this.sramInterleaved = false,
+    this.sramDiv = 1,
+    this.l0BufferWords = 16,
     this.clkFreqMhz = 48,
     this.cpuVersionMajor = MicroRISC4Constants.cpuVersionMajor,
     this.cpuVersionMinor = MicroRISC4Constants.cpuVersionMinor,

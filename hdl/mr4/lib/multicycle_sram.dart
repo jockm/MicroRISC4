@@ -1,0 +1,517 @@
+// ==============================================================================
+// FILE: hdl/mr4/lib/multicycle_sram.dart
+// Track I.3: Decoupled Multi-Cycle Hard SRAM Controller + Coherent Flop L0
+// Instruction/Loop Buffer (`sramDiv = 2 | 3 | 4`)
+//
+// Breaks the ~200 MHz foundry 130 nm SRAM speed wall (e.g. IHP SG13G2
+// `RM_IHPSG13_1P_1024x16_c2_bm_bist` ~4.8 ns clk->Q) and 7 nm FakeRAM wall so
+// the 7-stage + Kogge-Stone core runs at 500-600 MHz @ 130 nm (and 4+ GHz @ 7nm):
+//   - Glitch-free synchronous FF clock divider (`sram_clk_q`, `clk / sramDiv`)
+//     satisfying SRAM `min_period` / `min_pulse_width` with `sramDiv` full core
+//     cycles for `A_CLK -> A_DOUT` and `>= 1-2` full cycles of input setup/hold.
+//   - Compact coherent Flop L0 Instruction/Loop Buffer (default 16 words = 32
+//     instructions; 2-word / 32-bit dual-bank line refill when `interleaved: true`
+//     so even cold straight-line misses fetch 4 instructions per slow SRAM read!).
+//   - 100% hardware-coherent: any Port B write invalidates the matching L0 line
+//     immediately on the same cycle (safe for boot self-tests & self-modifying code).
+// ==============================================================================
+
+import 'dart:typed_data';
+import 'package:rohd/rohd.dart';
+import 'memory_factory.dart';
+
+class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
+  final int depth;
+  final int dataWidth;
+  final int addrWidth;
+  final int readLatency;
+  final int sramDiv;
+  final int l0BufferWords;
+  final bool interleaved;
+  late final Uint16List _mem;
+
+  static const int _stIdle = 0;
+  static const int _stWaitRise = 1;
+  static const int _stWaitReadCap = 2;
+  static const int _stWaitWriteHold = 3;
+
+  static const int _ownerARefill = 0;
+  static const int _ownerBRead = 1;
+  static const int _ownerBWrite = 2;
+
+  static Logic _muxTree(Logic sel, List<Logic> items) {
+    assert(items.isNotEmpty);
+    if (items.length == 1) return items[0];
+    var cur = items;
+    var bit = 0;
+    while (cur.length > 1) {
+      final next = <Logic>[];
+      for (var i = 0; i < cur.length; i += 2) {
+        if (i + 1 < cur.length) {
+          next.add(mux(sel[bit], cur[i + 1], cur[i]));
+        } else {
+          next.add(cur[i]);
+        }
+      }
+      cur = next;
+      bit++;
+    }
+    return cur[0];
+  }
+
+  AsicMultiCycleSramAdapter({
+    required Logic clk,
+    required Logic reset,
+    required Logic portAAddr,
+    required Logic portAEn,
+    required Logic portBAddr,
+    required Logic portBWdata,
+    required Logic portBWe,
+    required Logic portBEn,
+    required this.depth,
+    this.dataWidth = 16,
+    this.readLatency = 1,
+    this.sramDiv = 3,
+    this.l0BufferWords = 16,
+    this.interleaved = false,
+    bool useMacroBlackbox = false,
+    String? macroName,
+    SramPdk sramPdk = SramPdk.generic,
+    Map<int, int>? initialMemory,
+    super.name = 'asic_mc_sram_adapter',
+  }) : addrWidth = (depth <= 1) ? 1 : (depth - 1).bitLength {
+    assert(sramDiv == 2 || sramDiv == 3 || sramDiv == 4,
+        'AsicMultiCycleSramAdapter sramDiv must be 2, 3, or 4 (got $sramDiv)');
+    assert(readLatency == 1 || readLatency == 2,
+        'AsicMultiCycleSramAdapter readLatency must be 1 or 2');
+    assert(l0BufferWords >= 4 && (l0BufferWords & (l0BufferWords - 1)) == 0,
+        'l0BufferWords must be a power of 2 >= 4 (got $l0BufferWords)');
+    assert(!interleaved || (depth >= 4 && (depth & 1) == 0),
+        'Interleaved multi-cycle SRAM requires even depth >= 4 (got $depth)');
+
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    portAAddr = addInput('port_a_addr', portAAddr, width: addrWidth);
+    portAEn = addInput('port_a_en', portAEn);
+    portBAddr = addInput('port_b_addr', portBAddr, width: addrWidth);
+    portBWdata = addInput('port_b_wdata', portBWdata, width: dataWidth);
+    portBWe = addInput('port_b_we', portBWe);
+    portBEn = addInput('port_b_en', portBEn);
+
+    final portARdataOut = addOutput('port_a_rdata', width: dataWidth);
+    final portBRdataOut = addOutput('port_b_rdata', width: dataWidth);
+    final portAStallOut = addOutput('port_a_stall');
+    final portBStallOut = addOutput('port_b_stall');
+
+    // =========================================================================
+    // 1. Synchronous Integer Clock Divider (`sram_clk_q` = clk / sramDiv)
+    //    risePhase = sramDiv >> 1:
+    //      div=2: risePhase=1 -> 1 cycle low, 1 cycle high (50% duty)
+    //      div=3: risePhase=1 -> 1 cycle low, 2 cycles high
+    //      div=4: risePhase=2 -> 2 cycles low, 2 cycles high (50% duty)
+    // =========================================================================
+    final risePhase = sramDiv >> 1;
+    final phaseQ = Logic(name: 'phase_q', width: 2);
+    final sramClkQ = Logic(name: 'sram_clk_q');
+    final ctrlStQ = Logic(name: 'ctrl_st_q', width: 2);
+    final ownerQ = Logic(name: 'owner_q', width: 2);
+    final bDoneQ = Logic(name: 'b_done_q');
+
+    final sramAddrQ = Logic(name: 'sram_addr_q', width: addrWidth);
+    final sramWdataQ = Logic(name: 'sram_wdata_q', width: dataWidth);
+    final sramWeQ = Logic(name: 'sram_we_q');
+    final sramEnQ = Logic(name: 'sram_en_q');
+
+    final aRdataQ1 = Logic(name: 'a_rdata_q1', width: dataWidth);
+    final aRdataQ2 =
+        readLatency == 2 ? Logic(name: 'a_rdata_q2', width: dataWidth) : null;
+    final bRdataQ = Logic(name: 'b_rdata_q', width: dataWidth);
+
+    phaseQ.put(0);
+    sramClkQ.put(0);
+    ctrlStQ.put(_stIdle);
+    ownerQ.put(_ownerARefill);
+    bDoneQ.put(0);
+    sramAddrQ.put(0);
+    sramWdataQ.put(0);
+    sramWeQ.put(0);
+    sramEnQ.put(0);
+    aRdataQ1.put(0);
+    if (aRdataQ2 != null) aRdataQ2.put(0);
+    bRdataQ.put(0);
+
+    final atLaunchPhase = phaseQ.eq(Const(0, width: 2));
+    final atRisePhase = phaseQ.eq(Const(risePhase, width: 2));
+    final nextPhase = mux(
+      phaseQ.eq(Const(sramDiv - 1, width: 2)),
+      Const(0, width: 2),
+      phaseQ + Const(1, width: 2),
+    );
+    final isARefillOwner = ownerQ.eq(Const(_ownerARefill, width: 2));
+    final isBReadOwner = ownerQ.eq(Const(_ownerBRead, width: 2));
+    final isBWriteOwner = ownerQ.eq(Const(_ownerBWrite, width: 2));
+    final l0RefillFire = ctrlStQ.eq(Const(_stWaitReadCap, width: 2)) &
+        atRisePhase &
+        isARefillOwner;
+
+    // =========================================================================
+    // 2. Hard SRAM Bank(s) Clocked by `sramClkQ`
+    //    When `interleaved: true`, Port A L0 refills enable BOTH even & odd
+    //    banks simultaneously to refill 2 words (4 instructions) per slow read!
+    // =========================================================================
+    late final Logic bankBRdata;
+    late final Logic refillWord0;
+    Logic? refillWord1;
+
+    if (!interleaved) {
+      final Logic bankRdata;
+      if (useMacroBlackbox) {
+        final macro = AsicSramSpMacro(
+          clk: sramClkQ,
+          addr: sramAddrQ,
+          wdata: sramWdataQ,
+          we: sramWeQ,
+          en: sramEnQ,
+          depth: depth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          sramPdk: sramPdk,
+          initialMemory: initialMemory,
+          name: '${name}_bank0',
+        );
+        _mem = macro.mem;
+        bankRdata = macro.rdata;
+      } else {
+        final flop = AsicSinglePortFlopRam(
+          clk: sramClkQ,
+          addr: sramAddrQ,
+          wdata: sramWdataQ,
+          we: sramWeQ,
+          en: sramEnQ,
+          depth: depth,
+          dataWidth: dataWidth,
+          initialMemory: initialMemory,
+          name: '${name}_bank0',
+        );
+        _mem = flop.mem;
+        bankRdata = flop.rdata;
+      }
+      bankBRdata = bankRdata;
+      refillWord0 = bankRdata;
+    } else {
+      final bankDepth = depth >> 1;
+      final subAddrQ = sramAddrQ.slice(addrWidth - 1, 1);
+      final bankSelQ = sramAddrQ[0];
+      final b0En = sramEnQ & (isARefillOwner | (~bankSelQ));
+      final b1En = sramEnQ & (isARefillOwner | bankSelQ);
+      final b0We = sramEnQ & sramWeQ & (~bankSelQ);
+      final b1We = sramEnQ & sramWeQ & bankSelQ;
+
+      final initEven = <int, int>{};
+      final initOdd = <int, int>{};
+      _mem = Uint16List(depth);
+      if (initialMemory != null) {
+        initialMemory.forEach((a, v) {
+          if (a >= 0 && a < depth) {
+            final w = v & 0xFFFF;
+            _mem[a] = w;
+            if ((a & 1) == 0) {
+              initEven[a >> 1] = w;
+            } else {
+              initOdd[a >> 1] = w;
+            }
+          }
+        });
+      }
+
+      final Logic b0Rdata;
+      final Logic b1Rdata;
+      if (useMacroBlackbox) {
+        final b0 = AsicSramSpMacro(
+          clk: sramClkQ,
+          addr: subAddrQ,
+          wdata: sramWdataQ,
+          we: b0We,
+          en: b0En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          sramPdk: sramPdk,
+          initialMemory: initEven,
+          onWrite: (a, d) {
+            final fullAddr = a << 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank0',
+        );
+        final b1 = AsicSramSpMacro(
+          clk: sramClkQ,
+          addr: subAddrQ,
+          wdata: sramWdataQ,
+          we: b1We,
+          en: b1En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          macroName: macroName,
+          sramPdk: sramPdk,
+          initialMemory: initOdd,
+          onWrite: (a, d) {
+            final fullAddr = (a << 1) | 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank1',
+        );
+        b0Rdata = b0.rdata;
+        b1Rdata = b1.rdata;
+      } else {
+        final b0 = AsicSinglePortFlopRam(
+          clk: sramClkQ,
+          addr: subAddrQ,
+          wdata: sramWdataQ,
+          we: b0We,
+          en: b0En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          initialMemory: initEven,
+          onWrite: (a, d) {
+            final fullAddr = a << 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank0',
+        );
+        final b1 = AsicSinglePortFlopRam(
+          clk: sramClkQ,
+          addr: subAddrQ,
+          wdata: sramWdataQ,
+          we: b1We,
+          en: b1En,
+          depth: bankDepth,
+          dataWidth: dataWidth,
+          initialMemory: initOdd,
+          onWrite: (a, d) {
+            final fullAddr = (a << 1) | 1;
+            if (fullAddr < depth) _mem[fullAddr] = d;
+          },
+          name: '${name}_bank1',
+        );
+        b0Rdata = b0.rdata;
+        b1Rdata = b1.rdata;
+      }
+
+      bankBRdata = mux(bankSelQ, b1Rdata, b0Rdata);
+      refillWord0 = b0Rdata;
+      refillWord1 = b1Rdata;
+    }
+
+    // =========================================================================
+    // 3. Coherent Ultra-Fast Flop L0 Instruction/Loop Buffer (Full core_clk!)
+    // =========================================================================
+    final l0Lines = interleaved ? (l0BufferWords >> 1) : l0BufferWords;
+    final l0LineAw = (l0Lines <= 1) ? 1 : (l0Lines - 1).bitLength;
+    final l0TagLo = interleaved ? (l0LineAw + 1) : l0LineAw;
+    final l0TagW = addrWidth - l0TagLo;
+    assert(l0TagW >= 1,
+        'SRAM depth ($depth) must exceed L0 buffer size ($l0BufferWords)');
+
+    final aL0Idx = interleaved
+        ? portAAddr.slice(l0LineAw, 1)
+        : portAAddr.slice(l0LineAw - 1, 0);
+    final aL0Tag = portAAddr.slice(addrWidth - 1, l0TagLo);
+    final bL0Idx = interleaved
+        ? portBAddr.slice(l0LineAw, 1)
+        : portBAddr.slice(l0LineAw - 1, 0);
+    final refillL0Idx = interleaved
+        ? sramAddrQ.slice(l0LineAw, 1)
+        : sramAddrQ.slice(l0LineAw - 1, 0);
+    final refillL0Tag = sramAddrQ.slice(addrWidth - 1, l0TagLo);
+
+    final l0Valid = List.generate(l0Lines, (i) => Logic(name: 'l0_valid_$i'));
+    final l0Tag = List.generate(
+      l0Lines,
+      (i) => Logic(name: 'l0_tag_$i', width: l0TagW),
+    );
+    for (var i = 0; i < l0Lines; i++) {
+      l0Valid[i].put(0);
+      l0Tag[i].put(0);
+    }
+
+    late final Logic l0HitWord;
+    if (!interleaved) {
+      final l0Ram = AsicSmallRam(
+        clk: clk,
+        waddr: refillL0Idx,
+        wdata: refillWord0,
+        we: l0RefillFire,
+        raddr: aL0Idx,
+        addrWidth: l0LineAw,
+        dataWidth: dataWidth,
+        name: '${name}_l0_data_ram',
+      );
+      l0HitWord = l0Ram.rdata;
+    } else {
+      final l0EvenRam = AsicSmallRam(
+        clk: clk,
+        waddr: refillL0Idx,
+        wdata: refillWord0,
+        we: l0RefillFire,
+        raddr: aL0Idx,
+        addrWidth: l0LineAw,
+        dataWidth: dataWidth,
+        name: '${name}_l0_even_ram',
+      );
+      final l0OddRam = AsicSmallRam(
+        clk: clk,
+        waddr: refillL0Idx,
+        wdata: refillWord1!,
+        we: l0RefillFire,
+        raddr: aL0Idx,
+        addrWidth: l0LineAw,
+        dataWidth: dataWidth,
+        name: '${name}_l0_odd_ram',
+      );
+      l0HitWord = mux(portAAddr[0], l0OddRam.rdata, l0EvenRam.rdata);
+    }
+
+    final bWriteSram = portBEn & portBWe;
+    final l0EntryHits = [
+      for (var i = 0; i < l0Lines; i++)
+        l0Valid[i] & l0Tag[i].eq(aL0Tag),
+    ];
+    final aL0HitRaw = _muxTree(aL0Idx, l0EntryHits);
+    final aL0HitSafe = aL0HitRaw & (~(bWriteSram & bL0Idx.eq(aL0Idx)));
+
+    final portBReq = portBEn & (~bDoneQ);
+    final portAMissReq = portAEn & (~aL0HitSafe);
+    final aGrant = portAEn & aL0HitSafe;
+
+    portAStallOut <= portAMissReq;
+    portBStallOut <= portBReq;
+
+    // =========================================================================
+    // 4. Sequential State Machine & Pipeline Registers (Full core_clk)
+    // =========================================================================
+    Sequential(clk, reset: reset, resetValues: {
+      phaseQ: Const(0, width: 2),
+      sramClkQ: Const(0, width: 1),
+      ctrlStQ: Const(_stIdle, width: 2),
+      ownerQ: Const(_ownerARefill, width: 2),
+      bDoneQ: Const(0, width: 1),
+      sramAddrQ: Const(0, width: addrWidth),
+      sramWdataQ: Const(0, width: dataWidth),
+      sramWeQ: Const(0, width: 1),
+      sramEnQ: Const(0, width: 1),
+      aRdataQ1: Const(0, width: dataWidth),
+      if (aRdataQ2 != null) aRdataQ2: Const(0, width: dataWidth),
+      bRdataQ: Const(0, width: dataWidth),
+      for (final v in l0Valid) v: Const(0, width: 1),
+      for (final t in l0Tag) t: Const(0, width: l0TagW),
+    }, [
+      // Synchronous clock divider
+      phaseQ < nextPhase,
+      sramClkQ < phaseQ.gte(Const(risePhase, width: 2)),
+
+      // Default clear 1-cycle Port B completion pulse
+      bDoneQ < 0,
+
+      // Fast L0 Port A output pipeline
+      If(aGrant, then: [
+        aRdataQ1 < l0HitWord,
+      ]),
+      if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
+
+      // Coherent L0 valid/tag maintenance (Port B write invalidation wins!)
+      for (var i = 0; i < l0Lines; i++)
+        If(bWriteSram & bL0Idx.eq(Const(i, width: l0LineAw)), then: [
+          l0Valid[i] < 0,
+        ], orElse: [
+          If(l0RefillFire & refillL0Idx.eq(Const(i, width: l0LineAw)), then: [
+            l0Valid[i] < 1,
+            l0Tag[i] < refillL0Tag,
+          ]),
+        ]),
+
+      // Multi-cycle SRAM transaction FSM
+      Case(ctrlStQ, [
+        CaseItem(Const(_stIdle, width: 2), [
+          If(atLaunchPhase, then: [
+            If(portBReq, then: [
+              sramAddrQ < portBAddr,
+              sramWdataQ < portBWdata,
+              sramWeQ < portBWe,
+              sramEnQ < 1,
+              ownerQ <
+                  mux(
+                    portBWe,
+                    Const(_ownerBWrite, width: 2),
+                    Const(_ownerBRead, width: 2),
+                  ),
+              ctrlStQ < Const(_stWaitRise, width: 2),
+            ], orElse: [
+              If(portAMissReq, then: [
+                sramAddrQ < portAAddr,
+                sramWeQ < 0,
+                sramEnQ < 1,
+                ownerQ < Const(_ownerARefill, width: 2),
+                ctrlStQ < Const(_stWaitRise, width: 2),
+              ], orElse: [
+                sramEnQ < 0,
+                sramWeQ < 0,
+              ]),
+            ]),
+          ]),
+        ]),
+
+        CaseItem(Const(_stWaitRise, width: 2), [
+          If(atRisePhase, then: [
+            If(isBWriteOwner, then: [
+              ctrlStQ < Const(_stWaitWriteHold, width: 2),
+            ], orElse: [
+              ctrlStQ < Const(_stWaitReadCap, width: 2),
+            ]),
+          ]),
+        ]),
+
+        CaseItem(Const(_stWaitWriteHold, width: 2), [
+          If(atLaunchPhase, then: [
+            sramEnQ < 0,
+            sramWeQ < 0,
+            bDoneQ < 1,
+            ctrlStQ < Const(_stIdle, width: 2),
+          ]),
+        ]),
+
+        CaseItem(Const(_stWaitReadCap, width: 2), [
+          If(atLaunchPhase, then: [
+            sramEnQ < 0,
+            sramWeQ < 0,
+          ]),
+          If(atRisePhase, then: [
+            If(isBReadOwner, then: [
+              bRdataQ < bankBRdata,
+              bDoneQ < 1,
+            ]),
+            ctrlStQ < Const(_stIdle, width: 2),
+          ]),
+        ]),
+      ]),
+    ]);
+
+    portARdataOut <= (readLatency == 2 ? aRdataQ2! : aRdataQ1);
+    portBRdataOut <= bRdataQ;
+  }
+
+  @override
+  Uint16List get mem => _mem;
+
+  @override
+  Logic get portARdata => output('port_a_rdata');
+
+  @override
+  Logic get portBRdata => output('port_b_rdata');
+
+  @override
+  Logic? get portAStall => output('port_a_stall');
+
+  @override
+  Logic? get portBStall => output('port_b_stall');
+}

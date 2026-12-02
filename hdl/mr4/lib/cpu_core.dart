@@ -12,6 +12,7 @@ import 'fpu16_accelerator.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
 import 'prefix_adder.dart';
+import 'reset_repeater.dart';
 import 'spi_master.dart';
 
 class CpuCore extends Module {
@@ -436,12 +437,15 @@ class CpuCore extends Module {
     assert(config.iqAddrWidth == 3 || config.memReadLatency == 1,
         'iqAddrWidth == 2 requires memReadLatency == 1');
     final iqAw = config.iqAddrWidth;
-    final iqCw = iqAw + 1;
+    final iqDepth = 1 << iqAw;
     final iqWrPtrQ = Logic(name: 'iq_wr_ptr_q', width: iqAw);
     final iqRdPtrQ = Logic(name: 'iq_rd_ptr_q', width: iqAw);
-    final iqCntQ = Logic(name: 'iq_cnt_q', width: iqCw);
+    // Thermometer shift-register count (Track I.2b): iqThermQ[k] == (count > k).
+    // Eliminates 4-bit +/-1 adder & ==0 comparator on the late iqPop path!
+    final iqThermQ = Logic(name: 'iq_therm_q', width: iqDepth);
     final idValidQ = Logic(name: 'id_valid_q');
     final idWordQ = Logic(name: 'id_word_q', width: 16);
+    final idWordIsPush8Q = Logic(name: 'id_word_is_push8_q');
     final paV1Q = Logic(name: 'pa_v1_q');
     final paV2Q = Logic(name: 'pa_v2_q');
     final idPcQ = Logic(name: 'id_pc_q', width: 16);
@@ -450,11 +454,19 @@ class CpuCore extends Module {
     // Optional Compact IF-BTB + 2-Bit Saturating Branch Predictor (Track G.2)
     // In 7-stage mode (Track I.2), IF1->IF2 registers BTB lookup outputs into
     // pure FFs (if2Btb*Q) so BTB CAM/muxes are completely off portAAddr/SRAM!
+    // On ASIC targets (Track I.2b), isolate BTB read-index FFs via KeepSyncReg
+    // and split target Lo/Hi + parallel tag match to cut portAAddr fanout & depth.
+    final useFastAsicBtb =
+        use7Stage && useBtb && config.memoryTarget != MemoryTarget.fpgaEcp5;
     final if2BtbHitQ = (use7Stage && useBtb) ? Logic(name: 'if2_btb_hit_q') : null;
     final if2BtbSlotQ =
         (use7Stage && useBtb) ? Logic(name: 'if2_btb_slot_q') : null;
     final if2BtbTargetQ =
         (use7Stage && useBtb) ? Logic(name: 'if2_btb_target_q', width: 16) : null;
+    if (use7Stage && useBtb) {
+      if2BtbSlotQ!.put(0);
+      if2BtbTargetQ!.put(0);
+    }
     final paPred1Q = useBtb ? Logic(name: 'pa_pred1_q', width: 18) : null;
     final paPred2Q = (useBtb && config.memReadLatency == 2)
         ? Logic(name: 'pa_pred2_q', width: 18)
@@ -472,11 +484,19 @@ class CpuCore extends Module {
     final btbCnt = useBtb
         ? List.generate(btbEntries, (i) => Logic(name: 'btb_cnt_$i', width: 2))
         : const <Logic>[];
+    final btbTagRegs = useFastAsicBtb
+        ? List.generate(
+            btbEntries, (i) => Logic(name: 'btb_tag_$i', width: btbTagWidth))
+        : const <Logic>[];
+    final nextPortAIdx =
+        useFastAsicBtb ? Logic(name: 'next_port_a_idx', width: btbAw) : null;
     final btbRamWeSig = useBtb ? Logic(name: 'btb_ram_we') : null;
     final btbRamWaddrSig =
         useBtb ? Logic(name: 'btb_ram_waddr', width: btbAw) : null;
     final btbRamWdataSig =
-        useBtb ? Logic(name: 'btb_ram_wdata', width: btbEntryWidth) : null;
+        (useBtb && !useFastAsicBtb)
+            ? Logic(name: 'btb_ram_wdata', width: btbEntryWidth)
+            : null;
 
     // External I-Cache fetch FSM (when useExtCache == true)
     final extIfStQ = Logic(name: 'ext_if_st_q', width: 2);
@@ -952,47 +972,108 @@ class CpuCore extends Module {
     // =========================================================================
     // Stage 1 (IF) & Stage 2 (ID/RF): Prefetch Queue + Optional IF-BTB
     // =========================================================================
-    final iqEmpty = iqCntQ.eq(Const(0, width: iqCw));
-    final iqNotEmpty = ~iqEmpty;
-    // Issue whenever iqCntQ < (depth/2):
-    //   depth=8 -> < 4 (<=3 + up to 3 in-flight + 1 new = 7 <= 8)
-    //   depth=4 (latency=1) -> < 2 (<=1 + up to 2 in-flight + 1 new = 4 <= 4)
-    final iqHasRoom = (~iqCntQ[iqAw - 1]) & (~iqCntQ[iqAw]);
+    // Thermometer count flags (ZERO adder/comparator delay!):
+    //   iqEmpty   = ~iqThermQ[0]
+    //   iqHasRoom = (count < depth/2) = ~iqThermQ[(depth/2) - 1]
+    final iqEmpty = ~iqThermQ[0];
+    final iqNotEmpty = iqThermQ[0];
+    final iqHasRoom = ~iqThermQ[(iqDepth >> 1) - 1];
 
     // Compact IF-BTB Lookup (1W1R DPR16X4 / AsicSmallRam + valid/2-bit cnt FFs)
     Logic btbHit = Const(0);
     Logic btbRdSlot = Const(0);
     Logic btbRdTarget = Const(0, width: 16);
     if (useBtb) {
-      final btbRdIdx = portAAddr.slice(btbAw - 1, 0);
       btbRamWeSig! <=
           (btbUpdEn &
               btbUpdIsBranch &
               btbUpdTaken &
               ((~btbUpdPredTaken) | btbUpdTargetMismatch));
       btbRamWaddrSig! <= btbUpdIdx;
-      btbRamWdataSig! <= [btbUpdTarget, btbUpdSlot, btbUpdTag].swizzle();
-      final btbRamRdata = MemoryFactory.createSmallRam(
-        target: config.memoryTarget,
-        clk: clk,
-        waddr: btbRamWaddrSig,
-        wdata: btbRamWdataSig,
-        we: btbRamWeSig,
-        raddr: btbRdIdx,
-        addrWidth: btbAw,
-        dataWidth: btbEntryWidth,
-        name: '${name}_btb_ram',
-      );
-      final btbRdTag = btbRamRdata.slice(btbTagWidth - 1, 0);
-      btbRdSlot = btbRamRdata[btbTagWidth];
-      btbRdTarget =
-          btbRamRdata.slice(btbTagWidth + 16, btbTagWidth + 1);
-      final btbRdValid = _muxTree(btbRdIdx, btbValid);
-      final btbRdTaken = _muxTree(btbRdIdx, [for (final c in btbCnt) c[1]]);
-      btbHit = (~suppressNextBtbQ!) &
-          btbRdValid &
-          btbRdTaken &
-          btbRdTag.eq(portAAddr.slice(btbTagHi, btbAw));
+      if (useFastAsicBtb) {
+        // Fanout-isolated 4-bit mirror registers (KeepSyncReg) so portAAddr[3:0]
+        // never drives both giant SRAM macros and the 464-bit BTB read mux tree!
+        final idxRst = trapTableBaseConst.slice(btbAw - 1, 0);
+        final btbIdxTagReg = KeepSyncReg(
+          clk: clk,
+          reset: resetActive,
+          d: nextPortAIdx!,
+          rstVal: idxRst,
+          width: btbAw,
+          name: '${name}_btb_idx_tag',
+        );
+        final btbIdxTgtLoReg = KeepSyncReg(
+          clk: clk,
+          reset: resetActive,
+          d: nextPortAIdx,
+          rstVal: idxRst,
+          width: btbAw,
+          name: '${name}_btb_idx_tgt_lo',
+        );
+        final btbIdxTgtHiReg = KeepSyncReg(
+          clk: clk,
+          reset: resetActive,
+          d: nextPortAIdx,
+          rstVal: idxRst,
+          width: btbAw,
+          name: '${name}_btb_idx_tgt_hi',
+        );
+        final btbTgtLoRdata = MemoryFactory.createSmallRam(
+          target: config.memoryTarget,
+          clk: clk,
+          waddr: btbRamWaddrSig,
+          wdata: btbUpdTarget.slice(7, 0),
+          we: btbRamWeSig,
+          raddr: btbIdxTgtLoReg.q,
+          addrWidth: btbAw,
+          dataWidth: 8,
+          name: '${name}_btb_tgt_lo_ram',
+        );
+        final btbTgtHiRdata = MemoryFactory.createSmallRam(
+          target: config.memoryTarget,
+          clk: clk,
+          waddr: btbRamWaddrSig,
+          wdata: [btbUpdSlot, btbUpdTarget.slice(15, 8)].swizzle(),
+          we: btbRamWeSig,
+          raddr: btbIdxTgtHiReg.q,
+          addrWidth: btbAw,
+          dataWidth: 9,
+          name: '${name}_btb_tgt_hi_ram',
+        );
+        btbRdSlot = btbTgtHiRdata[8];
+        btbRdTarget = [btbTgtHiRdata.slice(7, 0), btbTgtLoRdata].swizzle();
+        // Parallel tag/valid/cnt match + 1-bit 16:1 mux (fanout = 8 on idxTag!)
+        final curTag = portAAddr.slice(btbTagHi, btbAw);
+        final btbEntryHits = [
+          for (var i = 0; i < btbEntries; i++)
+            btbValid[i] & btbCnt[i][1] & btbTagRegs[i].eq(curTag),
+        ];
+        btbHit = (~suppressNextBtbQ!) & _muxTree(btbIdxTagReg.q, btbEntryHits);
+      } else {
+        final btbRdIdx = portAAddr.slice(btbAw - 1, 0);
+        btbRamWdataSig! <= [btbUpdTarget, btbUpdSlot, btbUpdTag].swizzle();
+        final btbRamRdata = MemoryFactory.createSmallRam(
+          target: config.memoryTarget,
+          clk: clk,
+          waddr: btbRamWaddrSig,
+          wdata: btbRamWdataSig,
+          we: btbRamWeSig,
+          raddr: btbRdIdx,
+          addrWidth: btbAw,
+          dataWidth: btbEntryWidth,
+          name: '${name}_btb_ram',
+        );
+        final btbRdTag = btbRamRdata.slice(btbTagWidth - 1, 0);
+        btbRdSlot = btbRamRdata[btbTagWidth];
+        btbRdTarget =
+            btbRamRdata.slice(btbTagWidth + 16, btbTagWidth + 1);
+        final btbRdValid = _muxTree(btbRdIdx, btbValid);
+        final btbRdTaken = _muxTree(btbRdIdx, [for (final c in btbCnt) c[1]]);
+        btbHit = (~suppressNextBtbQ!) &
+            btbRdValid &
+            btbRdTaken &
+            btbRdTag.eq(portAAddr.slice(btbTagHi, btbAw));
+      }
     }
     final btbFetchBundle =
         useBtb ? [btbHit, btbRdSlot, btbRdTarget].swizzle() : null;
@@ -1097,9 +1178,8 @@ class CpuCore extends Module {
         idIsSpecial & idRr.eq(Const(MicroRISC4Constants.subJmp, width: 2));
     final idIsLink =
         idIsSpecial & idRr.eq(Const(MicroRISC4Constants.subLink, width: 2));
-    final idIsPush8 = (~idSlotQ) &
-        idIsSpecial &
-        idRr.eq(Const(MicroRISC4Constants.subPush8, width: 2));
+    // Pre-decoded PUSH8 bit from pure FF idWordIsPush8Q (ZERO idByte/opcode decode!)
+    final idIsPush8 = (~idSlotQ) & idWordIsPush8Q;
     final idIsTrap =
         idIsSpecial & idRr.eq(Const(MicroRISC4Constants.subTrap, width: 2));
     final idIllegalSlot1 = idSlotQ & idIsSpecial & (idRr[1] | idRr[0]);
@@ -1109,13 +1189,29 @@ class CpuCore extends Module {
     final idInstPredTaken = useBtb
         ? (idPredTakenQ! & (idSlotQ.eq(idPredSlotQ!) | idIsPush8))
         : Const(0);
-    final idConsumesWord = idSlotQ | idIsPush8 | idInstPredTaken;
+    // Algebraically equivalent to (idSlotQ | idIsPush8 | idInstPredTaken),
+    // reduced to 2 gates from pure FFs (idSlotQ, idWordIsPush8Q, idPredTakenQ, idPredSlotQ).
+    final idConsumesWord = useBtb
+        ? (idSlotQ | idWordIsPush8Q | (idPredTakenQ! & (~idPredSlotQ!)))
+        : (idSlotQ | idWordIsPush8Q);
     final idWordDone = idAdvance & idConsumesWord;
     final idNeedsRefill = (~idValidQ) | idWordDone;
     final bypassDirect = (~idValidQ) & iqEmpty & ifPushValid;
     final iqPop = iqNotEmpty & idNeedsRefill;
     final iqPush = ifPushValid & (~bypassDirect);
     iqPushSig <= iqPush;
+
+    // Pre-select thermometer shift direction on early iqPush (pure FF paV2Q) so
+    // late iqPop sees ONLY ONE 2:1 MUX directly into iqThermQ.D (ZERO adders!).
+    final iqThermUp =
+        [iqThermQ.slice(iqDepth - 2, 0), Const(1, width: 1)].swizzle();
+    final iqThermDn =
+        [Const(0, width: 1), iqThermQ.slice(iqDepth - 1, 1)].swizzle();
+    final iqThermIfNoPop = mux(iqPush, iqThermUp, iqThermQ);
+    final iqThermIfPop = mux(iqPush, iqThermQ, iqThermDn);
+    final iqRdPtrPlus1 = iqRdPtrQ + Const(1, width: iqAw);
+    final iqRamIsPush8 = iqRamRdata.slice(7, 2).eq(Const(0x3E, width: 6));
+    final ifPushIsPush8 = ifPushData.slice(7, 2).eq(Const(0x3E, width: 6));
 
     final idUseRegLAsAddA = idIsPop | idIsRotIncDec;
     final idUseOneAsAddB = idIsPop | idIsPush | idIsRotIncDec;
@@ -1252,6 +1348,49 @@ class CpuCore extends Module {
             (extIfIsWait & icRespValidIn))
         : Const(1);
 
+    if (useFastAsicBtb) {
+      final extIfBtbLaunch = useExtCache
+          ? ((~portAEn) &
+              (~extIfActive) &
+              iqHasRoom &
+              isExtPortA &
+              (~localInFlight))
+          : Const(0);
+      final nextPortAIdxNormal = mux(
+        if2BtbHitQ!,
+        if2BtbTargetQ!.slice(btbAw - 1, 0),
+        mux(
+          paRawLaunch,
+          nextPortAAddr.slice(btbAw - 1, 0),
+          useExtCache
+              ? mux(
+                  extIfBtbLaunch,
+                  mux(btbHit, btbRdTarget, portAAddrPlus1).slice(btbAw - 1, 0),
+                  portAAddr.slice(btbAw - 1, 0),
+                )
+              : portAAddr.slice(btbAw - 1, 0),
+        ),
+      );
+      nextPortAIdx! <= mux(
+        flush,
+        redirectTarget.slice(btbAw - 1, 0),
+        nextPortAIdxNormal,
+      );
+    }
+
+    // =========================================================================
+    // Unconditional Non-Reset IF1->IF2 BTB Target/Slot Latch (Track I.2b)
+    // Removes paLaunch MUX2_X1 and sync-reset AND2_X1 from if2BtbTargetQ.D!
+    // (Safe in 4-state sim: if2BtbHitQ resets to 0 and only asserts after a
+    // valid BTB entry has been written into btb_tgt_{lo,hi}_ram.)
+    // =========================================================================
+    if (use7Stage && useBtb) {
+      Sequential(clk, [
+        if2BtbSlotQ! < btbRdSlot,
+        if2BtbTargetQ! < btbRdTarget,
+      ]);
+    }
+
     // =========================================================================
     // Sequential Pipeline & Memory State Updates
     // =========================================================================
@@ -1266,8 +1405,6 @@ class CpuCore extends Module {
       paV1Q: Const(0, width: 1),
       if (config.memReadLatency == 2) paV2Q: Const(0, width: 1),
       if (use7Stage && useBtb) if2BtbHitQ!: Const(0, width: 1),
-      if (use7Stage && useBtb) if2BtbSlotQ!: Const(0, width: 1),
-      if (use7Stage && useBtb) if2BtbTargetQ!: Const(0, width: 16),
       if (useBtb && !use7Stage) paPred1Q!: Const(0, width: 18),
       if (useBtb && config.memReadLatency == 2) paPred2Q!: Const(0, width: 18),
       if (useBtb && useExtCache) extIfPredQ!: Const(0, width: 18),
@@ -1279,11 +1416,14 @@ class CpuCore extends Module {
         for (final v in btbValid) v: Const(0, width: 1),
       if (useBtb)
         for (final c in btbCnt) c: Const(0, width: 2),
+      if (useFastAsicBtb)
+        for (final t in btbTagRegs) t: Const(0, width: btbTagWidth),
       iqWrPtrQ: Const(0, width: iqAw),
       iqRdPtrQ: Const(0, width: iqAw),
-      iqCntQ: Const(0, width: iqCw),
+      iqThermQ: Const(0, width: iqDepth),
       idValidQ: Const(0, width: 1),
       idWordQ: Const(0, width: 16),
+      idWordIsPush8Q: Const(0, width: 1),
       idPcQ: trapTableBaseConst,
       idSlotQ: Const(MicroRISC4Constants.slotByte0, width: 1),
       if (useExtCache) extIfStQ: Const(_extIfIdle, width: 2),
@@ -1525,6 +1665,10 @@ class CpuCore extends Module {
             If(btbUpdIsBranch, then: [
               If(btbUpdTaken, then: [
                 btbValid[k] < 1,
+                if (useFastAsicBtb)
+                  If((~btbUpdPredTaken) | btbUpdTargetMismatch, then: [
+                    btbTagRegs[k] < btbUpdTag,
+                  ]),
                 btbCnt[k] <
                     mux(
                       btbUpdPredTaken,
@@ -1868,8 +2012,9 @@ class CpuCore extends Module {
       If(flush, then: [
         iqWrPtrQ < Const(0, width: iqAw),
         iqRdPtrQ < Const(0, width: iqAw),
-        iqCntQ < Const(0, width: iqCw),
+        iqThermQ < Const(0, width: iqDepth),
         idValidQ < 0,
+        idWordIsPush8Q < 0,
         if (useBtb) idPredTakenQ! < 0,
         if (useBtb) suppressNextBtbQ! < redirectSlot,
         idPcQ < redirectTarget,
@@ -1915,10 +2060,6 @@ class CpuCore extends Module {
         if (config.memReadLatency == 2) paV2Q < paV1Q,
         if (useBtb && use7Stage) ...[
           if2BtbHitQ! < (paLaunch & btbHit),
-          If(paLaunch, then: [
-            if2BtbSlotQ! < btbRdSlot,
-            if2BtbTargetQ! < btbRdTarget,
-          ]),
           if (config.memReadLatency == 2) paPred2Q! < if2BtbBundleQ!,
         ] else if (useBtb) ...[
           If(
@@ -1930,25 +2071,18 @@ class CpuCore extends Module {
           if (config.memReadLatency == 2) paPred2Q! < paPred1Q!,
         ],
 
-        // Prefetch Queue pointers & count
+        // Prefetch Queue pointers & thermometer count (1 MUX2 after late iqPop!)
         If(iqPush, then: [
           iqWrPtrQ < iqWrPtrQ + Const(1, width: iqAw),
         ]),
-        If(iqPop, then: [
-          iqRdPtrQ < iqRdPtrQ + Const(1, width: iqAw),
-        ]),
-        If(iqPush & (~iqPop), then: [
-          iqCntQ < iqCntQ + Const(1, width: iqCw),
-        ], orElse: [
-          If((~iqPush) & iqPop, then: [
-            iqCntQ < iqCntQ - Const(1, width: iqCw),
-          ]),
-        ]),
+        iqRdPtrQ < mux(iqPop, iqRdPtrPlus1, iqRdPtrQ),
+        iqThermQ < mux(iqPop, iqThermIfPop, iqThermIfNoPop),
 
         // Pure-FF FWFT Head Register Refill (idWordQ / idValidQ / idPred*Q)
         If(idNeedsRefill, then: [
           If(iqNotEmpty, then: [
             idWordQ < iqRamRdata,
+            idWordIsPush8Q < iqRamIsPush8,
             idValidQ < 1,
             if (useBtb) idPredTakenQ! < iqPredRdata![17],
             if (useBtb) idPredSlotQ! < iqPredRdata![16],
@@ -1956,12 +2090,14 @@ class CpuCore extends Module {
           ], orElse: [
             If(bypassDirect, then: [
               idWordQ < ifPushData,
+              idWordIsPush8Q < ifPushIsPush8,
               idValidQ < 1,
               if (useBtb) idPredTakenQ! < ifPushPred![17],
               if (useBtb) idPredSlotQ! < ifPushPred![16],
               if (useBtb) idPredTargetQ! < ifPushPred!.slice(15, 0),
             ], orElse: [
               idValidQ < 0,
+              idWordIsPush8Q < 0,
               if (useBtb) idPredTakenQ! < 0,
             ]),
           ]),

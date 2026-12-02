@@ -115,3 +115,57 @@ class PerCoreResetTree {
     return PerCoreResetTree._(rstNs, resets);
   }
 }
+
+/// Keep-preserved N-bit synchronous-reset register for ASIC fanout isolation.
+/// Prevents Yosys `opt_merge` from collapsing dedicated local index-mirror FFs
+/// back onto high-fanout SRAM/incrementer nets (e.g. `portAAddr[3:0] -> BTB`).
+class KeepSyncReg extends Module with SystemVerilog {
+  final int width;
+
+  KeepSyncReg({
+    required Logic clk,
+    required Logic reset,
+    required Logic d,
+    required Logic rstVal,
+    required this.width,
+    super.name = 'keep_sync_reg',
+  }) {
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    d = addInput('d', d, width: width);
+    rstVal = addInput('rst_val', rstVal, width: width);
+    final qOut = addOutput('q', width: width);
+
+    final qReg = Logic(name: 'q_reg', width: width);
+    Sequential(clk, [
+      If(reset, then: [
+        qReg < rstVal,
+      ], orElse: [
+        qReg < d,
+      ]),
+    ]);
+    qOut <= qReg;
+  }
+
+  Logic get q => output('q');
+
+  @override
+  String get definitionName => 'mr4_keep_sync_reg_w$width';
+
+  @override
+  String definitionVerilog(String definitionType) => '''
+(* keep_hierarchy = "true" *)
+module $definitionType (
+  input  logic clk,
+  input  logic reset,
+  input  logic [${width - 1}:0] d,
+  input  logic [${width - 1}:0] rst_val,
+  output logic [${width - 1}:0] q
+);
+  always_ff @(posedge clk) begin
+    if (reset) q <= rst_val;
+    else       q <= d;
+  end
+endmodule
+''';
+}

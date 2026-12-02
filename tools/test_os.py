@@ -3754,6 +3754,238 @@ void main(void) {
         print(f"    (hw_math speedup: {speedup:.2f}x — SW {sw_cycles} vs HW {hw_cycles} cycles, {out_hw})")
 
 
+def test_os_resident_compiler_stage4_smoke(_args):
+    """Focused differential verification of Track J.2 / Stage 4 features:
+    nested structs, aggregate array indexing, struct pointer parameters,
+    local structs/arrays, re-entrant expressions/nested calls, else-if chains,
+    function pointers, inline asm, runtime trap(vec[, data]), @ trap(N) ISRs,
+    vector-table emission, and negative compile-time diagnostics.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        sd_root = root / "sd_root"
+        bin_dir = sd_root / "BIN"
+        work = sd_root / "WORK"
+        bin_dir.mkdir(parents=True)
+        work.mkdir()
+        shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
+
+        source_text = (
+            "type Inner {\n"
+            "  u16 x;\n"
+            "  u16 y;\n"
+            "};\n"
+            "type Outer {\n"
+            "  Inner inner;\n"
+            "  u16 vals[2];\n"
+            "};\n"
+            "const u16 SZ_OUTER = sizeof(Outer);\n"
+            "const u16 SZ_INNER = sizeof(Inner);\n"
+            "Outer outer_arr[2];\n"
+            "Outer *outer_ptr = outer_arr;\n"
+            "u16 trap_hits = 0;\n"
+            "u16 add(u16 a, u16 b) { return a + b; }\n"
+            "u16 get_seven(void) { return 7; }\n"
+            "u16 get_nine(void) { return 9; }\n"
+            "func(void): u16 *gfp = get_seven;\n"
+            "u16 call_cb(func(void): u16 *cb) { return cb(); }\n"
+            "void bump_inner(Inner *p) {\n"
+            "  p->x += 3;\n"
+            "  p->y++;\n"
+            "}\n"
+            "void on_trap3(void) @ trap(3) {\n"
+            "  trap_hits += 10;\n"
+            "  return;\n"
+            "}\n"
+            "void main(void) {\n"
+            "  u16 i = 1;\n"
+            "  Inner local_in;\n"
+            "  Inner local_ins[2];\n"
+            "  func(void): u16 *lfp = get_seven;\n"
+            "  u16 r_outer_x = 0;\n"
+            "  u16 r_outer_y = 0;\n"
+            "  u16 r_outer_v = 0;\n"
+            "  u16 r_local_x = 0;\n"
+            "  u16 r_nested = 0;\n"
+            "  u16 r_elif = 0;\n"
+            "  u16 r_fp = 0;\n"
+            "  u16 r_sz = SZ_OUTER + SZ_INNER;\n"
+            "  outer_arr[i].inner.x = 10;\n"
+            "  ++outer_arr[i].inner.x;\n"
+            "  outer_arr[i].inner.y = 4;\n"
+            "  outer_arr[i].inner.y--;\n"
+            "  outer_arr[i].vals[1] = 20;\n"
+            "  outer_arr[i].vals[1] += 5;\n"
+            "  bump_inner(&outer_arr[i].inner);\n"
+            "  r_outer_x = outer_ptr[1].inner.x;\n"
+            "  r_outer_y = outer_ptr[1].inner.y;\n"
+            "  r_outer_v = outer_arr[1].vals[1];\n"
+            "  local_in.x = 6;\n"
+            "  local_in.y = 2;\n"
+            "  bump_inner(&local_in);\n"
+            "  local_ins[1].x = local_in.x + local_in.y;\n"
+            "  r_local_x = local_ins[1].x;\n"
+            "  r_nested = 1 + add(2, add(3, 4));\n"
+            "  if (i == 0) {\n"
+            "    r_elif = 1;\n"
+            "  } else if (i == 1) {\n"
+            "    r_elif = 22;\n"
+            "  } else {\n"
+            "    r_elif = 3;\n"
+            "  }\n"
+            "  if (i == 9) {\n"
+            "    r_elif = 99;\n"
+            "  } else if (i == 1) {\n"
+            "    r_elif += 8;\n"
+            "  }\n"
+            "  lfp = get_nine;\n"
+            "  r_fp = gfp() + lfp() + call_cb(get_nine);\n"
+            "  asm { NOP }\n"
+            "  trap(3);\n"
+            "  trap(3, 0x2A);\n"
+            "  while (true) {}\n"
+            "}\n"
+        )
+        source_path = work / "S4.A4"
+        source_path.write_text(source_text, encoding="ascii")
+        (work / "DUPTRAP.A4").write_text(
+            "void a(void) @ trap(2) {}\nvoid b(void) @ trap(2) {}\nvoid main(void) {}\n",
+            encoding="ascii",
+        )
+        (work / "BADTRAP.A4").write_text(
+            "void main(void) { trap(2, 300); }\n",
+            encoding="ascii",
+        )
+        (work / "NOCALL.A4").write_text(
+            "void main(void) { u16 x = 0; x(); }\n",
+            encoding="ascii",
+        )
+        (work / "NOBRACE.A4").write_text(
+            "void main(void) {\n  if (1) return;\n}\n",
+            encoding="ascii",
+        )
+
+        sd_image_path = root / "stage4_smoke.img"
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mksdimage.py"),
+                str(sd_root),
+                "-o",
+                str(sd_image_path),
+                "--size-mb",
+                "16",
+                "--spc",
+                "1",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(sd_image_path.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.load_symbols(str(OS_BUILD / "act4c.lst"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
+        pid1_state = sim.sym_to_addr["_procs"] + 10
+
+        def run_cmd(cmd: str, max_steps: int = 160000000) -> str:
+            start = len(uart_out)
+            for ch in cmd + "\r":
+                sim.rx_queue.append(ord(ch))
+            ok = run_until_prompt(sim, uart_out, max_steps, worker=worker)
+            out = "".join(uart_out[start:])
+            assert ok, f"{cmd} timed out at worker PC=0x{worker.pc:04X}; out={out!r}"
+            return out
+
+        out = run_cmd("! ACT4C.PRG S4.A4 S4.ASM")
+        assert "act4c: wrote Stage 3 assembly to S4.ASM" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        for src_name, expected_err in (
+            ("DUPTRAP.A4", "trap vector bound multiple times"),
+            ("BADTRAP.A4", "trap data byte must be between 0 and 255"),
+            ("NOCALL.A4", "call target is not callable"),
+            ("NOBRACE.A4", "NOBRACE.A4:2:"),
+        ):
+            out_err = run_cmd(f"! ACT4C.PRG {src_name} ERR.ASM", max_steps=60000000)
+            assert expected_err in out_err, f"{src_name}: expected {expected_err!r} in {out_err!r}"
+            assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
+
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+
+        actual = read_fat32_file(sim.sd_card.image, "WORK/S4.ASM")
+        assembly = actual.decode("ascii")
+        assert "_trap_3_slot:" in assembly and "_on_trap3_iret:" in assembly
+        assert "TRAP    R1, 0x00" in assembly and "TRAP    R1, 0x2A" in assembly
+
+        res_asm = work / "RES_S4.ASM"
+        res_asm.write_bytes(actual)
+        res_bin = root / "res_s4.bin"
+        res_lst = root / "res_s4.lst"
+        r = subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mr4asm.py"),
+                "-I",
+                str(LIB_DIR),
+                str(res_asm),
+                "-o",
+                str(res_bin),
+                "-l",
+                str(res_lst),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r.returncode == 0, r.stderr
+
+        host_bin = root / "host_s4.bin"
+        host_lst = compile_and_assemble(
+            source_path, host_bin, org=0x0400, nopreamble=False, sparsebin=False
+        )
+
+        def run_full_image(binary: Path, listing: Path):
+            c = mr4sim.MicroRISC4Sim(core_id=0)
+            c.load_binary(str(binary), offset=0x0000)
+            c.load_symbols(str(listing))
+            c.pc = 0x0100
+            for _ in range(50000):
+                c.step()
+            return (
+                c.mem[c.sym_to_addr["_main_r_outer_x"]],
+                c.mem[c.sym_to_addr["_main_r_outer_y"]],
+                c.mem[c.sym_to_addr["_main_r_outer_v"]],
+                c.mem[c.sym_to_addr["_main_r_local_x"]],
+                c.mem[c.sym_to_addr["_main_r_nested"]],
+                c.mem[c.sym_to_addr["_main_r_elif"]],
+                c.mem[c.sym_to_addr["_main_r_fp"]],
+                c.mem[c.sym_to_addr["_main_r_sz"]],
+                c.mem[c.sym_to_addr["_trap_hits"]],
+            )
+
+        res_vals = run_full_image(res_bin, res_lst)
+        host_vals = run_full_image(host_bin, host_lst)
+        # r_outer_x = 10+1+3=14, r_outer_y = 4-1+1=4, r_outer_v = 20+5=25,
+        # r_local_x = (6+3)+(2+1)=12, r_nested = 1+2+3+4=10,
+        # r_elif = 22+8=30, r_fp = 7+9+9=25, r_sz = 4+2=6, trap_hits = 20
+        expected = (14, 4, 25, 12, 10, 30, 25, 6, 20)
+        assert res_vals == host_vals == expected, (
+            f"Stage 4 mismatch: resident={res_vals} host={host_vals} expected={expected}"
+        )
+
+
 TESTS = [
     ("compiler_runtime", test_compiler_runtime),
     ("trap_isr", test_trap_isr),
@@ -3776,6 +4008,7 @@ TESTS = [
     ("os_scripts", test_os_scripts),
     ("hw_math_codegen", test_hw_math_codegen),
     ("os_resident_compiler_array_smoke", test_os_resident_compiler_array_smoke),
+    ("os_resident_compiler_stage4_smoke", test_os_resident_compiler_stage4_smoke),
 ]
 
 

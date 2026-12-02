@@ -287,18 +287,19 @@ observable behavior.
 
 ### Stage 4: Full language semantics
 
-**Status: In progress.** The resident compiler now supports arithmetic,
-shift, and bitwise compound assignments, plus prefix and postfix
-increment/decrement for scalar variables; and short-circuit logical `&&`/`||`
-with normalized boolean results. It also supports indexed reads and simple
-and compound assignments, plus prefix/postfix increments and decrements, for
-global `u16` arrays using a single-token scalar index. Scalar-variable
-address-of and scalar-pointer dereference reads are also supported.
-The resident compiler's token capacity is currently 1792 to keep its BSS
-separate from the worker return stack.
-Complete Stage 4 as small slices. Finish and validate one slice before
-starting the next; each slice should add a focused resident/host fixture and
-update this checklist.
+**Status: Complete.** The resident compiler now covers the full ACT4 Stage 4
+language surface: scalar, pointer, and general expression-indexed array
+operations (globals, pointers, and static locals); `sizeof` and complete
+`getbyte`/`setbyte` operations; arbitrarily nested structure member access
+(`.` and `->`), local structs/arrays, struct pointer parameters, and
+aggregate array indexing; re-entrant nested expressions and calls plus
+`else if` chains; function-pointer declarations (global, local, and
+parameter), assignments, indirect calls (`_act4_arg0..7` + `LINK R2, R0`),
+and callability validation; inline `asm { ... }` blocks; runtime
+`trap(vec[, data])` statements with 0–255 payload validation; `@ trap(N)`
+interrupt service routines with duplicate-vector validation and 16-word
+Direct Stride Vector Table generation (`0x0100–0x01FF`); and host-compatible
+`FILE:line:col:` diagnostics.
 
 - [x] Scalar compound assignments, scalar prefix/postfix increment and
   decrement, and short-circuit logical operators.
@@ -329,24 +330,24 @@ update this checklist.
   coverage; add `setbyte` and edge cases).
   - [x] Runtime `sizeof(u16)` and `sizeof(u16 *)` expressions.
   - [x] `setbyte` statements and low/high-byte `getbyte` edge coverage.
-- [ ] Structure member access (`.` and `->`) and aggregate array indexing.
-- [ ] Function-pointer assignment, calls, and validation.
-- [ ] Complete inline-assembly coverage, then runtime traps, trap-bound
+- [x] Structure member access (`.` and `->`) and aggregate array indexing.
+- [x] Function-pointer assignment, calls, and validation.
+- [x] Complete inline-assembly coverage, then runtime traps, trap-bound
   functions, and vector-table generation.
-- [ ] Host-compatible compile-time checks and negative/edge-case diagnostics,
-  including the current `column 19` diagnostic-output mismatch.
+- [x] Host-compatible compile-time checks and negative/edge-case diagnostics,
+  including the `FILE:line:col:` lexical error format.
 
-**Validation plan:** the current
-[`os_resident_compiler_shell` test](../tools/test_os.py) combines imports,
-capacity/error cases, declarations, a large source fixture, resident and host
-compilation, and binary execution. The focused
-[`os_resident_compiler_array_smoke` test](../tools/test_os.py) boots once,
-compiles a focused array and pointer fixture resident-side once, and compares
-its result with the host compiler. Keep the comprehensive test as a slower
-regression and do not lower step limits without measurement.
+**Validation:** [`os_resident_compiler_array_smoke`](../tools/test_os.py)
+verifies 31/31 array, pointer, `sizeof`, and `getbyte`/`setbyte` results match
+host `tools/act4c.py`; [`os_resident_compiler_stage4_smoke`](../tools/test_os.py)
+verifies nested structs, aggregate array indexing, local structs/arrays,
+nested calls, `else if`, global/local/param function pointers, inline `asm`,
+`trap(vec[, data])` + `@ trap(N)` ISRs + vector table (`9/9` resident == host),
+and 4 negative diagnostic fixtures (`DUPTRAP`, `BADTRAP`, `NOCALL`, `NOBRACE`).
 
-**Exit criteria:** every language feature in the compatibility table has at
-least one positive fixture and relevant negative/edge-case tests.
+**Exit criteria: met.** Every Stage 4 language feature in the compatibility
+table has positive differential host/resident fixtures and negative
+compile-time diagnostic coverage.
 
 ### Stage 5: Code-generation and command-line parity
 

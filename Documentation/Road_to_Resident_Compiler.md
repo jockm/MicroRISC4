@@ -320,6 +320,8 @@ update this checklist.
   - [x] General expression indices for global u16 arrays, including reads,
     assignments, compound assignments, and prefix/postfix updates
     (`values[index - 1]`).
+  - [x] Static local u16 array declarations and expression-indexed reads,
+    assignments, compound assignments, and prefix/postfix updates.
 - [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
   coverage; add `setbyte` and edge cases).
 - [ ] Structure member access (`.` and `->`) and aggregate array indexing.

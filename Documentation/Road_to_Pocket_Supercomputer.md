@@ -1,0 +1,191 @@
+# Road to the MicroRISC4 Pocket Supercomputer: Mesh of Meshes (256 → 65,536 → 16,777,216 Cores)
+
+> **Status:** Living Architectural Blueprint (Phase 4 Track M builds Tier 1 — the 256-core **MR4 Node**; Phase 5+ builds Tier 2 **Clusters** and Tier 3 **Mega Clusters**).
+> **Related Documents:** [Roadmap_Phase4.md](Roadmap_Phase4.md) (Phase 4 Track M) · [microrisc4_spec.md](microrisc4_spec.md) · [Engineering_Playbook.md](Engineering_Playbook.md)
+
+---
+
+## 1. Vision: A Thinking Machines CM-1/CM-2 in Your Pocket
+
+In 1985, Danny Hillis and Thinking Machines built the **Connection Machine CM-1** — a room-sized, multi-million-dollar cube housing **65,536** tiny bit-serial processors connected in a scalable message-passing hypercube/mesh.
+
+MicroRISC4 is uniquely positioned to realize the modern spiritual successor to the Connection Machine and the INMOS Transputer: a **Pocket Supercomputer** built from ultra-lean, 4-register, 16-bit CSP message-passing cores where each tile occupies **~0.02 mm²** at 7 nm (`mr4_mesh_tile_asap7`: `96 × 215 µm`, `4 KB` local SRAM, 5-port XY router, `1.64 GHz` verified in Phase 3!).
+
+Because every MicroRISC4 core is strictly **distributed-memory** (private local SRAM, zero cache-coherency directory overhead, zero global bus contention) and communicates via hardware **CSP channels + Trap 14 doorbells**, the architecture has **no shared-memory scaling wall**. Scaling from 16 cores to **65,536** (and beyond to **16.7 million**) becomes a clean problem of **hierarchical addressing, boundary gateway routers, credit-based off-chip links, broadcast boot, and fault tolerance**.
+
+---
+
+## 2. The Four-Tier "Mesh of Meshes" Hierarchy
+
+```text
+Tier 0: MR4 Tile         1 core      (1 × 1)         4–8 KB SRAM    ~0.02 mm² @ 7nm
+   │  (16 × 16 on-die 2D Mesh/Torus)
+   ▼
+Tier 1: MR4 Node       256 cores    (16 × 16 tiles)  1–2 MB SRAM    ~8.4 mm² die @ 7nm
+   │  (16 × 16 off-chip SerDes/UCIe 2D Torus or Dragonfly)
+   ▼
+Tier 2: MR4 Cluster  65,536 cores   (256 Nodes)     256–512 MB SRAM  Pocket / Paperback Board
+   │  (256 Clusters via optical / backplane Dragonfly / 3D Torus)
+   ▼
+Tier 3: Mega Cluster 16,777,216 cores (256 Clusters) 64–128 GB SRAM  Desktop Cube / Rack
+```
+
+### Scale & Extrapolated Silicon Projections (Anchored to Phase 3 7 nm ASAP7 Measurements)
+
+> *Baseline anchor:* Our verified Phase 3 7 nm ASAP7 `mr4_mesh16_top_asap7` (`4×4 = 16` tiles, `64 KB` SRAM) closed RTL-to-GDSII at **`0.52 mm²`**, **`911 MHz`** (`1.64 GHz` tile), and **`330 mW`** @ `0.77 V` (`20.5 mW`/tile). Under Phase 4 Track I (`1.5–2.0 GHz` pipelined router) or low-voltage DVFS (`0.55 V` efficiency mode, `~4–6 mW`/tile @ `800 MHz`):
+
+| Tier | Topology | Total Cores | Total Local SRAM | Est. Silicon / Form Factor (7 nm) | Est. Peak Throughput (`1.0 GHz` / `0.55 V` eff.) | Est. Power (DVFS `0.55 V` eff.) |
+| :--- | :--- | ---: | ---: | :--- | ---: | ---: |
+| **Tier 0: MR4 Tile** | 5-port XY Router | **1** | `4–8 KB` | `0.021 mm²` | `1.0 GIPS` | `~5 mW` |
+| **Tier 1: MR4 Node** | `16×16` 2D Mesh/Torus (1 die) | **256** | `1–2 MB` | **`~8.4 mm²`** (`2.1 × 4.0 mm` die) | **`256 GIPS`** (`0.25 TIPS`) | **`~1.5 W`** *(typ `~5 W` @ `0.77 V`)* |
+| **Tier 2: MR4 Cluster** | `16×16` Nodes (4× 64-Node chiplets / interposer or 4 stacked PCBs) | **65,536** | `256–512 MB` | **`~21.5 cm²`** silicon (pocket / paperback chassis) | **`65.5 TIPS`** | **`~100–350 W`** *(compact vapor-chamber / liquid)* |
+| **Tier 3: Mega Cluster** | `256` Clusters (Dragonfly / Optical Torus) | **16,777,216** | `64–128 GB` | `1–2` standard 42U racks (or desktop 16-Cluster mini-cube = `1M` cores!) | **`16.8 PIPS`** | `~25–85 kW` |
+
+*(Note: At 130 nm `ihp-sg13g2`, 1 tile with `4 KB` real hard SRAM is `0.64 mm²`, so a single `10 × 10 mm` 130 nm shuttle reticle fits ~`100–128` tiles, and a `2×2` or `4×4` board of 130 nm chiplets makes an accessible real-silicon multi-Node demonstrator!)*
+
+---
+
+## 3. Solving the 255-Node Addressing Ceiling: Hierarchical Addressing
+
+Today, `NOC_DST_CORE` (`0x0021`) uses an 8-bit core ID (`0..255`), which happens to be **the exact natural size of a Tier 1 `16×16` MR4 Node (`{tile_y[3:0], tile_x[3:0]}`)**!
+
+To scale beyond 256 cores **without breaking MicroRISC4's 16-bit minimalist ISA**, we extend addressing cleanly in three nested tiers:
+
+### 3.1 Tier 1 — Intra-Node (`256` Cores, 8-Bit Fast Path)
+```text
+dst_local[7:0] = { tile_y[3:0], tile_x[3:0] }
+```
+- **Zero ISA changes.** Every tile inside an MR4 Node is addressed by 1 byte (`0x00..0xFF`).
+- On-die 5-port `Mr4MeshRouter` routes purely on `tile_x` then `tile_y` (dimension-ordered XY, 1 cycle/hop, max 30 hops corner-to-corner on Mesh, max 16 hops on Torus).
+- `tile_id = 0xFF` *(or a dedicated `NOC_CTRL.b0` multicast bit so tile `(15, 15)` remains individually addressable!)* enables hardware broadcast waves.
+
+### 3.2 Tier 2 — Intra-Cluster (`65,536` Cores, Single 16-Bit Word!)
+**The Architectural Sweet Spot:** `256 Nodes × 256 Cores = 65,536 Cores = 2^16` — **a full Cluster address fits inside ONE native 16-bit MicroRISC4 register!**
+
+```text
+NOC_DST_CORE (0x0021) [15:0]:
+┌───────────────────────┬───────────────────────┐
+│   node_id [15:8]      │   tile_id [7:0]       │
+│ node_y[3:0] node_x[3:0]│ tile_y[3:0] tile_x[3:0]│
+└───────────────────────┴───────────────────────┘
+```
+- **Local vs. Remote Check (1 Comparator!):** Every tile knows its own `my_node_id[7:0]` (strapped at chip pins or programmed during Cluster boot).
+  - If `dst[15:8] == my_node_id` (or `dst[15:8] == 0x00` in single-Node compatibility mode): route normally inside the local `16×16` Node!
+  - If `dst[15:8] != my_node_id`: the on-die router routes the packet to the **Edge Gateway Port** matching the inter-Node XY direction (`node_x` first → East/West die edge, then `node_y` → North/South die edge)!
+- **Zero CPU Datapath Widening:** `NOC_DST_CORE` is ALREADY a 16-bit MMIO register (`0x0021`)! Existing 16-bit pointers/words hold a full 65,536-core destination directly.
+- **Clean `chan` Handle Evolution for ACT4:**
+  - Today `chan` uses bit 15 to distinguish data FIFO vs. MBOX Trap 14.
+  - For 65,536-core Clusters, move the MBOX flag out of the 16-bit address into a separate send opcode/MMIO (`NOC_MBOX_SEND` `0x0025` already exists as a separate MMIO port!) or represent a cluster channel as a 2-word `type cchan { u16 dst; u16 flags; }` (or keep 1-word `chan` for 65K data channels + `send_mbox(ch, val)` for Trap 14 doorbells — **zero bit-stealing, full 65,536 addresses in 1 word!**).
+
+### 3.3 Tier 3 — Mega Cluster (`16,777,216+` Cores, 2-Word / Multi-Flit Wormhole Packets)
+Beyond `65,536` cores, a flat single-word address is no longer enough. Rather than widening every on-die router wire to 32+ bits (which would bloat the tiny `0.02 mm²` tiles!), Mega Clusters use **Hierarchical Source/Domain Wormhole Encapsulation**:
+
+1. **On-Die Tiles stay 16-bit!** Add a single optional MMIO register **`NOC_DST_CLUSTER` (`0x002B`, 16-bit)** (default `my_cluster_id`).
+2. **Header-Flit Injection Only on Cross-Cluster Traffic:**
+   - Intra-Node & Intra-Cluster traffic (`NOC_DST_CLUSTER == my_cluster_id`): **1-flit zero-overhead packets** (identical to Tier 1/2!).
+   - Cross-Cluster traffic (`NOC_DST_CLUSTER != my_cluster_id`): the tile's NI emits a **2-flit wormhole packet**:
+     - Flit 0 (Header): `{ ext=1, cluster_dst[15:0], node_dst[7:0], tile_dst[7:0] }` (or split across two 16-bit control flits + payload flit(s)).
+     - Local Node routes Flit 0 to the **Cluster Border Gateway** (Edge Node `(0, 0)` or distributed perimeter uplinks).
+     - **Cluster Border Gateway** reads `cluster_dst`, routes over the Mega-Cluster fabric (Dragonfly / 3D Optical Torus), and **strips the Cluster header** on arrival at the destination Cluster so the receiving Node sees a standard Tier-2 packet!
+3. This preserves **100% silicon area efficiency** inside the 16 million tiny tiles while supporting arbitrarily deep hierarchy (Mega Clusters → Giga Clusters).
+
+---
+
+## 4. Interconnect Architecture: Bridging On-Die Meshes to Multi-Chip Clusters
+
+### 4.1 Node Perimeter Gateway Routers (Edge Concentration)
+A `16×16` MR4 Node has `16` mesh links exiting each of its 4 edges (`64` perimeter ports total × ~`40` wires = `2,560` raw wires — far too many pins for a cheap package!).
+
+**Solution: 4-to-1 / 16-to-1 Edge Concentration + High-Speed SerDes / UCIe Links**
+- Along each of the 4 die edges (N, S, E, W), a **Perimeter Gateway Ring/Concentrator** multiplexes the 16 edge tile exits onto **2–4 high-speed off-chip lanes** per direction:
+  - **Chiplet / Silicon Interposer (Best for Pocket Supercomputer):** **UCIe** or **BoW (Bunch of Wires)** parallel die-to-die links (`16–32 Gbps/mm` shoreline density, `< 0.5 pJ/bit`, `< 5 ns` chip-to-chip latency — nearly indistinguishable from on-die hops!).
+  - **Low-Cost PCB / FPGA Prototype:** Differential **LVDS / SerDes** (`1–10 Gbps` per pair, 8b/10b or 64b/66b framing, 4–8 differential pairs per N/S/E/W side = `32–64` signal pins per Node package!).
+- **Credit-Based Virtual Channel (VC) Flow Control:**
+  - Off-chip links have multi-cycle flight time (`5–30` cycles), so simple 1-cycle `valid/ready` backpressure wastes link bandwidth.
+  - Replace perimeter `ready` with **credit counters** (`8–16` flit credits per VC) returned asynchronously in reverse link frames, maintaining **100% full-duplex line rate**.
+
+### 4.2 Topology Trade-Offs by Tier
+
+| Tier | Recommended Topology | Diameter (Hops) | Deadlock Prevention | Why This Topology Wins |
+| :--- | :--- | :---: | :--- | :--- |
+| **Tier 1 (256-Core Node)** | **16×16 2D Folded Torus** *(or 2D Mesh)* | `16` (Torus) / `30` (Mesh) | **2-VC Dateline** (Torus) or **XY** (Mesh, 1 VC!) | Planar, uniform short wires, `16×` bisection bandwidth, trivial 2-level hierarchical ORFS floorplan (`4×4` of `4×4` super-tiles). |
+| **Tier 2 (256-Node Cluster = 65K Cores)** | **16×16 2D Torus** *(4× 64-Node stacked boards)* or **4×4×16 3D Torus** | `16` Node hops (2D) / `12` Node hops (3D) | **2-VC Bubble / Dateline** + Escape VC | 3D Torus maps cleanly onto **4 stacked 8×8 Node PCBs** connected vertically by high-density mezzanine connectors — literally a **pocket cube**! |
+| **Tier 3 (256-Cluster Mega Cluster = 16M Cores)** | **Dragonfly** *(all-to-all local groups + optical global links)* | **`<= 3` optical hops** between ANY of 16M cores! | **2–3 VCs** (Minimal + Valiant UGAL adaptive routing) | Avoids long-cable cost of high-dimensional tori; minimizes expensive optical transceivers while delivering full global bisection bandwidth. |
+
+### 4.3 Preventing Deadlock Across Tiers
+- **Rule 1 (Strict Hierarchical Acyclicity):** Route strictly `Cluster → Node → Tile` (never re-enter a higher tier once descending into a destination Node!).
+- **Rule 2 (Escape Virtual Channel):** Every Torus or adaptive Dragonfly router keeps **VC0 as a strictly ordered Escape VC** (dateline/bubble XY or minimal Dragonfly) so even under 100% saturation, packets can never deadlock.
+- **Rule 3 (Protocol-Level Request/Reply Separation):** Separate **Data FIFO (`VC_DATA`)** from **Priority Doorbell/MBOX (`VC_CTRL`)** across gateways so a core blocked trying to send data can STILL receive a Trap 14 control/kill/syscall doorbell!
+
+---
+
+## 5. System Mechanics at 65,536+ Cores
+
+### 5.1 Hardware Spanning-Tree Boot Broadcast
+Loading a `4 KB` kernel into `65,536` cores sequentially over a single host UART/PCIe link would take `256 MB` of serial traffic.
+- **Hardware Multicast Wave (`MCAST` flag):**
+  - When a Gateway or Tile receives a packet tagged `BOOT_MCAST`:
+    1. It writes the payload word into its own local SRAM loader (via `worker_stub` or hardware DMA loader).
+    2. Simultaneously, it forks a copy **East** (if `x < W-1`) and, on column `x == 0`, **South** (if `y < H-1`) — a deterministic zero-duplicate 2D spanning tree!
+  - At Cluster level, the same spanning-tree wave broadcasts across all `256` Nodes simultaneously.
+  - **Result:** All **65,536 cores** receive an identical `4 KB` SPMD kernel in **`~2,048` payload cycles + `~60` wave-propagation hops = `< 50 µs` @ 100 MHz**!
+  - Individual per-core data shards (`scatter`) follow via parallel hierarchical trees.
+
+### 5.2 Hardware Barrier & Collective Reduction Tree
+Software point-to-point barriers (`65,535` messages to Core 0) create massive hot-spot congestion.
+- **Recursive-Doubling / Tree Collectives:**
+  - Each Node elects its local coordinator `(0, 0)` which aggregates all 256 local tiles via an 8-step binary tree inside the Node (`~24` cycles), then participates in an 8-step inter-Node binary tree across the 256-Node Cluster (`~200` cycles).
+  - Optional **1-bit Hardware Wired-AND / Tree Barrier Pin** per Node edge completes a full **65,536-core global barrier in `< 100 ns`**!
+  - Hardware/firmware collectives exposed in `lib/csp_cluster.a4`: `csp_barrier()`, `csp_bcast(root, val)`, `csp_allreduce_sum(val)`, `csp_allreduce_max(val)`.
+
+### 5.3 Yield, Fault Tolerance & Self-Healing Routing
+At `65,536` cores across `256` dies, manufacturing defects and soft errors are inevitable.
+1. **Die-Level Spare Column (`17×16` → `16×16` logical):** Adding 1 spare column (+6% area) with eFuse/configuration bypass fuses lets a Node with up to 16 faulty tiles remap cleanly to a perfect logical `16×16` grid — boosting wafer yield dramatically.
+2. **Cluster-Level Health Map & Bypass Routing:** During boot, each Node runs a 1 ms self-test (SRAM march + ALU + local mesh loopback) and reports a 16-word health bitmap upstream. Dead Nodes are marked in neighbors' 256-bit bypass tables, and Gateway routers deflect packets around dead Nodes via turn-model adaptive routing.
+3. **Lightweight ECC / Parity:** Protect SRAM words (notice `fakeram7_2048x39` ALREADY has 39 bits = `2×16-bit + 7-bit SECDED ECC`!) and CRC-8/16 on off-chip SerDes frames with hardware link-level retry.
+
+---
+
+## 6. Programming Model: Hierarchical CSP & SPMD ACT4
+
+Writing software for `65,536` cores must feel as joyful as writing a 4-core ACT4 program on ULX3S:
+
+```c
+import "csp_cluster.a4";
+
+void main(void) {
+    u16 nid = csp_node_id();      // 0..255  (Node (nx, ny))
+    u16 tid = csp_tile_id();      // 0..255  (Tile (tx, ty))
+    u16 gid = (nid << 8) | tid;   // 0..65535 global core ID!
+
+    // Local stencil exchange with 4 neighbors (transparently crosses Node edges!)
+    send(chan_east_global(), my_val);
+    u16 w = recv(chan_west_global());
+
+    // Global 65,536-core sum reduction in O(log2 65536) = 16 tree steps!
+    u16 total = csp_allreduce_sum(my_val + w);
+    csp_barrier();
+}
+```
+- **Two Composable Execution Modes:**
+  1. **SPMD (Single Program, Multiple Data):** Broadcast 1 kernel to all 65,536 cores via hardware boot wave; cores specialize by `(cluster_id, node_id, tile_id)` for cellular automata, PDE/CFD stencils, neural-net systolic arrays, ray tracing, SAT/combinatorial search, and Monte Carlo simulations.
+  2. **Hierarchical MR4OS Super-Cluster:** Node 0 Core 0 runs MR4OS (storage, console, job scheduler); Node coordinators `1..255` act as lightweight sub-schedulers allocating slices of 16, 64, or 256 cores via `spawn_group(n, "/bin/job.prg")`!
+
+---
+
+## 7. Phased Implementation Roadmap (Post-Phase 4)
+
+Each stage is independently verifiable in software/Verilator/FPGA long before taping out a single multi-chip board:
+
+- [ ] **Stage PS-1: 256-Core MR4 Node (`16×16`) — *Phase 4 Track M***
+  - Build 2-level hierarchical `mr4_supertile_4x4` → `mr4_node256_top`, hardware boot broadcast wave, Verilator 256-core simulation, and 7 nm ASAP7 physical closure (`~8.4 mm²`, `1 MB` SRAM).
+- [ ] **Stage PS-2: 16-Bit Hierarchical Cluster Addressing & Gateway Router RTL (`Mr4NodeGateway`)**
+  - Extend `Mr4MeshRouter` + `NOC_DST_CORE[15:0]` with `{node_id[7:0], tile_id[7:0]}` matching, 2-VC credit-based edge concentrators (`N/S/E/W`), and a 4-Node (`2×2 × 4×4 = 64`-core) multi-node Verilator testbench proving seamless cross-node `send`/`recv`/Trap 14 and spanning-tree broadcast boot.
+- [ ] **Stage PS-3: Multi-FPGA Mini-Cluster Hardware Prototype (Live 4-Board LVDS/SPI-Link Mesh)**
+  - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 high-speed differential/serial Gateway links to run a **real physical multi-chip MR4 Cluster** (100–200 live cores across multiple boards running one unified ACT4 CSP program!).
+- [ ] **Stage PS-4: Fast C++/Rust Behavioral 65,536-Core Cluster Simulator (`mr4cluster_sim`)**
+  - Build a multi-threaded C++/Rust simulator capable of executing compiled ACT4 SPMD binaries across all **65,536 virtual MicroRISC4 cores** (with cycle-approximate 2-tier Torus network latency & congestion modeling) to develop, profile, and benchmark real Connection-Machine-scale algorithms (`allreduce`, 2D/3D PDE solvers, parallel graph search, quantized LLM/neural inference).
+- [ ] **Stage PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Simulation**
+  - Implement `NOC_DST_CLUSTER` (`0x002B`) 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, and simulate multi-Cluster workloads (`256K–1M+` virtual cores) with fault injection and dead-node bypass verification.
+- [ ] **Stage PS-6: Pocket Supercomputer Hardware Target (130 nm / 28 nm / Chiplet Demonstrator)**
+  - Design a compact carrier PCB hosting `4` to `16` packaged MR4 Node chiplets (starting with open-source 130 nm / Tiny Tapeout or university MPW shuttles, scaling toward advanced-node UCIe chiplet assemblies) with USB-C host bridge, microSD storage, and live MR4OS Cluster shell.

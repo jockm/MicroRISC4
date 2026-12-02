@@ -335,8 +335,9 @@ See `make help` for all `ULX3S_*` overrides.
 ## ASIC RTL-to-GDS flow (OpenROAD via Docker)
 
 The ASIC path (`build/asic/`) is completely separate from the ULX3S FPGA build.
-See [Documentation/Road_to_OpenROAD.md](Documentation/Road_to_OpenROAD.md) for
-architectural details.
+See [Documentation/Engineering_Playbook.md](Documentation/Engineering_Playbook.md)
+(and the archived bring-up design doc [Documentation/Archived/Road_to_OpenROAD.md](Documentation/Archived/Road_to_OpenROAD.md))
+for architectural details and preflight rules.
 
 ### 1. Generate ASIC SystemVerilog and run Yosys structural preflight
 

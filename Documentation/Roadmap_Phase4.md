@@ -1,0 +1,177 @@
+# MicroRISC4 Phase 4 Roadmap: Ultra-High-Frequency Silicon, Self-Hosting Compiler, FP16, Live 2D Mesh & 256-Core Node
+
+> **Status:** Active (supersedes Phase 3 [Roadmap_Phase3.md](Archived/Roadmap_Phase3.md), which is 100% complete across Tracks E, CL5, G, F, and H).
+> **Related Documents:** [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) (65K–16M Core Clusters & Mega Clusters) · [Road_to_Resident_Compiler.md](Road_to_Resident_Compiler.md) (Resident `act4c.a4` Spec) · [Engineering_Playbook.md](Engineering_Playbook.md) (Hardware/ORFS Preflight Rules) · [Archived/Roadmap_Phase3.md](Archived/Roadmap_Phase3.md) (Phase 3 Complete)
+
+---
+
+## 1. Phase 3 Verified Baseline (Starting Point)
+
+All Phase 4 work builds on these hardware- and silicon-verified baselines while keeping `make apps`, `make test-rohd` (`76/76`), `make test-act4c` (`6/6`), `make test-act4c-opt` (`2/2`), `make test-csp` (`4/4`), `make test-xi` (`3/3`), `make test-asm` (`3/3`), `make os-test`, and `make orfs-preflight` green:
+
+### FPGA Baselines (`nextpnr-ecp5`)
+| Board / Configuration | `LUT4` | `TRELLIS_FF` | `DP16KD` | **`nextpnr` $F_{\max}$** | Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **ULX3S-85F — 56-Core Many-Core Ring** | `77,751` (92%) | `36,439` | `112` | **`103.20 MHz`** | `5.78 GIPS` peak; 63 preserved reset repeaters |
+| **ULX3S-85F — 16-Core MR4OS + SDRAM + SPI** | `38,583` (46%) | `17,252` | `94` | **`81.94 MHz`** | Dynamic 16-core `MR4OS` + FAT32 |
+| **ULX3S-85F — 8-Core MR4OS + SDRAM + SPI + 8× Math** | `29,957` (35%) | `10,594` | `93` | **`91.68 MHz`** | Live HW capable @ `72 MHz` |
+| **Colorlight 5A-75B (25F) — 5-Stage + BTB-16** | `1,462` | `864` | `32` | **`122.58 MHz`** | `+30%` IPC (`CPI 1.069`), live HW @ `96 MHz` |
+| **Colorlight 5A-75B (25F) — Core + FP16 FPU** | `2,171` | `787` | `32` | **`90.77 MHz`** | `0` DSPs (`+750 LUT4`), IEEE-754 binary16 |
+
+### OpenROAD ASIC (RTL-to-GDSII, `0` DRC, `6_final_lec` PASS)
+| Process Node | Configuration | Achieved $F_{\max}$ | Area / Die | Power | Primary Bottleneck |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **IHP 130 nm (`ihp-sg13g2`)** | `CpuCore` (SRAM mocked, 4-stage) | **`360.9 MHz`** | `0.080 mm²` | `22.0 mW` | Single-cycle 16-bit EX ripple adder + fwd |
+| **IHP 130 nm (`ihp-sg13g2`)** | 5-Stage + BTB-16 + `2× RM_IHPSG13` 4 KB SRAM | **`199.7 MHz`** | `0.336 mm²` | `41.3 mW` | Hard SRAM `clk→Q` (`~4.8 ns`, zero CPU logic) |
+| **IHP 130 nm (`ihp-sg13g2`)** | 4-Tile Hard-SRAM Shuttle (`16 KB`, GLS PASS) | **`160.0 MHz`** | `3.42 mm²` | `44.8 mW` | Tile SRAM (`206.5 MHz` inter-tile ring) |
+| **SkyWater 130 nm (`sky130hd`)** | Tiny Tapeout `2×2` QSPI-XIP (`tt_um_mr4`, GLS PASS) | **`129.4 MHz`** | `0.075 mm²` | `3.63 mW` | QSPI + flop scratchpad (`50 MHz` target) |
+| **Nangate 45 nm (`nangate45`)** | 5-Stage + BTB-16 + `2× FakeRAM45` 4 KB SRAM | **`1.369 GHz`** | `0.049 mm²` | `47.4 mW` | IF-BTB CAM → `port_a_addr` |
+| **ASAP7 7 nm (`asap7` RVt)** | 4-Stage / 5-Stage + BTB-16 + `FakeRAM7` 4 KB | **`2.900 / 2.784 GHz`** | `0.0048 mm²` | `17–29 mW` | 16-bit EX adder (`ex_fwd → m_data_q`) |
+| **ASAP7 7 nm (`asap7` RVt)** | 4×4 (16-Tile) 2D Mesh (`64 KB` SRAM) | **`911.2 MHz`** mesh / **`1.639 GHz`** tile | `0.52 mm²` | `330.3 mW` | 5-port router crossbar + tile-to-tile wire RC |
+
+### Toolchain & MR4OS Baselines
+- **Host Compiler (`tools/act4c.py` `-O1`):** `-7.79%` binary shrink on `os_main.bin`, `-7.12%` on `XI.PRG`, `-5.44%` on `ASM.PRG`, and **`-43.4%` dynamic cycles (`1.77×` speedup)** on MR4OS cold boot + FAT32 mount (`524,633 → 296,778` cycles).
+- **Self-Hosting Loop:** Live on-board `xi` → `ASM.PRG` → `! SELF.PRG` bit-exact verified (`make test-asm` 3/3 PASS); `act4c.a4` at Stage 4 (in progress).
+
+---
+
+## 2. Frequency Scaling Physics: Reaching 500–650 MHz @ 130 nm & Multi-GHz @ 45 nm / 7 nm
+
+Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why each node stopped where it did — and what it physically takes to double clock speed:
+
+| Process Node | FO4 Delay (typ) | Phase 3 Ceiling | Phase 4 Target | Key Physical Obstacles to Overcome |
+| :--- | :---: | :---: | :---: | :--- |
+| **IHP 130 nm (`ihp-sg13g2`, 1.2 V)** | `~45–55 ps` | `361 MHz` (logic) / `200 MHz` (SRAM) | **`500–600 MHz`** core *(stretch: `650+ MHz`)* | (1) `RM_IHPSG13` SRAM macro is physically capped at `~200 MHz` (`~4.8 ns`); must decouple SRAM onto `clk/3` (or multi-cycle path) behind a tiny **L0 flop line/loop buffer** (`< 0.6 ns`). (2) 16-bit ripple ALU + fwd + branch must drop from ~45 FO4 to `<= 25 FO4`. |
+| **SkyWater 130 nm (`sky130_fd_sc_hs`, 1.8 V)** | `~50–65 ps` | `305 MHz` (`hd` logic) | **`450–550 MHz`** core | Switch from high-density `hd` to high-speed `hs` cells (+30% speed) + same superpipeline & L0 buffer. |
+| **Nangate 45 nm (`nangate45`, 1.1 V)** | `~14–18 ps` | `1.37 GHz` | **`2.0–2.5 GHz`** | Split `IF1 (PC/BTB)` from `IF2 (SRAM fetch)` + parallel-prefix ALU + registered SRAM outputs (`lat=2..3`). |
+| **ASAP7 7 nm (`asap7`, RVt/LVt)** | `~6–8 ps` | `2.90 GHz` (core) / `1.64 GHz` (mesh tile) | **`4.0–5.0 GHz`** core / **`2.0+ GHz`** 2D mesh | Parallel-prefix ALU + 7-stage split + `LVt` cells + 2-stage pipelined 5-port mesh router (`SW_ALLOC → XBAR`). |
+
+> **Honest Physical Reality on `750 MHz` @ 130 nm:** At `750 MHz` (`1.33 ns` period), subtracting flip-flop `T_cq + T_setup + skew` (`~0.35 ns` on 130 nm typ) leaves `< 0.98 ns` (`~18 FO4`) of combinational logic per stage — right at the edge of hand-placed custom domino/dynamic logic on 130 nm (`1.2 V`). **`500–600 MHz` on IHP 130 nm** (`~25–30 FO4` per stage) and **`2.0–2.5 GHz` on 45 nm / `4.0+ GHz` on 7 nm** are genuinely achievable with clean synthesizable RTL and OpenROAD standard-cell P&R, and we will push every stage until we find the true physical silicon wall on each node!
+
+---
+
+## 3. Phase 4 Execution Order & Detailed Checklist
+
+> **Recommended Order:** **Track I → Track J → Track K → Track L → Track M → Track N**.
+> *Rationale:* Superpipelining & speed upgrades (Track I) come first so the FPGA 2D mesh (Track L), 256-core Node (Track M), and tapeout tile (Track N) all inherit the faster microarchitecture. Resident compiler completion (Track J) and FP16 language integration (Track K) build directly on our Track H.2/H.3 toolchain momentum while the hardware speedups settle. Confirm before starting each item and enforce `.agents/rules/hardware_preflight.md` on every HDL/ASIC run.
+
+---
+
+### Track I: High-Frequency Microarchitecture & Multi-GHz Silicon Push
+*Goal: Break the `500–600+ MHz` barrier at 130 nm (decoupled from slow foundry SRAM), exceed `2.0 GHz` at 45 nm, exceed `4.0 GHz` at 7 nm, and push 2D mesh tile-to-tile fabric past `2.0 GHz` at 7 nm.*
+
+- [ ] **I.1 Parallel-Prefix 16-Bit ALU (`Kogge-Stone` / `Brent-Kung`) & Fast Forwarding**
+  - Replace the inferred ripple-carry 16-bit `ADD`/`SUB`/`INC`/`DEC` adder in `hdl/mr4/lib/alu.dart` with a clean, parameterized **16-bit Kogge-Stone / Brent-Kung parallel-prefix adder** (4 prefix levels vs. 16 ripple stages) and factor out the forwarding mux depth on `ex_fwd_add_b_neg_q`.
+  - Add dedicated unit tests verifying exact 16-bit arithmetic, zero/negative flags, and wrap-around equivalence across all opcodes (`make test-rohd`), and verify critical-path drop on `ihp-sg13g2`, `nangate45`, and `asap7`.
+- [ ] **I.2 7-Stage Superpipeline (`IF1 → IF2 → ID → RF/FWD → EX → BR/MEM → WB`)**
+  - Add optional, backwards-compatible `CpuConfig.pipelineDepth = 7` (preserving 4-stage and 5-stage intact!):
+    - **`IF1` (PC + BTB lookup)** decoupled from **`IF2` (I-Fetch / SRAM address launch)** — completely eliminates the 45 nm `IF-BTB → port_a_addr` critical path.
+    - **`ID` (instruction slot decode + immediate unpack)** decoupled from **`RF/FWD` (register file read + bypass muxing)** — isolates register-file muxes from the prefix ALU in `EX`.
+    - Register `BR/MEM` address & branch-resolution paths cleanly with full hazard forwarding & BTB mispredict flush verification in `hdl/mr4/test/pipeline7_test.dart` (including lockstep co-sim against `mr4sim.py`).
+  - Benchmark CPI/IPC and ORFS $F_{\max}$ on `nangate45` (target **`>= 2.0 GHz`**) and `asap7` (target **`>= 4.0 GHz`** with `RVt`/`LVt`).
+- [ ] **I.3 Decoupled Multi-Cycle SRAM + Ultra-Fast Flop L0 Line/Loop Buffer (130 nm `500–600 MHz` Push)**
+  - Add a compact, ASIC-clean **8-to-16-word (16–32 instruction) flop-based L0 Instruction/Loop Buffer** + optional **8-word flop L0 Scratchpad (`0x0000–0x0007`)** in `hdl/mr4/lib/memory_factory.dart` sitting in front of a multi-cycle (`sramDiv = 2 | 3`, SDC `set_multicycle_path`) foundry SRAM macro (`ihp-sg13g2` `RM_IHPSG13_1P_1024x16` / `sky130` OpenRAM 32-bit wide refill = 4 instructions per slow read!).
+  - Verify full 4-state Icarus Verilog simulation with dirty `0xDEAD` SRAM and multi-cycle read/write stalls (`make test-rohd` + `make asic-sram-sim`).
+  - Close end-to-end ORFS RTL-to-GDSII on **`ihp-sg13g2`** (target **`500–600 MHz`** core clock with real `~200 MHz` foundry hard SRAM macros, `0` DRC, `6_final_lec` PASS!) and **`sky130_fd_sc_hs`** (target **`450–550 MHz`**).
+- [ ] **I.4 2-Stage Pipelined 5-Port Mesh Router (`SW_ALLOC → XBAR`)**
+  - Add an optional `pipelineRouter: true` mode in `hdl/mr4/lib/mesh_router.dart` splitting XY route/arbitration (`SW_ALLOC`) from the 5-port crossbar mux (`XBAR`) to cut the 7 nm mesh tile critical path (`1.64 GHz → 2.2+ GHz`) and inter-tile link timing (`911 MHz → 1.5–2.0 GHz`) while keeping `Mr4MeshRouter` 100% deadlock-free.
+  - Verify in `mesh_noc_test.dart`, Verilator 4×4 Mesh/Torus, and 7 nm ASAP7 hierarchical ORFS (`mr4_mesh_tile_asap7` + `mr4_mesh16_top_asap7`).
+
+---
+
+### Track J: Resident ACT4 Compiler (`act4c.a4`) Cleanup, Completion & Full Self-Hosting
+*Goal: Clean up `mr4src/act4/apps/act4c.a4`, finish Stages 4–7 of [Road_to_Resident_Compiler.md](Road_to_Resident_Compiler.md), bring it into compliance with Phase 3 language additions, and achieve a reproducible on-board Generation-2 self-hosting bootstrap.*
+
+- [ ] **J.1 Code Audit, Magic-Number Elimination & Documentation Refactor (`act4c.a4`)**
+  - Audit all functions and tables in `mr4src/act4/apps/act4c.a4`:
+    - Replace all raw magic numbers (token tags, AST node kinds, operator precedence IDs, type/storage flags, ASCII character codes, table capacities, syscall constants) with clear named `const u16` definitions grouped at the top of the file (or in a companion `act4c_defs.a4` imported module if helpful).
+    - Add concise section headers, data-structure layout tables, and per-function doc comments explaining inputs, outputs, invariants, and static-frame/stack usage.
+    - Keep `make os-test` (all existing resident compiler smoke & shell tests) 100% green after cleanup with zero behavioral regressions.
+- [ ] **J.2 Complete Stage 4 Full Language Semantics (`Road_to_Resident_Compiler.md`)**
+  - Finish all remaining Stage 4 checklist slices in order, adding a host-vs-resident differential fixture for each:
+    - General index expressions, pointer indexing (`p[i]`), and local-array indexing.
+    - `sizeof(...)` and complete `getbyte` / `setbyte` edge-case coverage.
+    - Structure member access (`.` and `->`) and aggregate array indexing (`procs[i].field`).
+    - Function-pointer declarations, assignments, indirect calls, and validation.
+    - Complete inline `asm { ... }` coverage, runtime `trap(vec, data)` statements, `@ trap(N)` ISR definitions, and vector-table emission.
+    - Host-compatible compile-time checks & negative diagnostics (including resolving the `column 19` diagnostic mismatch noted in `Road_to_Resident_Compiler.md`).
+- [ ] **J.3 Stage 5 CLI Parity & Phase 3 Feature Compliance (`--org`, `--nopreamble`, `--hw-math`, CSP Primitives)**
+  - Implement CLI flags `--org`, `--nopreamble`, `-I`, `--hw-math` (with `CPU_CAPS.b3` startup guard), and dead-function elimination matching `tools/act4c.py`.
+  - Bring `act4c.a4` into spec with **Track F.3 CSP primitives** (`chan`, `mbox`, `send`, `recv`, `select`, `spawn` + lazy `_ACT4_CSP_*` helper emission) and **Track H.2** safe code-size optimizations (constant folding, unsigned zero-compare / single-level `_CMP_LT` lowering, and lightweight peephole passes so `ACT4C.PRG` and its emitted programs stay compact!).
+- [ ] **J.4 Stage 6–7 Resident Assembler Integration (`M4R_LIB.asm`) & Generation-2 Self-Hosting Bootstrap**
+  - Add bounded `.INCLUDE` support (or inline selective runtime helper emission) + verify symbol/line capacities in `mr4src/act4/apps/asm.a4` so `ACT4C.PRG` output assembles directly with `ASM.PRG` on MR4OS with zero host intervention.
+  - Execute and automate the full **on-board build loop** (`xi` → `ACT4C.PRG` → `ASM.PRG` → `! APP.PRG`) AND **Generation-2 Bootstrap** (`ACT4C.PRG` compiling `act4c.a4` → `ASM.PRG` → `ACT4C2.PRG`, verifying `ACT4C2.PRG` produces identical output to `ACT4C.PRG` on the test corpus!).
+
+---
+
+### Track K: FP16 + HW-Math Language Integration in ACT4
+*Goal: Make the Track G.3 IEEE-754 binary16 hardware FPU (`CPU_CAPS.b4`, MMIO `0x0030–0x0034`) and 1-DSP Math Accelerator effortless to use from ACT4.*
+
+- [ ] **K.1 First-Class `f16` Type, Float Literals & `--hw-fpu` Lowering in `tools/act4c.py`**
+  - Add `f16` 16-bit floating-point type and float literal parsing (`3.14`, `-0.5`, `1.0e-2` encoded to exact IEEE-754 binary16 hex constants at compile time) to `tools/act4c.py`.
+  - Lower `+`, `-`, `*`, `/`, unary `-`, comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`), `f16_sqrt()`, `f16_abs()`, `f16_min()`, `f16_max()`, and explicit `u16 ↔ f16` conversions (`itof`, `utof`, `ftoi`, `ftou`) directly onto `Fpu16Accelerator` (`0x0030–0x0034`) when `--hw-fpu` is enabled, with an automatic `CPU_CAPS.b4` startup guard (mirroring `--hw-math` / `CPU_CAPS.b3`).
+  - Provide an optional compact software-emulation fallback (`lib/fp16_soft.a4`) for cores built without `enableFpu: true`.
+- [ ] **K.2 End-to-End FP16 Verification & Live FPGA Demos**
+  - Add `tools/test_fp16.py` (`make test-fp16`) verifying bit-exact `f16` arithmetic, subnormals, NaN/Inf, conversions, and `CPU_CAPS.b4` guard across both `tools/mr4sim.py --enable-fpu` and ROHD `CpuCore(enableFpu: true)` co-simulation.
+  - Build and benchmark live ACT4 FP16 demos (`mr4src/act4/apps/mandel_f16.a4` ASCII/ANSI Mandelbrot renderer + `mr4src/act4/apps/dot_f16.a4` multi-core FP16 vector/matrix demo) on Colorlight 5A-75B (`CL5_ENABLE_FPU=1`) and ULX3S-85F (`ULX3S_ENABLE_FPU=1`).
+
+---
+
+### Track L: 2D Mesh on Live FPGA & MR4OS 2D-Mesh Topology
+*Goal: Replace the 1D ring with the Track F.2 5-port `Mr4MeshRouter` on live ULX3S-85F bitstreams and expose 2D `(x, y)` geometry directly to MR4OS and ACT4 CSP programs.*
+
+- [ ] **L.1 Wire `Mr4MeshRouter` into `Ulx3sTop` & `NocMultiCoreCacheWrapper` (`ULX3S_NOC_TOPOLOGY=mesh|torus`)**
+  - Add `NocTopology.mesh2d` / `NocTopology.torus2d` (`meshW × meshH`) support to `NocMultiCoreCacheWrapper` and `Ulx3sTop` (keeping 1D `ring` as default for existing targets), reusing `PerCoreResetTree` (`mr4_reset_repeater`).
+  - Add new ULX3S-85F Makefile targets:
+    - `make ulx3s-mesh16-mr4os` (`4×4` 16-core live MR4OS + SDRAM + SPI + Math on 2D Mesh)
+    - `make ulx3s-mesh48` (`6×8` 48-core 2D Mesh many-core array — targeting `>= 80–90 MHz` on ECP5-85F!)
+  - Verify `make test-rohd`, Verilator 4×4 Mesh MR4OS boot, and exact ECP5-85F `LUT4`/`TRELLIS_FF`/`DP16KD`/`nextpnr` $F_{\max}$ reports.
+- [ ] **L.2 2D-Mesh Topology Discovery in `lib/csp.a4`, `tools/mr4sim.py` & MR4OS**
+  - Extend `NOC_INFO` (`0x002A`) upper bits to report `{mesh_h[3:0], mesh_w[3:0]}` alongside `num_cores[7:0]` (backwards-compatible: `0` means 1D ring!).
+  - Add `mesh_w()`, `mesh_h()`, `mesh_x(id)`, `mesh_y(id)`, `chan_xy(x, y)`, `chan_north()`, `chan_south()`, `chan_east()`, `chan_west()` helpers in `lib/csp.a4`, plus `--topology mesh --mesh-w W --mesh-h H` in `tools/mr4sim.py`.
+  - Update MR4OS `ps` to display `(x, y)` coordinates when running on a 2D mesh, and build a live 2D parallel demo (`mr4src/act4/apps/mesh_heat.a4` 2D stencil / Game of Life exchanging halo boundaries with N/S/E/W neighbors via `chan` + `select`!).
+
+---
+
+### Track M: 256-Core MR4 Node (16×16 2D Mesh/Torus) — Silicon & Simulation Exploration
+*Goal: Push MicroRISC4's native 8-bit (`4b X + 4b Y = 256` cores) on-chip addressing to its full single-die limit, validating the **MR4 Node** building block of the Pocket Supercomputer ([Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md)).*
+
+- [ ] **M.1 2-Level Hierarchical 256-Core Generator (`mr4_supertile_4x4` → `mr4_node256_top`)**
+  - Generalize `hdl/mr4/lib/mr4_mesh_tile.dart` and `bin/generate_asic_mesh.dart` to emit a clean 2-level hierarchy:
+    - Level 0: Hardened `mr4_mesh_tile` (`1` core + `4 KB` SRAM + 5-port router, `tile_id = {y[3:0], x[3:0]}`)
+    - Level 1: Hardened `mr4_supertile_4x4` (`4×4 = 16` tiles, `64 KB` SRAM, perimeter-pinned 4×N/S/E/W ports)
+    - Level 2: `mr4_node256_top` (`4×4` grid of `mr4_supertile_4x4` = **`256` cores + `1 MB` distributed SRAM**!)
+  - Add a **Hardware Boot Broadcast Wave** (`dst = 0xFF` or dedicated boot-wave control flag) so Core `(0, 0)` streams firmware across all 255 worker cores simultaneously in `O(W + H)` hops (`30` cycles instead of `255×` sequential loads!).
+- [ ] **M.2 256-Core Full-Chip Verilator Verification & Bisection Bandwidth Benchmark**
+  - Build `asic/mr4_node256/tb_mr4_node256.sv` + `make asic-node256-verilator`:
+    - Verify all **256 cores** cold-boot from dirty `0xDEAD` SRAM, receive the broadcast boot wave, complete a 256-core Trap-14 sweep (`Core 0 → Cores 1..255 → Core 0`), and measure sustained 16-lane × 2-direction bisection throughput across the 16×16 Mesh and 16×16 Torus!
+- [ ] **M.3 Hierarchical 7 nm ASAP7 (`mr4_node256_asap7`) Physical Closure & Power/Area Model**
+  - Create `asic/mr4_supertile16_asap7/` and `asic/mr4_node256_asap7/` with deterministic `io_constraints.tcl` + `macro_placement.tcl` + `M9→M8→M7` top PDN, passing `make orfs-preflight` (`tools/check_orfs_config.py`) before Docker ORFS.
+  - Close RTL-to-GDSII for the **256-core / 1 MB SRAM 7 nm MR4 Node** (`~2.1 × 4.0 mm` = `~8.4 mm²` die, target `>= 1.0 GHz` = **`> 250 GIPS`** peak!), recording exact die area, IR drop, power, DRC, and LEC to anchor the physical projections in [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md).
+
+---
+
+### Track N: Hardware Verification & Tapeout Preparation
+*Goal: Turn our simulated and closed designs into a rock-solid, tapeout-ready silicon package and automated live-FPGA hardware soak test.*
+
+- [ ] **N.1 Shuttle Tapeout Signoff Package (`tt_um_mr4` Tiny Tapeout & IHP SG13G2 4-Tile Shuttle)**
+  - Freeze the tapeout candidate RTL + ORFS configs (Tiny Tapeout `2×2` `sky130hd` / `3×2` `ihp-sg13g2` QSPI-XIP tile AND/OR IHP SG13G2 `mr4_quad_top_sram` 4-tile hard-SRAM chip):
+    - Run full KLayout/Magic DRC, LVS (`netgen`), antenna checks, and SDF back-annotated post-route Gate-Level Simulation (worst-case slow/fast corner timing checks!).
+    - Package reproducible tapeout artifacts (`GDSII`, `LEF`, `SPEF`, pinout datasheet, board-bringup `tiny_boot.asm` / test vectors, and host bring-up script) under a tagged `tapeout/` release directory.
+- [ ] **N.2 Automated Live-FPGA Soak & Regression Harness (`ULX3S-85F` & `Colorlight 5A-75B`)**
+  - Create a scripted serial harness (`tools/hw_soak.py`) that connects over FTDI/ESP-Prog UART to an already-programmed live board (never auto-programming without explicit user invocation!) and runs automated multi-hour soak tests:
+    - SDRAM memory march + cache coherency stress,
+    - 16-core MR4OS FAT32 read/write/unlink/spawn/kill + `xi` + `ASM.PRG` + `ACT4C.PRG` endurance test,
+    - 48/56-core ring & 2D mesh packet integrity counter (targeting `> 10^8` zero-error packets).
+
+---
+
+## 4. Phase 4 Exit Criteria
+
+Phase 4 is complete when:
+1. **Silicon speed frontier** hits `>= 500 MHz` on 130 nm core (with decoupled real hard SRAM), `>= 2.0 GHz` on 45 nm, and `>= 4.0 GHz` on 7 nm (all `0` DRC, `6_final_lec` PASS).
+2. **`ACT4C.PRG`** is clean, documented, free of magic numbers, Phase-3-compliant (CSP + `--hw-math`), and completes a reproducible **Generation-2 self-hosting bootstrap** on MR4OS.
+3. **FP16 (`f16` / `--hw-fpu`)** compiles natively in ACT4 and runs live demos on FPGA.
+4. **2D Mesh** runs live on ULX3S-85F (including 16-core MR4OS + 48-core mesh) with native `(x, y)` CSP topology.
+5. **256-Core MR4 Node (`16×16`)** passes full-chip Verilator simulation and hierarchical 7 nm ORFS closure, validating the foundation for [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md).
+6. **Tapeout signoff package** passes DRC/LVS/antenna/SDF-GLS, ready for foundry submission.

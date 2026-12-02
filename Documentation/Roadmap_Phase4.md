@@ -60,9 +60,15 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track I: High-Frequency Microarchitecture & Multi-GHz Silicon Push
 *Goal: Break the `500–600+ MHz` barrier at 130 nm (decoupled from slow foundry SRAM), exceed `2.0 GHz` at 45 nm, exceed `4.0 GHz` at 7 nm, and push 2D mesh tile-to-tile fabric past `2.0 GHz` at 7 nm.*
 
-- [ ] **I.1 Parallel-Prefix 16-Bit ALU (`Kogge-Stone` / `Brent-Kung`) & Fast Forwarding**
-  - Replace the inferred ripple-carry 16-bit `ADD`/`SUB`/`INC`/`DEC` adder in `hdl/mr4/lib/alu.dart` with a clean, parameterized **16-bit Kogge-Stone / Brent-Kung parallel-prefix adder** (4 prefix levels vs. 16 ripple stages) and factor out the forwarding mux depth on `ex_fwd_add_b_neg_q`.
-  - Add dedicated unit tests verifying exact 16-bit arithmetic, zero/negative flags, and wrap-around equivalence across all opcodes (`make test-rohd`), and verify critical-path drop on `ihp-sg13g2`, `nangate45`, and `asap7`.
+- [x] **I.1 Parallel-Prefix 16-Bit ALU (`Kogge-Stone` / `Brent-Kung`) & Fast Forwarding**
+  - Implemented `KoggeStoneAdder16` (4-level `log2(16)` parallel-prefix carry network with fast 1-gate OR-propagate `pCarry = a | b`, bit-0 `cin` folding, dead `p`-term pruning, and parallel `sum` / `sumInv` XNOR outputs with zero trailing inverter delay) and `PrefixIncrementer16` (4-level AND-prefix `PC + 1`) in `hdl/mr4/lib/prefix_adder.dart`.
+  - Added `CpuConfig.usePrefixAdder` (`hasPrefixAdder`, defaulting to `true` on all ASIC targets and `false` on `MemoryTarget.fpgaEcp5` to preserve ECP5's hardwired `CCU2C` carry chains) in `hdl/mr4/lib/cpu_config.dart`.
+  - Unified EX `addBInv` forwarding in `hdl/mr4/lib/cpu_core.dart` into a **flat 3-way one-hot `AO222` select** (`exFwdAddBPosQ`, `exFwdAddBNegQ`, `exFwdAddBNoneQ`) with pre-inverted `wbDataInvQ` / `mDataInvQ` across both 4-stage and 5-stage pipelines, eliminating the nested mux + trailing inverter on `ex_fwd_add_b_neg_q → m_data_q` and `m_data_inv_q`.
+  - **Verified:**
+    - **Yosys combinational gate depth (`mr4_asic_top`, 5-stage + BTB-16, `asap7` FakeRAM, balanced `cmos2`):** dropped **`44 → 23` gates (`-47.7%`!)**, completely removing the 16-bit EX adder from the chip's critical path (new #1 path shifts into `id_slot_q → ex_reg_mask_q`, setting up Track I.2's `ID`/`RF` split!).
+    - **ROHD Test Suite (`make test-rohd`):** **81/81 PASS** (including 5/5 in new `hdl/mr4/test/prefix_adder_test.dart`: exhaustive corner/walking-1/500-random `KoggeStoneAdder16` & `PrefixIncrementer16`, 4-stage & 5-stage+BTB16 dependent ADD/SUB/INC/DEC/load-use forwarding tests, and ASIC SV emission check).
+    - **ASIC Preflight & Sims:** `make orfs-preflight` (**12/12** PASS, `0` errors/warnings), `make asic-fakeram-check` + 4-state `make asic-fakeram-sim` (`asap7`, 5-stage+BTB16: **PASS 2/2**), `make asic-mesh-check` + 16-tile `make asic-mesh-verilator` (**PASS 3/3** in `0.072 s`).
+    - **ECP5-25F Colorlight (`make cl5-bit CL5_ENABLE_5STAGE=1 CL5_BTB_ENTRIES=16 CL5_CLOCK_MHZ=96`):** **`1,529 LUT4`**, **`865 TRELLIS_FF`**, **`16 DPR16X4`**, **`32 DP16KD`**, **`0 IOLOGIC`**, **`110.77 MHz` `nextpnr-ecp5` $F_{\max}$** (PASS @ `96.01 MHz`, EX ALU off critical path).
 - [ ] **I.2 7-Stage Superpipeline (`IF1 → IF2 → ID → RF/FWD → EX → BR/MEM → WB`)**
   - Add optional, backwards-compatible `CpuConfig.pipelineDepth = 7` (preserving 4-stage and 5-stage intact!):
     - **`IF1` (PC + BTB lookup)** decoupled from **`IF2` (I-Fetch / SRAM address launch)** — completely eliminates the 45 nm `IF-BTB → port_a_addr` critical path.

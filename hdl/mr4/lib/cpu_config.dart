@@ -22,6 +22,7 @@ class CpuConfig {
   final bool isPipelined;
   final bool enable5Stage;
   final int btbEntries;
+  final bool? usePrefixAdder;
   final int memReadLatency;
   final MemoryTarget memoryTarget;
   final int bootRomBase;
@@ -59,6 +60,7 @@ class CpuConfig {
     this.isPipelined = true,
     this.enable5Stage = false,
     this.btbEntries = 0,
+    this.usePrefixAdder,
     this.memReadLatency = 2,
     this.memoryTarget = MemoryTarget.fpgaEcp5,
     this.bootRomBase = 0x0100,
@@ -84,6 +86,8 @@ class CpuConfig {
   int get addrWidth => (memWords - 1).bitLength;
   int get memTop => memWords - 1;
   bool get hasEpc => enableEpc ?? enableCrossTraps;
+  bool get hasPrefixAdder =>
+      usePrefixAdder ?? (memoryTarget != MemoryTarget.fpgaEcp5);
 
   /// Read-only CPU_VER (0x001B): {major[7:0], minor[7:0]}.
   int get cpuVersionWord =>

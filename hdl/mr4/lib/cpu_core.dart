@@ -11,6 +11,7 @@ import 'cpu_config.dart';
 import 'fpu16_accelerator.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
+import 'prefix_adder.dart';
 import 'spi_master.dart';
 
 class CpuCore extends Module {
@@ -59,6 +60,7 @@ class CpuCore extends Module {
         'btbEntries must be 0 (disabled), 16, or 32');
 
     final use5Stage = config.enable5Stage;
+    final usePrefix = config.hasPrefixAdder;
     final useBtb = config.btbEntries > 0;
     final btbEntries = config.btbEntries;
     final btbAw = btbEntries == 32 ? 5 : 4;
@@ -491,9 +493,10 @@ class CpuCore extends Module {
     final exFwdLQ = Logic(name: 'ex_fwd_l_q');
     final exFwdShadowLQ = Logic(name: 'ex_fwd_shadow_l_q');
     final exFwdAddAQ = Logic(name: 'ex_fwd_add_a_q');
-    final exFwdAddBQ = use5Stage ? null : Logic(name: 'ex_fwd_add_b_q');
-    final exFwdAddBPosQ = use5Stage ? Logic(name: 'ex_fwd_add_b_pos_q') : null;
-    final exFwdAddBNegQ = use5Stage ? Logic(name: 'ex_fwd_add_b_neg_q') : null;
+    // Strictly one-hot 3-way select for addBInv (1 flat AO222 level before adder!)
+    final exFwdAddBPosQ = Logic(name: 'ex_fwd_add_b_pos_q');
+    final exFwdAddBNegQ = Logic(name: 'ex_fwd_add_b_neg_q');
+    final exFwdAddBNoneQ = Logic(name: 'ex_fwd_add_b_none_q');
 
     // Pre-decoded EX control flags (pure FFs -> zero decode LUTs before ALU/stall!)
     final exUseRegLAsAddAQ = Logic(name: 'ex_use_regl_add_a_q');
@@ -580,6 +583,7 @@ class CpuCore extends Module {
     final wbWbEnQ = Logic(name: 'wb_wb_en_q');
     final wbWbIdxQ = Logic(name: 'wb_wb_idx_q', width: 2);
     final wbDataQ = Logic(name: 'wb_data_q', width: 16);
+    final wbDataInvQ = use5Stage ? null : Logic(name: 'wb_data_inv_q', width: 16);
     final wbXchgQ = Logic(name: 'wb_xchg_q');
     final wbShadowDataQ = Logic(name: 'wb_shadow_data_q', width: 16);
 
@@ -665,6 +669,7 @@ class CpuCore extends Module {
     //   - 5-stage: forwards from mDataQ  (Stage 4 BR/MEM), with mDataInvQ pre-inverted!
     // =========================================================================
     final exFwdSrcData = use5Stage ? mDataQ! : wbDataQ;
+    final exFwdSrcDataInv = use5Stage ? mDataInvQ! : wbDataInvQ!;
     final exFwdSrcShadow = use5Stage
         ? (config.enableShadowRegs ? mShadowDataQ! : mDataQ!)
         : wbShadowDataQ;
@@ -683,24 +688,34 @@ class CpuCore extends Module {
     Logic rotl1(Logic v) => [v.slice(14, 0), v[15]].swizzle();
     Logic rotr1(Logic v) => [v[0], v.slice(15, 1)].swizzle();
     Logic asr1(Logic v) => [v[15], v.slice(15, 1)].swizzle();
+    Logic mask16(Logic bit) => List<Logic>.filled(16, bit).swizzle();
 
-    // Unified 16-bit Add/Sub Carry Chain: strictly ONE mux level before adder!
-    // In 5-stage mode, pre-inverted mDataInvQ removes the inverter + sub-mux before bit 0.
+    // Unified 16-bit Add/Sub (Track I.1):
+    //   - Flat 3-way one-hot AO222 forwarding select on addBInv (symmetric 1-level
+    //     arrival for Pos/Neg/None across both 4-stage and 5-stage modes!).
+    //   - 4-level Kogge-Stone parallel-prefix adder on ASIC (emits sum & ~sum in
+    //     parallel with zero trailing inverter); hardware CCU2C carry chain on ECP5.
     final addA = mux(exFwdAddAQ, exFwdSrcData, exAddAQ);
-    final addBInv = use5Stage
-        ? mux(
-            exFwdAddBPosQ!,
-            mDataQ!,
-            mux(exFwdAddBNegQ!, mDataInvQ!, exAddBQ),
-          )
-        : mux(
-            exFwdAddBQ!,
-            mux(exArithSubQ, ~wbDataQ, wbDataQ),
-            exAddBQ,
-          );
-    final arithSum17 =
-        [addA, exArithSubQ].swizzle() + [addBInv, exArithSubQ].swizzle();
-    final arithRes = arithSum17.slice(16, 1);
+    final addBInv = (mask16(exFwdAddBPosQ) & exFwdSrcData) |
+        (mask16(exFwdAddBNegQ) & exFwdSrcDataInv) |
+        (mask16(exFwdAddBNoneQ) & exAddBQ);
+    final Logic arithRes;
+    final Logic arithResInv;
+    if (usePrefix) {
+      final ksAdder = KoggeStoneAdder16(
+        addA,
+        addBInv,
+        exArithSubQ,
+        name: '${name}_ks_adder16',
+      );
+      arithRes = ksAdder.sum;
+      arithResInv = ksAdder.sumInv;
+    } else {
+      final arithSum17 =
+          [addA, exArithSubQ].swizzle() + [addBInv, exArithSubQ].swizzle();
+      arithRes = arithSum17.slice(16, 1);
+      arithResInv = ~arithRes;
+    }
 
     // Fast (non-adder) EX results computed in parallel with 16-bit adder
     final isExLdReg = exOpQ.eq(Const(MicroRISC4Constants.opLdReg, width: 4));
@@ -761,11 +776,10 @@ class CpuCore extends Module {
       effectivePortBData,
       mux(crossTrapClobbersR0, exPcQ, exFastData),
     );
-    final nextWbData = mux(
-      (~memIsWb) & (~crossTrapClobbersR0) & exIsArithQ,
-      arithRes,
-      nonArithWbData,
-    );
+    final useArithWb = (~memIsWb) & (~crossTrapClobbersR0) & exIsArithQ;
+    final nextWbData = mux(useArithWb, arithRes, nonArithWbData);
+    final nextWbDataInv =
+        usePrefix ? mux(useArithWb, arithResInv, ~nonArithWbData) : ~nextWbData;
 
     // Next-cycle Stage-4 (M in 5-stage, WB in 4-stage) forwarding metadata
     final nextWbEn = memIsWb | crossTrapClobbersR0 | (exFire & exWbEnQ);
@@ -984,7 +998,9 @@ class CpuCore extends Module {
     final idRl = idByte.slice(1, 0);
     final idImm4 = idByte.slice(3, 0);
     final idImm8 = idWordQ.slice(15, 8);
-    final idPcPlus1 = idPcQ + 1;
+    final idPcPlus1 = usePrefix
+        ? PrefixIncrementer16(idPcQ, name: '${name}_id_pc_inc').sum
+        : (idPcQ + 1);
 
     // ID Pre-Decode
     final idIsLdReg = idOp.eq(Const(MicroRISC4Constants.opLdReg, width: 4));
@@ -1141,10 +1157,13 @@ class CpuCore extends Module {
     final idFwdAddB = (~idUseOneAsAddB) & nextWbEn & nextWbIdx.eq(idRl);
     final idFwdAddBPos = idFwdAddB & (~idArithSub);
     final idFwdAddBNeg = idFwdAddB & idArithSub;
+    final idFwdAddBNone = ~idFwdAddB;
     final exAddAIdx = mux(exUseRegLAsAddAQ, exRlQ, exRrQ);
 
     // IF Address Sequencing Helpers (zero +1 adder on flush!)
-    final portAAddrPlus1 = portAAddr + 1;
+    final portAAddrPlus1 = usePrefix
+        ? PrefixIncrementer16(portAAddr, name: '${name}_if_pc_inc').sum
+        : (portAAddr + 1);
     final nextPortAAddr =
         useBtb ? mux(btbHit, btbRdTarget, portAAddrPlus1) : portAAddrPlus1;
     final isExtPortA = useExtCache ? isExtAddr(portAAddr) : Const(0);
@@ -1214,9 +1233,9 @@ class CpuCore extends Module {
       exFwdLQ: Const(0, width: 1),
       if (config.enableShadowRegs) exFwdShadowLQ: Const(0, width: 1),
       exFwdAddAQ: Const(0, width: 1),
-      if (!use5Stage) exFwdAddBQ!: Const(0, width: 1),
-      if (use5Stage) exFwdAddBPosQ!: Const(0, width: 1),
-      if (use5Stage) exFwdAddBNegQ!: Const(0, width: 1),
+      exFwdAddBPosQ: Const(0, width: 1),
+      exFwdAddBNegQ: Const(0, width: 1),
+      exFwdAddBNoneQ: Const(1, width: 1),
       exUseRegLAsAddAQ: Const(0, width: 1),
       exUseOneAsAddBQ: Const(0, width: 1),
       exArithSubQ: Const(0, width: 1),
@@ -1338,7 +1357,7 @@ class CpuCore extends Module {
         mWbEnQ < nextWbEn,
         mWbIdxQ < nextWbIdx,
         mDataQ < nextWbData,
-        mDataInvQ! < ~nextWbData,
+        mDataInvQ! < nextWbDataInv,
         if (config.enableShadowRegs) mXchgQ! < nextWbXchg,
         if (config.enableShadowRegs) mShadowDataQ! < effL,
 
@@ -1384,6 +1403,7 @@ class CpuCore extends Module {
         wbWbEnQ < nextWbEn,
         wbWbIdxQ < nextWbIdx,
         wbDataQ < nextWbData,
+        wbDataInvQ! < nextWbDataInv,
         if (config.enableShadowRegs) wbXchgQ < nextWbXchg,
         if (config.enableShadowRegs) wbShadowDataQ < effL,
       ],
@@ -1632,17 +1652,14 @@ class CpuCore extends Module {
         if (config.enableShadowRegs)
           exFwdShadowLQ < (nextWbXchg & nextWbIdx.eq(exRlQ)),
         exFwdAddAQ < (nextWbEn & nextWbIdx.eq(exAddAIdx)),
-        if (!use5Stage)
-          exFwdAddBQ! < ((~exUseOneAsAddBQ) & nextWbEn & nextWbIdx.eq(exRlQ)),
-        if (use5Stage)
-          exFwdAddBPosQ! <
-              ((~exUseOneAsAddBQ) &
-                  (~exArithSubQ) &
-                  nextWbEn &
-                  nextWbIdx.eq(exRlQ)),
-        if (use5Stage)
-          exFwdAddBNegQ! <
-              ((~exUseOneAsAddBQ) & exArithSubQ & nextWbEn & nextWbIdx.eq(exRlQ)),
+        exFwdAddBPosQ <
+            ((~exUseOneAsAddBQ) &
+                (~exArithSubQ) &
+                nextWbEn &
+                nextWbIdx.eq(exRlQ)),
+        exFwdAddBNegQ <
+            ((~exUseOneAsAddBQ) & exArithSubQ & nextWbEn & nextWbIdx.eq(exRlQ)),
+        exFwdAddBNoneQ < (~((~exUseOneAsAddBQ) & nextWbEn & nextWbIdx.eq(exRlQ))),
       ], orElse: [
         exPcQ < idPcQ,
         exPcPlus1Q < idPcPlus1,
@@ -1663,9 +1680,9 @@ class CpuCore extends Module {
         exFwdLQ < idFwdL,
         if (config.enableShadowRegs) exFwdShadowLQ < idFwdShadowL,
         exFwdAddAQ < idFwdAddA,
-        if (!use5Stage) exFwdAddBQ! < idFwdAddB,
-        if (use5Stage) exFwdAddBPosQ! < idFwdAddBPos,
-        if (use5Stage) exFwdAddBNegQ! < idFwdAddBNeg,
+        exFwdAddBPosQ < idFwdAddBPos,
+        exFwdAddBNegQ < idFwdAddBNeg,
+        exFwdAddBNoneQ < idFwdAddBNone,
         exUseRegLAsAddAQ < idUseRegLAsAddA,
         exUseOneAsAddBQ < idUseOneAsAddB,
         exArithSubQ < idArithSub,

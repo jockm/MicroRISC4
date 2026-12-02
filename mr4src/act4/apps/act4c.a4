@@ -115,6 +115,7 @@ u16 act4c_codegen_control_depth = 0;
 u16 act4c_codegen_call_symbol = 0;
 u16 act4c_codegen_call_arg = 0;
 u16 act4c_codegen_in_call_args = 0;
+u16 act4c_codegen_array_token = 0;
 u16 act4c_initializer_count = 0;
 u16 act4c_string_count = 0;
 u16 act4c_parse_pos = 0;
@@ -2392,6 +2393,33 @@ void act4c_codegen_array_element_address(u16 array_token, u16 index_token) {
     act4c_emit_text("\r\nADD     R1, R2\r\n");
 }
 
+void act4c_codegen_array_element_address_expression(u16 array_token) {
+    u16 symbol_id = act4c_find_symbol(array_token);
+    if (symbol_id == 0xFFFF) {
+        act4c_parse_fail("array expression symbol not found");
+    }
+    if (act4c_symbol_kind[symbol_id] != 2) {
+        act4c_parse_fail("array expression target is not a variable");
+    }
+    if (act4c_symbol_type[symbol_id] != 1) {
+        act4c_parse_fail("array expression target is not u16");
+    }
+    if ((act4c_symbol_flags[symbol_id] & 18) != 16) {
+        act4c_parse_fail("array expression target is not an array");
+    }
+    act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
+    if ((act4c_symbol_flags[symbol_id] & 1) != 0) {
+        act4c_emit_text("LOAD16  R2, 0x");
+        act4c_emit_hex16(act4c_symbol_value[symbol_id]);
+    } else {
+        act4c_emit_text("LOAD16  R2, _");
+        if (act4c_append_symbol_name(symbol_id) == 0) {
+            act4c_fail("output write failed");
+        }
+    }
+    act4c_emit_text("\r\nRCALL   _ACT4_APOP_R1\r\nADD     R1, R2\r\n");
+}
+
 void act4c_codegen_load_pointer_address(u16 pointer_token) {
     u16 symbol_id = 0;
     if (act4c_codegen_find_param(pointer_token) == 0xFFFF
@@ -2837,14 +2865,13 @@ void act4c_codegen_expression(void) {
                 } else if (act4c_token_type[token_id] == ACT4C_T_IDENT
                     && token_id + 1 < act4c_token_count
                     && act4c_token_equals(token_id + 1, "[") != 0) {
-                    if (token_id + 3 >= act4c_token_count
-                        || act4c_token_equals(token_id + 3, "]") == 0) {
-                        act4c_parse_fail("array index must be a simple value");
-                    }
-                    act4c_codegen_array_element_address(token_id,
-                        token_id + 2);
+                    act4c_codegen_array_token = token_id;
+                    act4c_parse_pos = token_id + 2;
+                    act4c_codegen_expression();
+                    act4c_expect_text("]");
+                    act4c_codegen_array_element_address_expression(
+                        act4c_codegen_array_token);
                     act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
-                    act4c_parse_pos += 4;
                 } else {
                     act4c_codegen_load_simple(token_id);
                     act4c_parse_pos++;
@@ -3227,15 +3254,20 @@ void act4c_codegen_statement(void) {
             saved_parse_pos = target_token + 1;
             if (saved_parse_pos < act4c_token_count
                 && act4c_token_equals(saved_parse_pos, "[") != 0) {
-                index_token = saved_parse_pos + 1;
-                if (saved_parse_pos + 3 >= act4c_token_count
-                    || act4c_token_equals(saved_parse_pos + 2, "]") == 0
-                    || act4c_token_equals(saved_parse_pos + 3, ";") == 0) {
-                    act4c_parse_fail("expected simple indexed increment");
+                act4c_codegen_array_token = target_token;
+                act4c_parse_pos = saved_parse_pos + 1;
+                act4c_codegen_expression();
+                act4c_expect_text("]");
+                act4c_expect_text(";");
+                act4c_codegen_array_element_address_expression(
+                    act4c_codegen_array_token);
+                act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
+                if (operation != 0) {
+                    act4c_emit_text("INC     R1\r\n");
+                } else {
+                    act4c_emit_text("DEC     R1\r\n");
                 }
-                act4c_codegen_array_increment(target_token, index_token,
-                    operation);
-                act4c_parse_pos = saved_parse_pos + 4;
+                act4c_emit_text("LD      (R0), R1\r\n");
                 continue;
             }
             act4c_parse_pos = saved_parse_pos;
@@ -3256,37 +3288,41 @@ void act4c_codegen_statement(void) {
             saved_parse_pos = target_token + 1;
             if (saved_parse_pos < act4c_token_count
                 && act4c_token_equals(saved_parse_pos, "[") != 0) {
-                index_token = saved_parse_pos + 1;
-                if (saved_parse_pos + 3 >= act4c_token_count
-                    || act4c_token_equals(saved_parse_pos + 2, "]") == 0) {
-                    act4c_parse_fail("expected simple indexed statement");
-                }
+                act4c_codegen_array_token = target_token;
+                act4c_parse_pos = saved_parse_pos + 1;
+                act4c_codegen_expression();
+                act4c_expect_text("]");
                 operation = act4c_codegen_assignment_operator(
-                    saved_parse_pos + 3);
-                if (act4c_token_equals(saved_parse_pos + 3, "++") != 0
-                    || act4c_token_equals(saved_parse_pos + 3, "--") != 0) {
-                    operation = act4c_token_equals(saved_parse_pos + 3,
-                        "++");
-                    if (saved_parse_pos + 4 >= act4c_token_count
-                        || act4c_token_equals(saved_parse_pos + 4, ";") == 0) {
+                    act4c_parse_pos);
+                if (act4c_at_text("++") != 0
+                    || act4c_at_text("--") != 0) {
+                    operation = act4c_at_text("++");
+                    act4c_parse_pos++;
+                    if (act4c_at_text(";") == 0) {
                         act4c_parse_fail("expected simple indexed increment");
                     }
-                    act4c_codegen_array_increment(target_token, index_token,
-                        operation);
-                    act4c_parse_pos = saved_parse_pos + 5;
+                    act4c_expect_text(";");
+                    act4c_codegen_array_element_address_expression(
+                        act4c_codegen_array_token);
+                    act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\n");
+                    if (operation != 0) {
+                        act4c_emit_text("INC     R1\r\n");
+                    } else {
+                        act4c_emit_text("DEC     R1\r\n");
+                    }
+                    act4c_emit_text("LD      (R0), R1\r\n");
                     continue;
                 }
-                if (act4c_token_equals(saved_parse_pos + 3, "=") == 0
-                    && operation == 0) {
+                if (act4c_at_text("=") == 0 && operation == 0) {
                     act4c_parse_fail("expected indexed assignment operator");
                 }
-                act4c_codegen_array_element_address(target_token,
-                    index_token);
+                act4c_parse_pos++;
+                act4c_codegen_array_element_address_expression(
+                    act4c_codegen_array_token);
                 act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
                 if (operation != 0) {
                     act4c_emit_text("LD      R0, R1\r\nLD      R1, (R0)\r\nRCALL   _ACT4_APUSH_R1\r\n");
                 }
-                act4c_parse_pos = saved_parse_pos + 4;
                 act4c_codegen_expression();
                 act4c_emit_text("LD      R2, R1\r\n");
                 if (operation != 0) {

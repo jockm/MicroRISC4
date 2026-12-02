@@ -317,6 +317,9 @@ update this checklist.
     expressions (`++*(p + n)`, `(*(p + n))--`).
 - [ ] General index expressions; pointer and local-array indexing. This
   depends on the pointer slice.
+  - [x] General expression indices for global u16 arrays, including reads,
+    assignments, compound assignments, and prefix/postfix updates
+    (`values[index - 1]`).
 - [ ] `sizeof` and complete byte-operation support (`getbyte` has basic
   coverage; add `setbyte` and edge cases).
 - [ ] Structure member access (`.` and `->`) and aggregate array indexing.

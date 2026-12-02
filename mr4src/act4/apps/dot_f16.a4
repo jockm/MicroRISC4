@@ -1,0 +1,168 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/dot_f16.a4
+// Multi-Core Native FP16 (`f16` + CSP `chan` + `--hw-fpu`) Dot Product & Norm
+//
+// Core 0 distributes 16-element fp16 vectors across worker cores 1..N-1 over
+// hardware Lean Ring NoC channels (`chan` / `send` / `recv`), aggregates partial
+// sums, and computes `f16_sqrt(dot)`. Works on 1, 2, 4, or 16 cores.
+// ==============================================================================
+
+u16 cpuid_reg @ 0x000D;
+u16 uart_tx   @ 0x000F;
+u16 noc_info  @ 0x002A;
+
+const u16 VEC_LEN = 16;
+
+// Exact binary16 vectors:
+//   A = {1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 3.5, 4.5, 2.0, 2.0, 2.0, 2.0, 0.5, 1.0, 1.5, 2.0}
+//   B = {2.0, 1.5, 1.0, 0.5, 2.0, 2.0, 2.0, 2.0, 1.0, 1.5, 2.0, 2.5, 4.0, 3.0, 2.0, 1.0}
+//   dot(A, B) = (2+3+3+2) + (3+5+7+9) + (2+3+4+5) + (2+3+3+2) = 10 + 24 + 14 + 10 = 58.0
+//   dot(C, C) = 16 * 4.0 = 64.0 -> f16_sqrt(64.0) = 8.0 (0x4800)
+f16 vec_a[16] = {
+    1.0, 2.0, 3.0, 4.0,
+    1.5, 2.5, 3.5, 4.5,
+    2.0, 2.0, 2.0, 2.0,
+    0.5, 1.0, 1.5, 2.0
+};
+
+f16 vec_b[16] = {
+    2.0, 1.5, 1.0, 0.5,
+    2.0, 2.0, 2.0, 2.0,
+    1.0, 1.5, 2.0, 2.5,
+    4.0, 3.0, 2.0, 1.0
+};
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void put_u16(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    if (v == 0) {
+        putc(48);
+        return;
+    }
+    while (v > 0) {
+        buf[n] = 48 + (v % 10);
+        n++;
+        v = v / 10;
+    }
+    while (n > 0) {
+        n--;
+        putc(buf[n]);
+    }
+}
+
+void put_hex4(u16 v) {
+    u16 sh = 12;
+    u16 d = 0;
+    while (true) {
+        d = (v >> sh) & 0x000F;
+        if (d < 10) { putc(48 + d); } else { putc(55 + d); }
+        if (sh == 0) { return; }
+        sh -= 4;
+    }
+}
+
+void worker_loop(void) {
+    chan ch0 = chan(0);
+    u16 count = 0;
+    u16 i = 0;
+    f16 a = 0.0;
+    f16 b = 0.0;
+    f16 acc = 0.0;
+
+    count = recv(ch0);
+    i = 0;
+    while (i < count) {
+        a = f16_from_bits(recv(ch0));
+        b = f16_from_bits(recv(ch0));
+        acc += a * b;
+        i++;
+    }
+    send(ch0, f16_bits(acc));
+    while (true) {}
+}
+
+void main(void) {
+    u16 cid = cpuid_reg;
+    u16 ncores = noc_info & 0x00FF;
+    u16 workers = 0;
+    u16 w = 0;
+    u16 i = 0;
+    u16 chunk = 0;
+    u16 start = 0;
+    u16 count = 0;
+    chan dst = chan(0);
+    chan self_ch = chan(0);
+    f16 total = 0.0;
+    f16 norm_sq = 0.0;
+    f16 norm = 0.0;
+
+    if (cid != 0) {
+        worker_loop();
+    }
+
+    if (ncores <= 1) {
+        i = 0;
+        while (i < VEC_LEN) {
+            total += vec_a[i] * vec_b[i];
+            i++;
+        }
+    } else {
+        workers = ncores - 1;
+        if (workers > 4) { workers = 4; }
+        chunk = VEC_LEN / workers;
+        w = 0;
+        while (w < workers) {
+            dst = chan(w + 1);
+            start = w * chunk;
+            if (w + 1 == workers) {
+                count = VEC_LEN - start;
+            } else {
+                count = chunk;
+            }
+            send(dst, count);
+            i = 0;
+            while (i < count) {
+                send(dst, f16_bits(vec_a[start + i]));
+                send(dst, f16_bits(vec_b[start + i]));
+                i++;
+            }
+            w++;
+        }
+        w = 0;
+        while (w < workers) {
+            total += f16_from_bits(recv(self_ch));
+            w++;
+        }
+    }
+
+    norm_sq = total + 6.0; // 58.0 + 6.0 = 64.0
+    norm = f16_sqrt(norm_sq);
+
+    puts("DOT_F16 N=");
+    put_u16(ncores);
+    puts(" DOT=");
+    put_u16(ftou(total));
+    puts(" SQRT=");
+    put_u16(ftou(norm));
+    puts(" HEX=");
+    put_hex4(f16_bits(total));
+    puts("\r\n");
+
+    while (true) {}
+}

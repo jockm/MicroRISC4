@@ -1,0 +1,119 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/mandel_f16.a4
+// Live Native FP16 (`f16` + `--hw-fpu`) ASCII Mandelbrot Renderer (Track K.2)
+//
+// Compile & run:
+//   bin/compile --hw-fpu mr4src/act4/apps/mandel_f16.a4 -o build/mandel_f16.asm
+//   python3 tools/mr4asm.py -I lib build/mandel_f16.asm -o build/mandel_f16.bin
+//   python3 tools/mr4sim.py --enable-fpu build/mandel_f16.bin
+// ==============================================================================
+
+u16 uart_tx @ 0x000F;
+
+const u16 WIDTH    = 48;
+const u16 HEIGHT   = 24;
+const u16 MAX_ITER = 24;
+
+const f16 X_MIN  = -2.0;
+const f16 X_MAX  =  0.7;
+const f16 Y_MIN  = -1.2;
+const f16 Y_MAX  =  1.2;
+const f16 BAIL   =  4.0;
+const f16 TWO    =  2.0;
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void put_u16(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    u16 d = 0;
+    if (v == 0) {
+        putc(48);
+        return;
+    }
+    while (v > 0) {
+        d = v % 10;
+        buf[n] = 48 + d;
+        n++;
+        v = v / 10;
+    }
+    while (n > 0) {
+        n--;
+        putc(buf[n]);
+    }
+}
+
+u16 mandel_iter(f16 cx, f16 cy) {
+    f16 zx = 0.0;
+    f16 zy = 0.0;
+    f16 zx2 = 0.0;
+    f16 zy2 = 0.0;
+    f16 next_x = 0.0;
+    u16 it = 0;
+    while (it < MAX_ITER) {
+        zx2 = zx * zx;
+        zy2 = zy * zy;
+        if (zx2 + zy2 > BAIL) {
+            return it;
+        }
+        next_x = zx2 - zy2 + cx;
+        zy = TWO * zx * zy + cy;
+        zx = next_x;
+        it++;
+    }
+    return MAX_ITER;
+}
+
+void main(void) {
+    f16 dx = (X_MAX - X_MIN) / utof(WIDTH - 1);
+    f16 dy = (Y_MAX - Y_MIN) / utof(HEIGHT - 1);
+    f16 cy = Y_MIN;
+    f16 cx = 0.0;
+    u16 y = 0;
+    u16 x = 0;
+    u16 it = 0;
+    u16 inside = 0;
+    u16 *ramp = " .:-=+*#%@";
+
+    puts("MicroRISC4 Native FP16 Mandelbrot (48x24, --hw-fpu)\r\n");
+
+    y = 0;
+    while (y < HEIGHT) {
+        cx = X_MIN;
+        x = 0;
+        while (x < WIDTH) {
+            it = mandel_iter(cx, cy);
+            if (it == MAX_ITER) {
+                putc(35); // '#'
+                inside++;
+            } else {
+                putc(getbyte(ramp, (it * 9) / MAX_ITER));
+            }
+            cx += dx;
+            x++;
+        }
+        puts("\r\n");
+        cy += dy;
+        y++;
+    }
+
+    puts("MANDEL_F16 OK: 48x24 inside=");
+    put_u16(inside);
+    puts("\r\n");
+
+    while (true) {}
+}

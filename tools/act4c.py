@@ -7,8 +7,19 @@ targeting the MicroRISC4 16-bit word-addressed processor architecture.
 import sys
 import os
 import re
+import math
+import struct
 import argparse
 from typing import List, Dict, Optional, Any, Union, Tuple
+
+def float_to_fp16_bits(val: float) -> int:
+    """Encode a Python float into exact IEEE-754-2008 binary16 (uint16, RNE)."""
+    if math.isnan(val):
+        return 0x7E00
+    try:
+        return struct.unpack("<H", struct.pack("<e", val))[0]
+    except OverflowError:
+        return 0xFC00 if math.copysign(1.0, val) < 0 else 0x7C00
 
 # ==============================================================================
 # Lexer Token Specification
@@ -19,6 +30,7 @@ TOKEN_TYPES = [
     ("WHITESPACE", r"[ \t\n\r]+"),
     ("HEX_LIT",    r"0[xX][0-9a-fA-F]+"),
     ("BIN_LIT",    r"0[bB][01]+"),
+    ("FLOAT_LIT",  r"[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+"),
     ("DEC_LIT",    r"[0-9]+"),
     ("STR_LIT",    r'"([^"\\]|\\.)*"'),
     ("CHAR_LIT",   r"'([^'\\]|\\.)*'"),
@@ -71,10 +83,44 @@ TOKEN_TYPES = [
 ]
 
 KEYWORDS = {
-    "u16", "void", "type", "func", "const", "if", "else", "while",
+    "u16", "f16", "void", "type", "func", "const", "if", "else", "while",
     "return", "break", "continue", "asm", "trap", "sizeof", "import",
     "getbyte", "setbyte", "true", "false",
     "chan", "mbox", "send", "recv", "select", "case", "default", "spawn"
+}
+
+# Built-in FP16 intrinsics: name -> (fpu_op, arity, return_type)
+FPU_INTRINSICS: Dict[str, Tuple[str, int, str]] = {
+    "f16_sqrt":        ("SQRT",        1, "f16"),
+    "f16_abs":         ("ABS",         1, "f16"),
+    "f16_min":         ("MIN",         2, "f16"),
+    "f16_max":         ("MAX",         2, "f16"),
+    "itof":            ("ITOF",        1, "f16"),
+    "utof":            ("UTOF",        1, "f16"),
+    "ftoi":            ("FTOI",        1, "u16"),
+    "ftou":            ("FTOU",        1, "u16"),
+    "f16_bits":        ("BITS",        1, "u16"),
+    "f16_from_bits":   ("FROM_BITS",   1, "f16"),
+    "f16_flags":       ("FLAGS",       0, "u16"),
+    "f16_clear_flags": ("CLEAR_FLAGS", 0, "u16"),
+}
+
+# Hardware FPU16 opcode numbers (MMIO 0x0032 FPU_CMD_STAT[3:0])
+FPU_HW_OPCODES: Dict[str, int] = {
+    "ADD":  0x0,
+    "SUB":  0x1,
+    "MUL":  0x2,
+    "DIV":  0x3,
+    "SQRT": 0x4,
+    "ITOF": 0x5,
+    "UTOF": 0x6,
+    "FTOI": 0x7,
+    "FTOU": 0x8,
+    "CMP":  0x9,
+    "ABS":  0xA,
+    "NEG":  0xB,
+    "MIN":  0xC,
+    "MAX":  0xD,
 }
 
 class Token:
@@ -149,7 +195,7 @@ class TypeDesc:
     def word_size(self, structs: Dict[str, 'StructDef']) -> int:
         if self.is_pointer or self.is_func_ptr:
             sz = 1
-        elif self.base_type in ('u16', 'chan'):
+        elif self.base_type in ('u16', 'f16', 'chan'):
             sz = 1
         elif self.base_type == 'void':
             sz = 0
@@ -261,6 +307,11 @@ class IntLit(Expr):
     def __init__(self, val: int):
         self.val = val & 0xFFFF
 
+class FloatLit(Expr):
+    def __init__(self, bits: int, raw: str = ""):
+        self.bits = bits & 0xFFFF
+        self.raw = raw
+
 class StrLit(Expr):
     def __init__(self, text: str, label: str = ""):
         self.text = text
@@ -348,11 +399,12 @@ class SelectStmt(ASTNode):
 
 class Parser:
     def __init__(self, tokens: List[Token], structs: Dict[str, StructDef], constants: Dict[str, int],
-                 str_dedup: Optional[Dict[str, str]] = None):
+                 str_dedup: Optional[Dict[str, str]] = None, f16_constants: Optional[set] = None):
         self.tokens = tokens
         self.pos = 0
         self.structs = structs
         self.constants = constants
+        self.f16_constants: set = f16_constants if f16_constants is not None else set()
         self.string_literals: List[Tuple[str, str]] = []
         self.str_dedup: Dict[str, str] = str_dedup if str_dedup is not None else {}
         self.str_count = 0
@@ -385,7 +437,7 @@ class Parser:
                 self.parse_type_def()
             elif self.match("CONST"):
                 nodes.append(self.parse_const_decl())
-            elif self.match("U16", "VOID") or (self.match("CHAN") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
+            elif self.match("U16", "F16", "VOID") or (self.match("CHAN") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
                 node = self.parse_top_level_decl()
                 if node:
                     nodes.append(node)
@@ -429,6 +481,11 @@ class Parser:
         self.consume("ASSIGN")
         init_expr = self.parse_expr()
         self.consume("SEMI")
+        if typ.base_type == "f16" and not typ.is_pointer:
+            val = self.eval_const_f16(init_expr)
+            self.constants[name_tok.value] = val
+            self.f16_constants.add(name_tok.value)
+            return VarDecl(name_tok.value, typ, FloatLit(val, name_tok.value), is_const=True)
         val = self.eval_const(init_expr)
         self.constants[name_tok.value] = val
         return VarDecl(name_tok.value, typ, IntLit(val), is_const=True)
@@ -457,6 +514,9 @@ class Parser:
         if self.match("U16"):
             self.consume("U16")
             base = "u16"
+        elif self.match("F16"):
+            self.consume("F16")
+            base = "f16"
         elif self.match("CHAN"):
             self.consume("CHAN")
             base = "chan"
@@ -601,7 +661,7 @@ class Parser:
         return FunctionDef(name, ret_type, params, locals_decls, body, trap_vector=trap_vec)
 
     def is_decl_start(self) -> bool:
-        if self.match("U16", "VOID", "FUNC"):
+        if self.match("U16", "F16", "VOID", "FUNC"):
             return True
         if self.match("CHAN") and self.peek(1).type != "LPAREN":
             return True
@@ -1017,6 +1077,9 @@ class Parser:
             self.consume("FALSE")
             return IntLit(0)
 
+        if self.match("FLOAT_LIT"):
+            ftok = self.consume("FLOAT_LIT")
+            return FloatLit(float_to_fp16_bits(float(ftok.value)), ftok.value)
         if self.match("DEC_LIT"):
             v = int(self.consume("DEC_LIT").value, 10)
             return IntLit(v)
@@ -1042,6 +1105,8 @@ class Parser:
         if self.match("IDENT"):
             name = self.consume("IDENT").value
             if name in self.constants:
+                if name in self.f16_constants:
+                    return FloatLit(self.constants[name], name)
                 return IntLit(self.constants[name])
             return VarRef(name)
 
@@ -1053,15 +1118,32 @@ class Parser:
 
         raise CompilerError(f"Unexpected token in expression: {self.cur().value}", self.cur())
 
+    def eval_const_f16(self, node: Any) -> int:
+        if isinstance(node, FloatLit):
+            return node.bits & 0xFFFF
+        if isinstance(node, IntLit):
+            return float_to_fp16_bits(float(node.val))
+        if isinstance(node, VarRef) and node.name in self.constants:
+            if node.name in self.f16_constants:
+                return self.constants[node.name] & 0xFFFF
+            return float_to_fp16_bits(float(self.constants[node.name]))
+        if isinstance(node, UnaryOp) and node.op == "-":
+            return (self.eval_const_f16(node.operand) ^ 0x8000) & 0xFFFF
+        raise CompilerError(f"Expression is not an f16 constant: {node}")
+
     def eval_const(self, node: Any) -> int:
         if isinstance(node, IntLit):
             return node.val
+        if isinstance(node, FloatLit):
+            return node.bits
         if isinstance(node, ChanCtorExpr):
             core_val = self.eval_const(node.core_expr) & 0x00FF
             return (core_val | 0x8000) if node.is_mbox else core_val
         if isinstance(node, VarRef) and node.name in self.constants:
             return self.constants[node.name]
         if isinstance(node, UnaryOp):
+            if node.op == "-" and (isinstance(node.operand, FloatLit) or (isinstance(node.operand, VarRef) and node.operand.name in self.f16_constants)):
+                return (self.eval_const(node.operand) ^ 0x8000) & 0xFFFF
             val = self.eval_const(node.operand)
             if node.op == '-': return (-val) & 0xFFFF
             if node.op == '~': return (~val) & 0xFFFF
@@ -1137,6 +1219,20 @@ class AssemblyOptimizer:
         "_ACT4_HW_MOD":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
         "_ACT4_HW_SHL":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
         "_ACT4_HW_SHR":   (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_ADD":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_SUB":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_MUL":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_DIV":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_CMP":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_MIN":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_MAX":  (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_SQRT": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_ITOF": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_UTOF": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_FTOI": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_FTOU": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_ABS":  (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
+        "_ACT4_FPU_NEG":  (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), True),
         "_ACT4_CSP_SEND":     (frozenset({"R1", "R2"}), frozenset({"R0", "R1", "R2", "R3"}), False),
         "_ACT4_CSP_RECV":     (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), False),
         "_ACT4_CSP_TRY_RECV": (frozenset({"R1"}), frozenset({"R0", "R1", "R2", "R3"}), False),
@@ -2025,14 +2121,17 @@ class AssemblyOptimizer:
 class CodeGen:
     def __init__(self, ast: List[ASTNode], structs: Dict[str, StructDef], constants: Dict[str, int],
                  string_literals: List[Tuple[str, str]], org: int = 0x0200, no_preamble: bool = False,
-                 hw_math: bool = False, optimize: bool = True):
+                 hw_math: bool = False, hw_fpu: bool = False, optimize: bool = True,
+                 f16_constants: Optional[set] = None):
         self.ast = ast
         self.structs = structs
         self.constants = constants
+        self.f16_constants: set = f16_constants if f16_constants is not None else set()
         self.string_literals = string_literals
         self.org = org
         self.no_preamble = no_preamble
         self.hw_math = hw_math
+        self.hw_fpu = hw_fpu
         self.optimize = optimize
         self.asm: List[str] = []
         self.label_counter = 0
@@ -2048,6 +2147,7 @@ class CodeGen:
         self.uses_csp_recv: bool = False
         self.uses_csp_try_recv: bool = False
         self.uses_csp_spawn: bool = False
+        self.uses_fpu_ops: set = set()
 
     def new_label(self, prefix: str = "L") -> str:
         self.label_counter += 1
@@ -2289,6 +2389,101 @@ class CodeGen:
             self.emit("RRET")
             self.emit_raw("")
 
+        # Optional Hardware FPU16 Accelerator runtime helpers & CPU_CAPS.b4 guard (--hw-fpu)
+        if self.hw_fpu:
+            self.emit_raw("; --- Hardware FPU16 Accelerator Runtime (--hw-fpu, MMIO 0x0030-0x0034) ---")
+            if "main" in self.functions:
+                self.emit_raw("_act4_require_hw_fpu:")
+                self.emit("RPUSH   R0")
+                self.emit("LOAD16  R0, 0x001C")       # CPU_CAPS
+                self.emit("LD      R1, (R0)")
+                self.emit("LOAD16  R0, 0x0010")       # CAP_FPU = 0x0010 (bit 4)
+                self.emit("AND     R1, R0")
+                self.emit("LOAD16  R0, _act4_hw_fpu_missing")
+                self.emit("JMP.Z   R0, R1")
+                self.emit("RRET")
+                self.emit_raw("_act4_hw_fpu_missing:")
+                use_sys_con = (
+                    self.no_preamble
+                    and "sys_puts" in self.functions
+                    and (reachable is None or "sys_puts" in reachable)
+                    and len(self.functions["sys_puts"].params) == 1
+                )
+                if use_sys_con:
+                    fn_wc = self.functions["sys_puts"]
+                    self.emit("LOAD16  R1, _act4_hw_fpu_err_msg")
+                    self.emit(f"LOAD16  R0, _sys_puts_{fn_wc.params[0][0]}")
+                    self.emit("LD      (R0), R1")
+                    self.emit("RCALL   _sys_puts")
+                else:
+                    self.emit("LOAD16  R0, 0x001C")       # Check CAP_UART (bit 2) before direct UART print
+                    self.emit("LD      R1, (R0)")
+                    self.emit("LD      R0, 4")
+                    self.emit("AND     R1, R0")
+                    self.emit("LOAD16  R0, _act4_hw_fpu_exit")
+                    self.emit("JMP.Z   R0, R1")
+                    self.emit("LOAD16  R2, _act4_hw_fpu_err_msg")
+                    self.emit_raw("_act4_hw_fpu_puts:")
+                    self.emit("LD      R3, (R2++)")
+                    self.emit("BYTE_GET_LO R1, R3")
+                    self.emit("LOAD16  R0, _act4_hw_fpu_exit")
+                    self.emit("JMP.Z   R0, R1")
+                    self.emit("PUTC    R1")
+                    self.emit("BYTE_GET_HI R1, R3")
+                    self.emit("LOAD16  R0, _act4_hw_fpu_exit")
+                    self.emit("JMP.Z   R0, R1")
+                    self.emit("PUTC    R1")
+                    self.emit("LOAD16  R0, _act4_hw_fpu_puts")
+                    self.emit("JMP     R0")
+                self.emit_raw("_act4_hw_fpu_exit:")
+                if self.no_preamble:
+                    self.emit("RPOP    R0")
+                    self.emit("LD      R0, 1")
+                    self.emit("LD      R1, R0")
+                    self.emit("LOAD16  R0, _ACT4_RET")
+                    self.emit("JMP     R0")
+                else:
+                    self.emit("LD      R0, 1")
+                    self.emit("LD      R1, R0")
+                    self.emit_raw("_act4_hw_fpu_halt:")
+                    self.emit("LOAD16  R0, _act4_hw_fpu_halt")
+                    self.emit("JMP     R0")
+                self.emit_raw("")
+
+            if self.uses_fpu_ops:
+                for op_name in sorted(self.uses_fpu_ops):
+                    opc = FPU_HW_OPCODES[op_name]
+                    self.emit_raw(f"_ACT4_FPU_{op_name}:")
+                    self.emit("RPUSH   R0")
+                    if opc == 0:
+                        self.emit("LD0     R3")
+                    else:
+                        self.emit(f"LD      R0, {opc}")
+                        self.emit("LD      R3, R0")
+                    self.emit("LOAD16  R0, _ACT4_FPU_EXEC")
+                    self.emit("JMP     R0")
+                self.emit_raw("_ACT4_FPU_EXEC:")
+                self.emit("LOAD16  R0, 0x0030")           # FPU_A
+                self.emit("LD      (R0), R1")
+                self.emit("INC     R0")                   # 0x0031 FPU_B
+                self.emit("LD      (R0), R2")
+                self.emit("INC     R0")                   # 0x0032 FPU_CMD_STAT
+                self.emit("LD      (R0), R3")
+                self.emit("LD0     R2")
+                self.emit("INC     R2")                   # R2 = 1 (busy mask; R0 remains 0x0032)
+                self.emit_raw("_ACT4_FPU_WAIT:")
+                self.emit("LD      R1, (R0)")
+                self.emit("AND     R1, R2")
+                self.emit("LOAD16  R3, _ACT4_FPU_DONE")
+                self.emit("JMP.Z   R3, R1")
+                self.emit("LOAD16  R3, _ACT4_FPU_WAIT")
+                self.emit("JMP     R3")
+                self.emit_raw("_ACT4_FPU_DONE:")
+                self.emit("INC     R0")                   # 0x0033 FPU_RES
+                self.emit("LD      R1, (R0)")
+                self.emit("RRET")
+                self.emit_raw("")
+
         # First-Class CSP Runtime Helpers (emitted lazily only when referenced)
         if self.uses_csp_send:
             self.emit_raw("; --- CSP Hardware NoC Send (R1=ch [b15:mbox, b7:0:dst], R2=val) ---")
@@ -2461,7 +2656,7 @@ class CodeGen:
                 sz = decl.typ.word_size(self.structs)
                 bss_globals.append((lbl, sz))
 
-        if self.string_literals or (self.hw_math and "main" in self.functions):
+        if self.string_literals or ((self.hw_math or self.hw_fpu) and "main" in self.functions):
             self.emit_raw("")
             self.emit_raw("; --- String Literals ---")
             for lbl, s in self.string_literals:
@@ -2469,6 +2664,8 @@ class CodeGen:
                 self.emit_raw(f'{lbl}: .asciz "{clean_s}"')
             if self.hw_math and "main" in self.functions:
                 self.emit_raw('_act4_hw_math_err_msg: .asciz "\\r\\nERR: CPU lacks HW Math Accelerator (CPU_CAPS.b3=0)\\r\\n"')
+            if self.hw_fpu and "main" in self.functions:
+                self.emit_raw('_act4_hw_fpu_err_msg: .asciz "\\r\\nERR: CPU lacks HW FPU16 Accelerator (CPU_CAPS.b4=0)\\r\\n"')
 
         # Trailing Zero-Initialized Storage (.bss) via .resw (trimmed from binary on disk!)
         self.emit_raw("")
@@ -2489,8 +2686,13 @@ class CodeGen:
             return None
         reachable = {"main"}
         reachable.update(self.trap_bindings.values())
-        if self.hw_math and self.no_preamble and "sys_puts" in self.functions:
+        if (self.hw_math or self.hw_fpu) and self.no_preamble and "sys_puts" in self.functions:
             reachable.add("sys_puts")
+        if not self.hw_fpu:
+            # Preserve software FP16 backend helpers if imported and any f16 op is reachable
+            for fname in self.functions:
+                if fname.startswith("fp16_soft_"):
+                    reachable.add(fname)
         worklist = list(reachable)
 
         def collect_refs(node: Any):
@@ -2587,7 +2789,7 @@ class CodeGen:
                 return False
             if td.is_pointer or td.is_func_ptr:
                 return True
-            return td.base_type in ("u16", "chan")
+            return td.base_type in ("u16", "f16", "chan")
 
         for gname, decl in self.global_vars.items():
             if decl.is_const or decl.address is not None:
@@ -2635,6 +2837,12 @@ class CodeGen:
     def eval_const_init(self, expr: Any) -> int:
         if isinstance(expr, IntLit):
             return expr.val
+        if isinstance(expr, FloatLit):
+            return expr.bits
+        if isinstance(expr, UnaryOp) and expr.op == "-":
+            if isinstance(expr.operand, FloatLit) or (isinstance(expr.operand, VarRef) and expr.operand.name in self.f16_constants):
+                return (self.eval_const_init(expr.operand) ^ 0x8000) & 0xFFFF
+            return (-self.eval_const_init(expr.operand)) & 0xFFFF
         if isinstance(expr, ChanCtorExpr):
             v = self.eval_const_init(expr.core_expr) & 0x00FF
             return (v | 0x8000) if expr.is_mbox else v
@@ -2660,6 +2868,8 @@ class CodeGen:
     def get_const_val(self, expr: Expr) -> Optional[int]:
         if isinstance(expr, IntLit):
             return expr.val & 0xFFFF
+        if isinstance(expr, FloatLit):
+            return expr.bits & 0xFFFF
         if isinstance(expr, VarRef) and not self.is_local_var(expr.name) and expr.name in self.constants:
             return self.constants[expr.name] & 0xFFFF
         if self.optimize:
@@ -2668,12 +2878,17 @@ class CodeGen:
                 if c is not None:
                     return ((c & 0x00FF) | (0x8000 if expr.is_mbox else 0)) & 0xFFFF
             if isinstance(expr, UnaryOp) and expr.op in ("-", "~", "!"):
+                if expr.op == "-" and self.is_f16_expr(expr.operand):
+                    v = self.get_const_val(expr.operand)
+                    return ((v ^ 0x8000) & 0xFFFF) if v is not None else None
                 v = self.get_const_val(expr.operand)
                 if v is not None:
                     if expr.op == "-": return (-v) & 0xFFFF
                     if expr.op == "~": return (~v) & 0xFFFF
                     if expr.op == "!": return 1 if v == 0 else 0
             if isinstance(expr, BinaryOp):
+                if self.is_f16_expr(expr.lhs) or self.is_f16_expr(expr.rhs):
+                    return None
                 l = self.get_const_val(expr.lhs)
                 r = self.get_const_val(expr.rhs)
                 if l is not None and r is not None:
@@ -2709,12 +2924,16 @@ class CodeGen:
         return False
 
     def is_simple_expr(self, expr: Expr) -> bool:
-        return isinstance(expr, (IntLit, StrLit, VarRef)) or self.get_const_val(expr) is not None
+        return isinstance(expr, (IntLit, FloatLit, StrLit, VarRef)) or self.get_const_val(expr) is not None
 
     def expr_contains_call(self, node: Any) -> bool:
         if node is None:
             return False
         if isinstance(node, (CallExpr, RecvExpr, SpawnExpr)):
+            return True
+        if isinstance(node, BinaryOp) and (self.is_f16_expr(node.lhs) or self.is_f16_expr(node.rhs)):
+            return True
+        if isinstance(node, UnaryOp) and node.op == "-" and self.is_f16_expr(node.operand):
             return True
         if isinstance(node, list):
             return any(self.expr_contains_call(x) for x in node)
@@ -2781,6 +3000,9 @@ class CodeGen:
                 self.emit("LINK    R0, R0")
                 if self.hw_math:
                     self.emit("LOAD16  R0, _act4_require_hw_math")
+                    self.emit("LINK    R0, R0")
+                if self.hw_fpu:
+                    self.emit("LOAD16  R0, _act4_require_hw_fpu")
                     self.emit("LINK    R0, R0")
 
         for decl in fn.locals_decls:
@@ -3031,7 +3253,10 @@ class CodeGen:
                 self.emit("RCALL   _ACT4_APOP_R1")
 
             base_op = stmt.op[:-1]
-            if base_op == "+":
+            if self.is_f16_expr(stmt.target) and base_op in ("+", "-", "*", "/"):
+                fpu_map = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
+                self.emit_fpu_op(fpu_map[base_op])
+            elif base_op == "+":
                 self.emit("ADD     R1, R2")
             elif base_op == "-":
                 self.emit("SUB     R1, R2")
@@ -3140,6 +3365,8 @@ class CodeGen:
         return None
 
     def infer_type_desc(self, expr: Expr) -> Optional[TypeDesc]:
+        if isinstance(expr, FloatLit):
+            return TypeDesc("f16")
         if isinstance(expr, VarRef):
             if self.current_func:
                 for pname, ptype in self.current_func.params:
@@ -3150,6 +3377,8 @@ class CodeGen:
                         return decl.typ
             if expr.name in self.global_vars:
                 return self.global_vars[expr.name].typ
+            if expr.name in self.f16_constants:
+                return TypeDesc("f16")
             return None
         elif isinstance(expr, IndexAccess):
             td = self.infer_type_desc(expr.target)
@@ -3197,14 +3426,52 @@ class CodeGen:
                     return TypeDesc(td.base_type, is_pointer=True)
                 return TypeDesc("u16", is_pointer=True)
         elif isinstance(expr, CallExpr):
-            if isinstance(expr.callee, VarRef) and expr.callee.name in self.functions:
-                return self.functions[expr.callee.name].ret_type
+            if isinstance(expr.callee, VarRef):
+                if expr.callee.name in self.functions:
+                    return self.functions[expr.callee.name].ret_type
+                if expr.callee.name in FPU_INTRINSICS:
+                    return TypeDesc(FPU_INTRINSICS[expr.callee.name][2])
         elif isinstance(expr, BinaryOp):
             if expr.op in ("+", "-"):
                 lhs_td = self.infer_type_desc(expr.lhs)
                 if lhs_td is not None and (lhs_td.is_pointer or lhs_td.array_size is not None):
                     return TypeDesc(lhs_td.base_type, is_pointer=True)
+            if expr.op in ("+", "-", "*", "/"):
+                if self.is_f16_expr(expr.lhs) or self.is_f16_expr(expr.rhs):
+                    return TypeDesc("f16")
         return None
+
+    def is_f16_expr(self, expr: Expr) -> bool:
+        if isinstance(expr, FloatLit):
+            return True
+        if isinstance(expr, UnaryOp) and expr.op == "-":
+            return self.is_f16_expr(expr.operand)
+        if isinstance(expr, BinaryOp):
+            if expr.op in ("+", "-", "*", "/"):
+                return self.is_f16_expr(expr.lhs) or self.is_f16_expr(expr.rhs)
+            return False
+        td = self.infer_type_desc(expr)
+        return td is not None and td.base_type == "f16" and not td.is_pointer and td.array_size is None
+
+    def emit_fpu_op(self, op_name: str):
+        """Emit an FP16 operation (R1=A, [R2=B] -> R1=result) via --hw-fpu or fp16_soft.a4."""
+        if self.hw_fpu:
+            self.uses_fpu_ops.add(op_name)
+            self.emit(f"RCALL   _ACT4_FPU_{op_name}")
+            return
+        soft_name = f"fp16_soft_{op_name.lower()}"
+        if soft_name not in self.functions:
+            raise CompilerError(
+                f"f16 operation '{op_name}' requires --hw-fpu or importing \"fp16_soft.a4\" (missing {soft_name})"
+            )
+        fn = self.functions[soft_name]
+        if len(fn.params) >= 1:
+            self.emit(f"LOAD16  R0, _{soft_name}_{fn.params[0][0]}")
+            self.emit("LD      (R0), R1")
+        if len(fn.params) >= 2:
+            self.emit(f"LOAD16  R0, _{soft_name}_{fn.params[1][0]}")
+            self.emit("LD      (R0), R2")
+        self.emit(f"RCALL   _{soft_name}")
 
     def is_array_expr(self, expr: Expr) -> bool:
         td = self.infer_type_desc(expr)
@@ -3282,6 +3549,33 @@ class CodeGen:
             return
 
         if isinstance(cond, BinaryOp) and cond.op in ("==", "!=", "<", ">", "<=", ">="):
+            if self.is_f16_expr(cond.lhs) or self.is_f16_expr(cond.rhs):
+                if self.is_simple_expr(cond.rhs):
+                    self.gen_expr(cond.lhs)
+                    self.gen_simple_into_reg(cond.rhs, "R2")
+                else:
+                    self.gen_expr(cond.lhs)
+                    self.emit("RCALL   _ACT4_APUSH_R1")
+                    self.gen_expr(cond.rhs)
+                    self.emit("LD      R2, R1")
+                    self.emit("RCALL   _ACT4_APOP_R1")
+                self.emit_fpu_op("CMP")
+                mask = {"==": 2, "!=": 2, "<": 1, "<=": 3, ">": 4, ">=": 6}[cond.op]
+                self.emit(f"LD      R0, {mask}")
+                self.emit("AND     R1, R0")
+                branch_on_zero = (cond.op == "!=") ^ invert
+                if branch_on_zero:
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP.Z   R0, R1")
+                else:
+                    lbl_skip = self.new_label("fcmp_skip")
+                    self.emit(f"LOAD16  R0, {lbl_skip}")
+                    self.emit("JMP.Z   R0, R1")
+                    self.emit(f"LOAD16  R0, {target_label}")
+                    self.emit("JMP     R0")
+                    self.emit_raw(f"{lbl_skip}:")
+                return
+
             op = cond.op
             if invert:
                 inv_map = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
@@ -3510,6 +3804,9 @@ class CodeGen:
         if isinstance(expr, IntLit):
             self.emit_load_const("R1", expr.val)
 
+        elif isinstance(expr, FloatLit):
+            self.emit_load_const("R1", expr.bits)
+
         elif isinstance(expr, StrLit):
             self.emit(f"LOAD16  R1, {expr.label}")
 
@@ -3529,9 +3826,12 @@ class CodeGen:
                 self.emit("NOT     R1")
             elif expr.op == "-":
                 self.gen_expr(expr.operand)
-                self.emit("LD      R2, R1")
-                self.emit("LD0     R1")
-                self.emit("SUB     R1, R2")
+                if self.is_f16_expr(expr.operand):
+                    self.emit_fpu_op("NEG")
+                else:
+                    self.emit("LD      R2, R1")
+                    self.emit("LD0     R1")
+                    self.emit("SUB     R1, R2")
             elif expr.op == "!":
                 self.gen_expr(expr.operand)
                 lbl_true = self.new_label("not_true")
@@ -3622,6 +3922,42 @@ class CodeGen:
             self.emit("LD0     R1")
             self.emit_raw(f"{lbl_done}:")
             return
+
+        if self.is_f16_expr(expr.lhs) or self.is_f16_expr(expr.rhs):
+            if self.is_simple_expr(expr.rhs):
+                self.gen_expr(expr.lhs)
+                self.gen_simple_into_reg(expr.rhs, "R2")
+            else:
+                self.gen_expr(expr.lhs)
+                self.emit("RCALL   _ACT4_APUSH_R1")
+                self.gen_expr(expr.rhs)
+                self.emit("LD      R2, R1")
+                self.emit("RCALL   _ACT4_APOP_R1")
+            if expr.op in ("+", "-", "*", "/"):
+                fpu_map = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
+                self.emit_fpu_op(fpu_map[expr.op])
+                return
+            if expr.op in ("==", "!=", "<", ">", "<=", ">="):
+                self.emit_fpu_op("CMP")
+                mask = {"==": 2, "!=": 2, "<": 1, "<=": 3, ">": 4, ">=": 6}[expr.op]
+                self.emit(f"LD      R0, {mask}")
+                self.emit("AND     R1, R0")
+                lbl_z = self.new_label("fcmp_z")
+                lbl_done = self.new_label("fcmp_done")
+                self.emit(f"LOAD16  R0, {lbl_z}")
+                self.emit("JMP.Z   R0, R1")
+                self.emit("LD0     R1")
+                if expr.op != "!=":
+                    self.emit("INC     R1")
+                self.emit(f"LOAD16  R0, {lbl_done}")
+                self.emit("JMP     R0")
+                self.emit_raw(f"{lbl_z}:")
+                self.emit("LD0     R1")
+                if expr.op == "!=":
+                    self.emit("INC     R1")
+                self.emit_raw(f"{lbl_done}:")
+                return
+            raise CompilerError(f"Unsupported operator '{expr.op}' on f16 operands")
 
         rhs_const = self.get_const_val(expr.rhs)
         lhs_const = self.get_const_val(expr.lhs) if self.optimize else None
@@ -3795,6 +4131,45 @@ class CodeGen:
                 self.emit_raw(f"{lbl_end}:")
 
     def gen_call(self, call: CallExpr):
+        if isinstance(call.callee, VarRef) and call.callee.name not in self.functions and call.callee.name in FPU_INTRINSICS:
+            fpu_op, arity, _ = FPU_INTRINSICS[call.callee.name]
+            if len(call.args) != arity:
+                raise CompilerError(f"Built-in '{call.callee.name}' expects {arity} argument(s), got {len(call.args)}")
+            if fpu_op in ("BITS", "FROM_BITS"):
+                self.gen_expr(call.args[0])
+                return
+            if fpu_op == "FLAGS":
+                if self.hw_fpu:
+                    self.emit("LOAD16  R0, 0x0034")
+                    self.emit("LD      R1, (R0)")
+                else:
+                    self.emit_fpu_op("FLAGS")
+                return
+            if fpu_op == "CLEAR_FLAGS":
+                if self.hw_fpu:
+                    self.emit("LOAD16  R0, 0x0034")
+                    self.emit("LD0     R1")
+                    self.emit("LD      (R0), R1")
+                else:
+                    self.emit_fpu_op("CLEAR_FLAGS")
+                return
+            if arity == 1:
+                self.gen_expr(call.args[0])
+                self.emit_fpu_op(fpu_op)
+                return
+            if arity == 2:
+                if self.is_simple_expr(call.args[1]):
+                    self.gen_expr(call.args[0])
+                    self.gen_simple_into_reg(call.args[1], "R2")
+                else:
+                    self.gen_expr(call.args[0])
+                    self.emit("RCALL   _ACT4_APUSH_R1")
+                    self.gen_expr(call.args[1])
+                    self.emit("LD      R2, R1")
+                    self.emit("RCALL   _ACT4_APOP_R1")
+                self.emit_fpu_op(fpu_op)
+                return
+
         if isinstance(call.callee, VarRef) and call.callee.name in self.functions:
             fn = self.functions[call.callee.name]
             cur_name = self.current_func.name if self.current_func else ""
@@ -3851,6 +4226,8 @@ def main():
                         help="Omit startup vector and stack initialization preamble")
     parser.add_argument("--hw-math", action="store_true",
                         help="Lower *, /, %%, and shifts to HW Math Accelerator (0x0010-0x0016) with startup CPU_CAPS guard")
+    parser.add_argument("--hw-fpu", action="store_true",
+                        help="Lower f16 arithmetic, comparisons, and intrinsics to HW FPU16 Accelerator (0x0030-0x0034) with startup CPU_CAPS.b4 guard")
     parser.add_argument("-O0", "--no-opt", dest="no_opt", action="store_true",
                         help="Disable optimizing backend (register tracking, value numbering & peephole passes)")
     parser.add_argument("-I", "-i", "--include", action="append", default=[],
@@ -3868,7 +4245,8 @@ def main():
 
     structs: Dict[str, StructDef] = {}
     constants: Dict[str, int] = {}
-    parser_obj = Parser(tokens, structs, constants)
+    f16_constants: set = set()
+    parser_obj = Parser(tokens, structs, constants, f16_constants=f16_constants)
 
     def canonical_file(filepath: str) -> str:
         return os.path.normcase(os.path.realpath(os.path.abspath(filepath)))
@@ -3890,7 +4268,7 @@ def main():
         with open(filepath, "r", encoding="utf-8") as fh:
             fsrc = fh.read()
         ftoks = tokenize(fsrc, filepath)
-        fparser = Parser(ftoks, structs, constants, str_dedup=parser_obj.str_dedup)
+        fparser = Parser(ftoks, structs, constants, str_dedup=parser_obj.str_dedup, f16_constants=f16_constants)
         fparser.str_count = parser_obj.str_count
         raw_nodes = fparser.parse_program()
         parser_obj.str_count = fparser.str_count
@@ -3916,7 +4294,7 @@ def main():
 
     codegen = CodeGen(ast, structs, constants, parser_obj.string_literals,
                       org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math,
-                      optimize=not args.no_opt)
+                      hw_fpu=args.hw_fpu, optimize=not args.no_opt, f16_constants=f16_constants)
     asm_output = codegen.generate()
 
     out_file = args.output

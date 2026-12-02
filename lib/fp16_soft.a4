@@ -1,0 +1,606 @@
+// ==============================================================================
+// FILE: lib/fp16_soft.a4
+// Compact Software IEEE-754-2008 Binary16 (fp16) Fallback Library (Track K.1)
+//
+// Drop-in fallback for MicroRISC4 cores built without Fpu16Accelerator
+// (`enableFpu: false`). When a program imports "fp16_soft.a4" and compiles
+// without `--hw-fpu`, `tools/act4c.py` automatically dispatches all `f16`
+// operators (+, -, *, /, unary -, ==, !=, <, <=, >, >=) and intrinsics
+// (f16_sqrt, f16_abs, f16_min, f16_max, itof, utof, ftoi, ftou, f16_flags,
+// f16_clear_flags) to these exact-RNE software routines.
+// ==============================================================================
+
+const u16 FP16_FLAG_NX = 1;
+const u16 FP16_FLAG_UF = 2;
+const u16 FP16_FLAG_OF = 4;
+const u16 FP16_FLAG_DZ = 8;
+const u16 FP16_FLAG_NV = 16;
+const u16 FP16_QNAN    = 0x7E00;
+const u16 FP16_EXP_OFF = 64;    // Unsigned exponent offset so intermediate exp >= 0
+
+u16 _fp16_soft_fl = 0;
+
+u16 fp16_soft_flags(void) {
+    return _fp16_soft_fl & 0x001F;
+}
+
+u16 fp16_soft_clear_flags(void) {
+    _fp16_soft_fl = 0;
+    return 0;
+}
+
+// Unified normalize + Round-to-Nearest-Even (exact mirror of Fpu16Accelerator).
+// `sig` is 15-bit {carry(14), unit(13), frac[9:0](12:3), G(2), R(1), S(0)}.
+// `exp_o` is biased exponent + FP16_EXP_OFF (so biased exp=1 is 65, exp=0 is 64).
+u16 _fp16_norm_round(u16 sgn, u16 exp_o, u16 sig) {
+    u16 unit = 0;
+    u16 frac = 0;
+    u16 g = 0;
+    u16 r = 0;
+    u16 s = 0;
+    u16 inexact = 0;
+    u16 rnd_up = 0;
+    u16 sum12 = 0;
+    u16 carry = 0;
+    u16 exp_cand = 0;
+    u16 packed = 0;
+
+    if (sig == 0) {
+        return (sgn & 1) << 15;
+    }
+
+    while ((sig & 0x4000) != 0) {
+        sig = (sig >> 1) | (sig & 1);
+        exp_o++;
+    }
+
+    if (exp_o <= FP16_EXP_OFF) {
+        if (exp_o < (FP16_EXP_OFF - 14)) {
+            sig = 1;
+            exp_o = FP16_EXP_OFF + 1;
+        } else {
+            while (exp_o <= FP16_EXP_OFF) {
+                sig = (sig >> 1) | (sig & 1);
+                exp_o++;
+            }
+        }
+    } else {
+        while ((sig & 0x2000) == 0 && exp_o > (FP16_EXP_OFF + 1)) {
+            sig = sig << 1;
+            exp_o--;
+        }
+    }
+
+    unit = (sig >> 13) & 1;
+    frac = (sig >> 3) & 0x03FF;
+    g = (sig >> 2) & 1;
+    r = (sig >> 1) & 1;
+    s = sig & 1;
+    inexact = g | r | s;
+    rnd_up = g & (r | s | (frac & 1));
+    sum12 = ((unit << 10) | frac) + rnd_up;
+    carry = (sum12 >> 11) & 1;
+    exp_cand = exp_o + carry;
+
+    if (exp_cand >= (FP16_EXP_OFF + 31)) {
+        packed = ((sgn & 1) << 15) | 0x7C00;
+        _fp16_soft_fl |= (FP16_FLAG_OF | FP16_FLAG_NX);
+    } else if (carry == 0 && exp_o == (FP16_EXP_OFF + 1) && (sum12 & 0x0400) == 0) {
+        packed = ((sgn & 1) << 15) | (sum12 & 0x03FF);
+        if (inexact != 0) {
+            _fp16_soft_fl |= (FP16_FLAG_UF | FP16_FLAG_NX);
+        }
+    } else {
+        if (carry != 0) {
+            frac = (sum12 >> 1) & 0x03FF;
+        } else {
+            frac = sum12 & 0x03FF;
+        }
+        packed = ((sgn & 1) << 15) | (((exp_cand - FP16_EXP_OFF) & 0x001F) << 10) | frac;
+        if (inexact != 0) {
+            _fp16_soft_fl |= FP16_FLAG_NX;
+        }
+    }
+    return packed;
+}
+
+u16 fp16_soft_abs(u16 a) {
+    return a & 0x7FFF;
+}
+
+u16 fp16_soft_neg(u16 a) {
+    return a ^ 0x8000;
+}
+
+u16 _fp16_add_core(u16 a, u16 b, u16 sub_b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = ((b >> 15) & 1) ^ sub_b;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 b_inf = (b_e == 31 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+
+    u16 a_sig = a_f;
+    u16 b_sig = b_f;
+    u16 a_eb = a_e;
+    u16 b_eb = b_e;
+    u16 big_s = 0;
+    u16 big_e = 0;
+    u16 big_sig = 0;
+    u16 sml_e = 0;
+    u16 sml_sig = 0;
+    u16 diff = 0;
+    u16 big_ext = 0;
+    u16 sml_ext = 0;
+    u16 sml_al = 0;
+    u16 mask = 0;
+    u16 lost = 0;
+    u16 r_sig = 0;
+
+    if (a_nan != 0 || b_nan != 0) {
+        if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+        }
+        return FP16_QNAN;
+    }
+    if (a_inf != 0 && b_inf != 0) {
+        if (a_s != b_s) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+            return FP16_QNAN;
+        }
+        return (a_s << 15) | 0x7C00;
+    }
+    if (a_inf != 0) { return (a_s << 15) | 0x7C00; }
+    if (b_inf != 0) { return (b_s << 15) | 0x7C00; }
+    if (a_z != 0 && b_z != 0) { return (a_s & b_s) << 15; }
+    if (a_z != 0) { return (b_s << 15) | (b & 0x7FFF); }
+    if (b_z != 0) { return a; }
+
+    if (a_e != 0) { a_sig |= 0x0400; } else { a_eb = 1; }
+    if (b_e != 0) { b_sig |= 0x0400; } else { b_eb = 1; }
+
+    if (a_eb > b_eb || (a_eb == b_eb && a_sig >= b_sig)) {
+        big_s = a_s; big_e = a_eb; big_sig = a_sig;
+        sml_e = b_eb; sml_sig = b_sig;
+    } else {
+        big_s = b_s; big_e = b_eb; big_sig = b_sig;
+        sml_e = a_eb; sml_sig = a_sig;
+    }
+
+    diff = big_e - sml_e;
+    big_ext = big_sig << 3;
+    sml_ext = sml_sig << 3;
+    if (diff >= 15) {
+        if (sml_sig != 0) { sml_al = 1; } else { sml_al = 0; }
+    } else {
+        if (diff > 0) {
+            mask = (1 << diff) - 1;
+            if ((sml_ext & mask) != 0) { lost = 1; }
+        }
+        sml_al = (sml_ext >> diff) | lost;
+    }
+
+    if (a_s != b_s) {
+        r_sig = big_ext - sml_al;
+        if (r_sig == 0) { return 0x0000; }
+        return _fp16_norm_round(big_s, big_e + FP16_EXP_OFF, r_sig);
+    }
+    return _fp16_norm_round(big_s, big_e + FP16_EXP_OFF, big_ext + sml_al);
+}
+
+u16 fp16_soft_add(u16 a, u16 b) {
+    return _fp16_add_core(a, b, 0);
+}
+
+u16 fp16_soft_sub(u16 a, u16 b) {
+    return _fp16_add_core(a, b, 1);
+}
+
+u16 fp16_soft_mul(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 b_inf = (b_e == 31 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+
+    u16 a_sig = a_f;
+    u16 b_sig = b_f;
+    u16 a_eb = a_e + FP16_EXP_OFF;
+    u16 b_eb = b_e + FP16_EXP_OFF;
+    u16 acc = 0;
+    u16 stk = 0;
+    u16 m = 0;
+    u16 i = 0;
+    u16 r_exp_o = 0;
+
+    if (a_nan != 0 || b_nan != 0) {
+        if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+        }
+        return FP16_QNAN;
+    }
+    if ((a_inf != 0 && b_z != 0) || (b_inf != 0 && a_z != 0)) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        return FP16_QNAN;
+    }
+    if (a_inf != 0 || b_inf != 0) { return ((a_s ^ b_s) << 15) | 0x7C00; }
+    if (a_z != 0 || b_z != 0) { return (a_s ^ b_s) << 15; }
+
+    if (a_e != 0) { a_sig |= 0x0400; } else { a_eb = FP16_EXP_OFF + 1; }
+    if (b_e != 0) { b_sig |= 0x0400; } else { b_eb = FP16_EXP_OFF + 1; }
+
+    while ((a_sig & 0x0400) == 0) { a_sig = a_sig << 1; a_eb--; }
+    while ((b_sig & 0x0400) == 0) { b_sig = b_sig << 1; b_eb--; }
+
+    // Exact 11x11 -> (prod >> 8, sticky) without 32-bit multiply
+    m = b_sig;
+    i = 0;
+    while (i < 8) {
+        if ((m & 1) != 0) { acc += a_sig; }
+        if ((acc & 1) != 0) { stk = 1; }
+        acc = acc >> 1;
+        m = m >> 1;
+        i++;
+    }
+    if ((m & 1) != 0) { acc += a_sig; }
+    if ((m & 2) != 0) { acc += (a_sig << 1); }
+    if ((m & 4) != 0) { acc += (a_sig << 2); }
+
+    r_exp_o = (a_eb + b_eb) - (FP16_EXP_OFF + 15);
+    return _fp16_norm_round(a_s ^ b_s, r_exp_o, (acc << 1) | stk);
+}
+
+u16 fp16_soft_div(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 b_inf = (b_e == 31 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+
+    u16 a_sig = a_f;
+    u16 b_sig = b_f;
+    u16 a_eb = a_e + FP16_EXP_OFF;
+    u16 b_eb = b_e + FP16_EXP_OFF;
+    u16 rem = 0;
+    u16 quot = 0;
+    u16 r_exp_o = 0;
+    u16 i = 0;
+    u16 stk = 0;
+
+    if (a_nan != 0 || b_nan != 0) {
+        if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+        }
+        return FP16_QNAN;
+    }
+    if ((a_z != 0 && b_z != 0) || (a_inf != 0 && b_inf != 0)) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        return FP16_QNAN;
+    }
+    if (b_z != 0) {
+        if (a_inf == 0) { _fp16_soft_fl |= FP16_FLAG_DZ; }
+        return ((a_s ^ b_s) << 15) | 0x7C00;
+    }
+    if (a_inf != 0) { return ((a_s ^ b_s) << 15) | 0x7C00; }
+    if (a_z != 0 || b_inf != 0) { return (a_s ^ b_s) << 15; }
+
+    if (a_e != 0) { a_sig |= 0x0400; } else { a_eb = FP16_EXP_OFF + 1; }
+    if (b_e != 0) { b_sig |= 0x0400; } else { b_eb = FP16_EXP_OFF + 1; }
+
+    while ((a_sig & 0x0400) == 0) { a_sig = a_sig << 1; a_eb--; }
+    while ((b_sig & 0x0400) == 0) { b_sig = b_sig << 1; b_eb--; }
+
+    if (a_sig < b_sig) {
+        rem = a_sig << 1;
+        r_exp_o = (a_eb + FP16_EXP_OFF + 14) - b_eb;
+    } else {
+        rem = a_sig;
+        r_exp_o = (a_eb + FP16_EXP_OFF + 15) - b_eb;
+    }
+
+    i = 0;
+    while (i < 13) {
+        if (rem >= b_sig) {
+            rem -= b_sig;
+            quot = (quot << 1) | 1;
+        } else {
+            quot = quot << 1;
+        }
+        rem = rem << 1;
+        i++;
+    }
+    if (rem != 0) { stk = 1; }
+    return _fp16_norm_round(a_s ^ b_s, r_exp_o, (quot << 1) | stk);
+}
+
+u16 fp16_soft_sqrt(u16 a) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 a_sig = a_f;
+    u16 a_eb = a_e + FP16_EXP_OFF;
+    u16 unb_o = 0;
+    u16 r_exp_o = 0;
+    u16 rad_top = 0;
+    u16 rem = 0;
+    u16 root = 0;
+    u16 trial = 0;
+    u16 two = 0;
+    u16 k = 0;
+    u16 stk = 0;
+
+    if (a_nan != 0) {
+        if ((a_f & 0x0200) == 0) { _fp16_soft_fl |= FP16_FLAG_NV; }
+        return FP16_QNAN;
+    }
+    if (a_z != 0) { return a_s << 15; }
+    if (a_s != 0) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        return FP16_QNAN;
+    }
+    if (a_inf != 0) { return 0x7C00; }
+
+    if (a_e != 0) { a_sig |= 0x0400; } else { a_eb = FP16_EXP_OFF + 1; }
+    while ((a_sig & 0x0400) == 0) { a_sig = a_sig << 1; a_eb--; }
+
+    // unb = a_eb - FP16_EXP_OFF - 15; use unb_o = unb + 64 = a_eb - 15 (always >= 24)
+    unb_o = a_eb - 15;
+    // floor(unb / 2) = (unb_o >> 1) - 32 -> r_exp_o = (unb_o >> 1) - 32 + 15 + 64 = (unb_o >> 1) + 47
+    r_exp_o = (unb_o >> 1) + 47;
+
+    if ((unb_o & 1) != 0) {
+        rad_top = a_sig << 1;
+    } else {
+        rad_top = a_sig;
+    }
+
+    k = 0;
+    while (k < 13) {
+        if (k < 6) {
+            two = (rad_top >> 10) & 3;
+            rad_top = (rad_top << 2) & 0x0FFF;
+        } else {
+            two = 0;
+        }
+        rem = (rem << 2) | two;
+        trial = (root << 2) | 1;
+        if (rem >= trial) {
+            rem -= trial;
+            root = (root << 1) | 1;
+        } else {
+            root = root << 1;
+        }
+        k++;
+    }
+    if (rem != 0) { stk = 1; }
+    return _fp16_norm_round(0, r_exp_o, (root << 1) | stk);
+}
+
+u16 fp16_soft_itof(u16 a) {
+    u16 sgn = 0;
+    u16 mag = a;
+    u16 r_exp_o = FP16_EXP_OFF + 30;
+    u16 stk = 0;
+
+    if (a == 0) { return 0x0000; }
+    if ((a & 0x8000) != 0) {
+        sgn = 1;
+        mag = 0 - a;
+    }
+    while ((mag & 0x8000) == 0) {
+        mag = mag << 1;
+        r_exp_o--;
+    }
+    if ((mag & 0x0007) != 0) { stk = 1; }
+    return _fp16_norm_round(sgn, r_exp_o, ((mag >> 3) << 1) | stk);
+}
+
+u16 fp16_soft_utof(u16 a) {
+    u16 mag = a;
+    u16 r_exp_o = FP16_EXP_OFF + 30;
+    u16 stk = 0;
+
+    if (a == 0) { return 0x0000; }
+    while ((mag & 0x8000) == 0) {
+        mag = mag << 1;
+        r_exp_o--;
+    }
+    if ((mag & 0x0007) != 0) { stk = 1; }
+    return _fp16_norm_round(0, r_exp_o, ((mag >> 3) << 1) | stk);
+}
+
+u16 _fp16_to_int(u16 a, u16 signed_out) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 unb = 0;
+    u16 sig16 = 0;
+    u16 mag = 0;
+    u16 sh = 0;
+    u16 lost = 0;
+
+    if (a_nan != 0) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        return 0;
+    }
+    if (a_inf != 0) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        if (signed_out != 0) {
+            if (a_s != 0) { return 0x8000; }
+            return 0x7FFF;
+        }
+        if (a_s != 0) { return 0x0000; }
+        return 0xFFFF;
+    }
+    if (a_e < 15) {
+        if (a_z == 0) { _fp16_soft_fl |= FP16_FLAG_NX; }
+        return 0;
+    }
+
+    unb = a_e - 15;
+    sig16 = 0x0400 | a_f;
+    if (unb >= 10) {
+        mag = sig16 << (unb - 10);
+        lost = 0;
+    } else {
+        sh = 10 - unb;
+        mag = sig16 >> sh;
+        if ((sig16 & ((1 << sh) - 1)) != 0) { lost = 1; }
+    }
+
+    if (signed_out != 0) {
+        if (a_s != 0) {
+            if (unb >= 16 || mag > 0x8000) {
+                _fp16_soft_fl |= FP16_FLAG_NV;
+                return 0x8000;
+            }
+            if (lost != 0) { _fp16_soft_fl |= FP16_FLAG_NX; }
+            return 0 - mag;
+        }
+        if (unb >= 15 || mag > 0x7FFF) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+            return 0x7FFF;
+        }
+        if (lost != 0) { _fp16_soft_fl |= FP16_FLAG_NX; }
+        return mag;
+    }
+
+    if (a_s != 0) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+        return 0;
+    }
+    if (lost != 0) { _fp16_soft_fl |= FP16_FLAG_NX; }
+    return mag;
+}
+
+u16 fp16_soft_ftoi(u16 a) {
+    return _fp16_to_int(a, 1);
+}
+
+u16 fp16_soft_ftou(u16 a) {
+    return _fp16_to_int(a, 0);
+}
+
+u16 fp16_soft_cmp(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+    u16 a_mag = a & 0x7FFF;
+    u16 b_mag = b & 0x7FFF;
+
+    if (a_nan != 0 || b_nan != 0) {
+        if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+            _fp16_soft_fl |= FP16_FLAG_NV;
+        }
+        return 0x0008;
+    }
+    if ((a_z != 0 && b_z != 0) || a == b) {
+        return 0x0002;
+    }
+    if ((a_s != 0 && b_s == 0) ||
+        (a_s == 0 && b_s == 0 && a_mag < b_mag) ||
+        (a_s != 0 && b_s != 0 && a_mag > b_mag)) {
+        return 0x0001;
+    }
+    return 0x0004;
+}
+
+u16 fp16_soft_min(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+    u16 a_mag = a & 0x7FFF;
+    u16 b_mag = b & 0x7FFF;
+
+    if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+    }
+    if (a_nan != 0 && b_nan != 0) { return FP16_QNAN; }
+    if (a_nan != 0) { return b; }
+    if (b_nan != 0) { return a; }
+    if (a_z != 0 && b_z != 0) {
+        if (a_s != 0 || b_s != 0) { return 0x8000; }
+        return 0x0000;
+    }
+    if ((a_s != 0 && b_s == 0) ||
+        (a_s == 0 && b_s == 0 && a_mag < b_mag) ||
+        (a_s != 0 && b_s != 0 && a_mag > b_mag)) {
+        return a;
+    }
+    return b;
+}
+
+u16 fp16_soft_max(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+    u16 a_mag = a & 0x7FFF;
+    u16 b_mag = b & 0x7FFF;
+
+    if ((a_nan != 0 && (a_f & 0x0200) == 0) || (b_nan != 0 && (b_f & 0x0200) == 0)) {
+        _fp16_soft_fl |= FP16_FLAG_NV;
+    }
+    if (a_nan != 0 && b_nan != 0) { return FP16_QNAN; }
+    if (a_nan != 0) { return b; }
+    if (b_nan != 0) { return a; }
+    if (a_z != 0 && b_z != 0) {
+        if (a_s != 0 && b_s != 0) { return 0x8000; }
+        return 0x0000;
+    }
+    if ((a_s != 0 && b_s == 0) ||
+        (a_s == 0 && b_s == 0 && a_mag < b_mag) ||
+        (a_s != 0 && b_s != 0 && a_mag > b_mag)) {
+        return b;
+    }
+    return a;
+}

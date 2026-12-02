@@ -359,5 +359,136 @@ print(",".join(str(s.mem[0x0600 + i]) for i in range(8)))
         tmpDir.deleteSync(recursive: true);
       }
     }, timeout: const Timeout(Duration(seconds: 90)));
+
+    test('Native ACT4 f16 type + float literals + --hw-fpu co-sim on CpuCore matches mr4sim', () async {
+      final tmpDir = Directory.systemTemp.createTempSync('mr4_f16_native_');
+      try {
+        final srcFile = File('${tmpDir.path}/native_f16.a4');
+        final asmFile = File('${tmpDir.path}/native_f16.asm');
+        final hexFile = File('${tmpDir.path}/native_f16.hex');
+        final binFile = File('${tmpDir.path}/native_f16.bin');
+
+        srcFile.writeAsStringSync('''
+const f16 PI = 3.14;
+const f16 NEG_HALF = -0.5;
+
+u16 out_res[12] @ 0x0600;
+
+void main(void) {
+    f16 a = 3.0;
+    f16 b = 4.0;
+    f16 hyp = f16_sqrt(a * a + b * b);
+    f16 neg_a = -a;
+    f16 qnan = 0.0 / 0.0;
+    u16 cmp_mask = 0;
+
+    f16_clear_flags();
+    out_res[0] = f16_bits(hyp);                        // 5.0 = 0x4500
+    out_res[1] = ftoi(hyp);                            // 5
+    out_res[2] = f16_bits(f16_abs(neg_a) + NEG_HALF);  // 2.5 = 0x4100
+    out_res[3] = f16_bits(f16_min(PI, 2.0));           // 2.0 = 0x4000
+    out_res[4] = f16_bits(f16_max(PI, 2.0));           // 3.14 = 0x4248
+    out_res[5] = f16_bits(1.0 / 3.0);                  // 0x3555 (sets NX)
+    out_res[6] = ftou(PI * utof(100));                 // 314
+    out_res[7] = f16_bits(itof(0xFFFD));               // -3.0 = 0xC200
+
+    if (-0.0 == 0.0) { cmp_mask |= 1; }
+    if (neg_a < a)   { cmp_mask |= 2; }
+    if (qnan != qnan){ cmp_mask |= 4; }
+    if (qnan < a)    { cmp_mask |= 8; }                // must stay 0!
+    if (qnan >= a)   { cmp_mask |= 16; }               // must stay 0!
+    out_res[8] = cmp_mask;                             // 1|2|4 = 7
+
+    // Subnormal arithmetic: 0x0001 * 2.0 == 0x0002
+    out_res[9] = f16_bits(f16_from_bits(0x0001) * 2.0);
+    out_res[10] = f16_flags();                         // NX (1)
+    out_res[11] = 0xBEEF;
+    while (true) {}
+}
+''');
+
+        final repoRoot = Directory.current.parent.parent.path;
+        final cRes = Process.runSync('python3', [
+          '$repoRoot/tools/act4c.py',
+          '--hw-fpu',
+          srcFile.path,
+          '-o',
+          asmFile.path,
+        ]);
+        expect(cRes.exitCode, equals(0), reason: 'act4c --hw-fpu failed: ${cRes.stderr}');
+
+        final aHexRes = Process.runSync('python3', [
+          '$repoRoot/tools/mr4asm.py',
+          '-I',
+          '$repoRoot/lib',
+          asmFile.path,
+          '--hex',
+          '-o',
+          hexFile.path,
+        ]);
+        expect(aHexRes.exitCode, equals(0), reason: 'mr4asm hex failed: ${aHexRes.stderr}');
+
+        final aBinRes = Process.runSync('python3', [
+          '$repoRoot/tools/mr4asm.py',
+          '-I',
+          '$repoRoot/lib',
+          asmFile.path,
+          '-o',
+          binFile.path,
+        ]);
+        expect(aBinRes.exitCode, equals(0), reason: 'mr4asm bin failed: ${aBinRes.stderr}');
+
+        final simCheck = Process.runSync('python3', [
+          '-c',
+          '''
+import sys
+sys.path.insert(0, "$repoRoot/tools")
+import mr4sim
+s = mr4sim.MicroRISC4Sim()
+s.enable_fpu = True
+s.load_binary("${binFile.path}")
+s.pc = 0x0100
+for _ in range(10000):
+    s.step()
+    if s.mem[0x060B] == 0xBEEF:
+        break
+print(",".join(str(s.mem[0x0600 + i]) for i in range(12)))
+''',
+        ]);
+        expect(simCheck.exitCode, equals(0), reason: 'mr4sim failed: ${simCheck.stderr}');
+        final simVals = simCheck.stdout.toString().trim().split(',').map(int.parse).toList();
+        expect(
+          simVals,
+          equals([0x4500, 5, 0x4100, 0x4000, 0x4248, 0x3555, 314, 0xC200, 7, 0x0002, 1, 0xBEEF]),
+        );
+
+        final clk = SimpleClockGenerator(10).clk;
+        final rstN = Logic(name: 'rst_n');
+        final cpu = CpuCore(
+          clk: clk,
+          rstN: rstN,
+          config: const CpuConfig(
+            coreId: 0,
+            enableCpuid: false,
+            enableUart: true,
+            enableFpu: true,
+            trapTableBase: 0x0100,
+            memWords: 65536,
+          ),
+          initHexFile: hexFile.path,
+        );
+        await cpu.build();
+        rstN.put(0);
+        Simulator.registerAction(22, () => rstN.put(1));
+        Simulator.setMaxSimTime(25 + 10000 * 10);
+        await Simulator.run();
+
+        final hwVals = [for (var i = 0; i < 12; i++) cpu.ram.mem[0x0600 + i]];
+        expect(hwVals, equals(simVals),
+            reason: 'Native ACT4 --hw-fpu on ROHD CpuCore must match mr4sim bit-for-bit!');
+      } finally {
+        tmpDir.deleteSync(recursive: true);
+      }
+    }, timeout: const Timeout(Duration(seconds: 90)));
   });
 }

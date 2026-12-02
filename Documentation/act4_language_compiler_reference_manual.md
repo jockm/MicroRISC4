@@ -21,6 +21,8 @@
 
 ### 2.1 Primitive Types
 - `u16`: Unsigned 16-bit integer ($0$ to $65,535$).
+- `f16`: IEEE-754-2008 binary16 (16-bit half-precision floating-point, 1 word). Supports decimal and scientific float literals (`3.14`, `-0.5`, `1.0e-2`), `const f16`, arrays, pointers, struct fields, `+`, `-`, `*`, `/`, unary `-`, compound assignments, NaN-safe comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), and built-in intrinsics (`f16_sqrt`, `f16_abs`, `f16_min`, `f16_max`, `itof`, `utof`, `ftoi`, `ftou`, `f16_bits`, `f16_from_bits`, `f16_flags`, `f16_clear_flags`). Lowered to hardware `Fpu16Accelerator` (`0x0030–0x0034`) via `--hw-fpu` or software emulation via `import "fp16_soft.a4";`.
+- `chan`: 16-bit hardware Lean Ring NoC channel handle (`chan(core)` / `mbox(core)`).
 - `void`: Used exclusively to indicate no return value or an empty parameter list.
 
 ```c
@@ -337,6 +339,7 @@ python3 tools/act4c.py [options] <input.a4>
 | `--org` | `<addr>` | Starting code origin for application code (default: `0x0200`). |
 | `--nopreamble` | *(none)* | Suppresses emission of the vector dispatch table at `0x0100` and `START_PROGRAM`. |
 | `--hw-math` | *(none)* | Lower supported multiplication, division, modulo, and shift operations to the optional hardware math accelerator, with a startup capability guard. |
+| `--hw-fpu` | *(none)* | Lower `f16` arithmetic, comparisons, and intrinsics to the optional hardware IEEE-754 binary16 FPU (`0x0030–0x0034`), with a startup `CPU_CAPS.b4` capability guard. |
 
 ### Build Pipeline Example
 ```bash

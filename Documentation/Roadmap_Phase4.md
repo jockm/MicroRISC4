@@ -1,7 +1,7 @@
 # MicroRISC4 Phase 4 Roadmap: Ultra-High-Frequency Silicon, Self-Hosting Compiler, FP16, Live 2D Mesh & 256-Core Node
 
 > **Status:** Active (supersedes Phase 3 [Roadmap_Phase3.md](Archived/Roadmap_Phase3.md), which is 100% complete across Tracks E, CL5, G, F, and H).
-> **Related Documents:** [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) (65K–16M Core Clusters & Mega Clusters) · [Road_to_Resident_Compiler.md](Road_to_Resident_Compiler.md) (Resident `act4c.a4` Spec) · [Engineering_Playbook.md](Engineering_Playbook.md) (Hardware/ORFS Preflight Rules) · [Archived/Roadmap_Phase3.md](Archived/Roadmap_Phase3.md) (Phase 3 Complete)
+> **Related Documents:** [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) (65K–16M Core Clusters & Mega Clusters) · [Archived/Road_to_Resident_Compiler.md](Archived/Road_to_Resident_Compiler.md) (Resident `act4c.a4` Spec — Complete) · [Engineering_Playbook.md](Engineering_Playbook.md) (Hardware/ORFS Preflight Rules) · [Archived/Roadmap_Phase3.md](Archived/Roadmap_Phase3.md) (Phase 3 Complete)
 
 ---
 
@@ -108,14 +108,14 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ---
 
 ### Track J: Resident ACT4 Compiler (`act4c.a4`) Cleanup, Completion & Full Self-Hosting
-*Goal: Clean up `mr4src/act4/apps/act4c.a4`, finish Stages 4–7 of [Road_to_Resident_Compiler.md](Road_to_Resident_Compiler.md), bring it into compliance with Phase 3 language additions, and achieve a reproducible on-board Generation-2 self-hosting bootstrap.*
+*Goal: Clean up `mr4src/act4/apps/act4c.a4`, finish Stages 4–7 of [Archived/Road_to_Resident_Compiler.md](Archived/Road_to_Resident_Compiler.md), bring it into compliance with Phase 3 language additions, and achieve a reproducible on-board Generation-2 self-hosting bootstrap.*
 
 - [x] **J.1 Code Audit, Magic-Number Elimination & Documentation Refactor (`act4c.a4`)**
   - Refactored `mr4src/act4/apps/act4c.a4` into 12 clearly documented sections with per-function doc comments, data-structure layout summary, and zero raw magic numbers (`ACT4C_T_*`, `ACT4C_SYM_*`, `ACT4C_TYPE_*`, `ACT4C_FLAG_*`, `ACT4C_INIT_*`, `ACT4C_OP_*`, `ACT4C_PREC_*`, `ACT4C_CTRL_*`, `ACT4C_LEX_*`, `ACT4C_ARG_*`, `ACT4C_READ_*`, `ACT4C_CH_*`).
   - Resolved the `fd8175a` 16-bit BSS overflow (`0x101DC` → **`0xDCF9`**, reclaiming **`7,686` words** of RAM below `ASP = 0xFAFF` and shrinking `ACT4C.PRG` `61,026 B → 56,578 B`) via token-referenced symbol names (`act4c_symbol_name_token`), packed `(kind, file_id)` token metadata (`act4c_token_kind_file`), a flat parameter token arena (`act4c_param_tokens`), length-dispatched `act4c_keyword` (fixing the hidden `"fun"` → `"func"` ASCII typo), and shared codegen emission helpers.
   - Added symbolic global initializer support (`&global`, array decay, function refs, string literals) in both `mr4src/act4/apps/act4c.a4` and `tools/act4c.py` (fixing host compiler dropping `Pair *p = &pair;` to BSS `0`).
   - **Verified:** `make os-build` PASS, `os_resident_compiler_array_smoke` PASS (`31/31` resident == host), `os_resident_compiler_shell` PASS (`14/14` subtests), `make test-act4c` (`6/6` bit-exact SHA-256), `make test-act4c-opt` (`2/2`), `make test-csp` (`4/4`), `make test-xi` (`3/3`).
-- [x] **J.2 Complete Stage 4 Full Language Semantics (`Road_to_Resident_Compiler.md`)**
+- [x] **J.2 Complete Stage 4 Full Language Semantics (`Archived/Road_to_Resident_Compiler.md`)**
   - Implemented unified iterative postfix lvalue chaining (`act4c_codegen_lvalue_chain`) supporting arbitrarily nested `.`, `->`, and `[expr]` on globals, locals, parameters, local structs/arrays, struct pointer parameters, aggregate arrays, and `&lvalue_chain`, with element-size scaling and local-array decay.
   - Added 8-deep explicit re-entrant expression (`act4c_expr_frame_*`) and call (`act4c_call_frame_*`) frames for nested calls/sub-expressions, unlimited `else if` chains, function pointers (global/local/param declarations, assignments, reachability, `_act4_arg0..7` + `LINK R2, R0` indirect calls, and callability/arity validation), complete inline `asm { ... }`, runtime `trap(vec[, data])` with 0–255 validation, `@ trap(N)` ISRs + 16-word Direct Stride Vector Table (`0x0100–0x01FF`), `.align` label safety, and host-compatible `FILE:line:col:` diagnostics.
   - **Verified:** `make os-build` PASS (`ACT4C.PRG` = `62,126 B`, `_act4_bss_end = 0xEE7C` with `3,203` words headroom below `ASP`), `os_resident_compiler_stage4_smoke` **PASS** (`9/9` resident == host + `4/4` negative diagnostics), `os_resident_compiler_array_smoke` **PASS** (`31/31` resident == host).
@@ -137,13 +137,15 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track K: FP16 + HW-Math Language Integration in ACT4
 *Goal: Make the Track G.3 IEEE-754 binary16 hardware FPU (`CPU_CAPS.b4`, MMIO `0x0030–0x0034`) and 1-DSP Math Accelerator effortless to use from ACT4.*
 
-- [ ] **K.1 First-Class `f16` Type, Float Literals & `--hw-fpu` Lowering in `tools/act4c.py`**
-  - Add `f16` 16-bit floating-point type and float literal parsing (`3.14`, `-0.5`, `1.0e-2` encoded to exact IEEE-754 binary16 hex constants at compile time) to `tools/act4c.py`.
-  - Lower `+`, `-`, `*`, `/`, unary `-`, comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`), `f16_sqrt()`, `f16_abs()`, `f16_min()`, `f16_max()`, and explicit `u16 ↔ f16` conversions (`itof`, `utof`, `ftoi`, `ftou`) directly onto `Fpu16Accelerator` (`0x0030–0x0034`) when `--hw-fpu` is enabled, with an automatic `CPU_CAPS.b4` startup guard (mirroring `--hw-math` / `CPU_CAPS.b3`).
-  - Provide an optional compact software-emulation fallback (`lib/fp16_soft.a4`) for cores built without `enableFpu: true`.
-- [ ] **K.2 End-to-End FP16 Verification & Live FPGA Demos**
-  - Add `tools/test_fp16.py` (`make test-fp16`) verifying bit-exact `f16` arithmetic, subnormals, NaN/Inf, conversions, and `CPU_CAPS.b4` guard across both `tools/mr4sim.py --enable-fpu` and ROHD `CpuCore(enableFpu: true)` co-simulation.
-  - Build and benchmark live ACT4 FP16 demos (`mr4src/act4/apps/mandel_f16.a4` ASCII/ANSI Mandelbrot renderer + `mr4src/act4/apps/dot_f16.a4` multi-core FP16 vector/matrix demo) on Colorlight 5A-75B (`CL5_ENABLE_FPU=1`) and ULX3S-85F (`ULX3S_ENABLE_FPU=1`).
+- [x] **K.1 First-Class `f16` Type, Float Literals & `--hw-fpu` Lowering in `tools/act4c.py`**
+  - Added first-class `f16` 16-bit IEEE-754 binary16 primitive type (`const f16`, scalars, pointers, arrays, struct fields, params/returns, `sizeof(f16) == 1`) and compile-time float literal encoding (`3.14`, `-0.5`, `1.0e-2`, `65504.0`, `1.0e6` -> exact RNE binary16 hex constants) to `tools/act4c.py`.
+  - Lowered `+`, `-`, `*`, `/`, unary `-`, compound assignments (`+=`, `-=`, `*=`, `/=`), NaN-safe IEEE-754 comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=` in both branches and value expressions), `f16_sqrt()`, `f16_abs()`, `f16_min()`, `f16_max()`, `f16_flags()`, `f16_clear_flags()`, `f16_bits()`, `f16_from_bits()`, and `itof()`/`utof()`/`ftoi()`/`ftou()` directly onto `Fpu16Accelerator` (`0x0030–0x0034`) when `--hw-fpu` is enabled, with an automatic `_act4_require_hw_fpu` (`CPU_CAPS.b4 = 0x0010`) startup guard and `-O1` optimizer helper specs.
+  - Built compact IEEE-754 bit-exact software-emulation fallback `lib/fp16_soft.a4` (auto-dispatched by `tools/act4c.py` when compiled without `--hw-fpu`, matching hardware results and all 5 sticky flags bit-for-bit).
+- [x] **K.2 End-to-End FP16 Verification & Live FPGA Demos**
+  - Added `tools/test_fp16.py` (`make test-fp16`) and native `f16` + `--hw-fpu` ROHD co-simulation in `hdl/mr4/test/fpu16_accelerator_test.dart` (**5/5 PASS** across `mr4sim --enable-fpu`, `-O0` vs `-O1`, `lib/fp16_soft.a4` 100% bit-exact parity, `CPU_CAPS.b4` startup guard, live demos, and ROHD `CpuCore(enableFpu: true)` RTL co-sim).
+  - Built live ACT4 FP16 demos `mr4src/act4/apps/mandel_f16.a4` (48×24 ASCII Mandelbrot renderer, `inside=278`, `9.71M` cycles = `~7.4 FPS` @ `72 MHz`) and `mr4src/act4/apps/dot_f16.a4` (4-core CSP parallel FP16 dot-product + `f16_sqrt`, `DOT=58 SQRT=8 HEX=5340`), wired `--hw-fpu` auto-forwarding into `Makefile` (`CL5_ENABLE_FPU=1` / `ULX3S_ENABLE_FPU=1`), and closed both ECP5 FPGA bitstreams cleanly:
+    - **Colorlight 5A-75B (`ECP5-25F`, `CL5_ENABLE_FPU=1`, `mandel_f16.a4`):** `2,105 LUT4`, `773 TRELLIS_FF`, `4 DPR16X4`, `4 DP16KD`, `0 IOLOGIC`, **`85.38 MHz`** (`PASS` at `72 MHz`).
+    - **ULX3S-85F (`ECP5-85F`, `4-Core`, `ULX3S_ENABLE_FPU=1`, `dot_f16.a4`):** `9,219 LUT4`, `3,430 TRELLIS_FF`, `32 DPR16X4`, `16 DP16KD`, `0 IOLOGIC`, **`76.41 MHz`** (`PASS` at `72 MHz`).
 
 ---
 

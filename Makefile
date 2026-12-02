@@ -207,7 +207,7 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-act4c-opt test-csp test-xi test-asm sim debug \
+        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-xi test-asm sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
@@ -373,6 +373,11 @@ test-csp:
 	@$(PYTHON) tools/test_csp.py
 	@$(DOT_CLEAN_CMD)
 
+test-fp16:
+	@echo "==> Running ACT4 Native FP16 (f16 + --hw-fpu + fp16_soft) test suite (Track K)..."
+	@$(PYTHON) tools/test_fp16.py
+	@$(DOT_CLEAN_CMD)
+
 test-xi:
 	@echo "==> Running Track H.1 xi + /WORK + BOOT.DO + cwd prompt test suite..."
 	@$(PYTHON) tools/test_xi.py
@@ -401,7 +406,7 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 	@echo "==> Building $(ULX3S_PROGRAM) for ULX3S-85F block RAM..."
 	@case "$(ULX3S_PROGRAM)" in \
 		*.a4) \
-			$(ACT4C) -I "$(dir $(ULX3S_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_PROGRAM)" -o "$(ULX3S_BLD)/program.asm" && \
+			$(ACT4C) $(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(ULX3S_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_PROGRAM)" -o "$(ULX3S_BLD)/program.asm" && \
 			$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_BLD)/program.asm" --hex -o "$(ULX3S_BLD)/system_image.hex" -l "$(ULX3S_BLD)/program.lst" ;; \
 		*) \
 			$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_PROGRAM)" --hex -o "$(ULX3S_BLD)/system_image.hex" -l "$(ULX3S_BLD)/program.lst" ;; \
@@ -410,7 +415,7 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 		echo "==> Building worker $(ULX3S_WORKER_PROGRAM) for worker cores 1..N-1..."; \
 		case "$(ULX3S_WORKER_PROGRAM)" in \
 			*.a4) \
-				$(ACT4C) -I "$(dir $(ULX3S_WORKER_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_WORKER_PROGRAM)" -o "$(ULX3S_BLD)/worker.asm" && \
+				$(ACT4C) $(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(ULX3S_WORKER_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_WORKER_PROGRAM)" -o "$(ULX3S_BLD)/worker.asm" && \
 				$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_BLD)/worker.asm" --hex -o "$(ULX3S_BLD)/worker_image.hex" -l "$(ULX3S_BLD)/worker.lst" ;; \
 			*) \
 				$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_WORKER_PROGRAM)" --hex -o "$(ULX3S_BLD)/worker_image.hex" -l "$(ULX3S_BLD)/worker.lst" ;; \
@@ -586,7 +591,7 @@ generate-cl5: setup | $(CL5_BLD)
 	@echo "==> Building $(CL5_PROGRAM) for Colorlight 5A-75B rev 8.0 block RAM..."
 	@case "$(CL5_PROGRAM)" in \
 		*.a4) \
-			$(ACT4C) -I "$(dir $(CL5_PROGRAM))" -I $(LIB_DIR) "$(CL5_PROGRAM)" -o "$(CL5_BLD)/program.asm" && \
+			$(ACT4C) $(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(CL5_PROGRAM))" -I $(LIB_DIR) "$(CL5_PROGRAM)" -o "$(CL5_BLD)/program.asm" && \
 			$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/program.asm" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
 		*) \
 			$(MR4ASM) -I $(LIB_DIR) "$(CL5_PROGRAM)" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
@@ -595,7 +600,7 @@ generate-cl5: setup | $(CL5_BLD)
 		echo "==> Building worker $(CL5_WORKER_PROGRAM) for worker cores 1..N-1..."; \
 		case "$(CL5_WORKER_PROGRAM)" in \
 			*.a4) \
-				$(ACT4C) -I "$(dir $(CL5_WORKER_PROGRAM))" -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" -o "$(CL5_BLD)/worker.asm" && \
+				$(ACT4C) $(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(CL5_WORKER_PROGRAM))" -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" -o "$(CL5_BLD)/worker.asm" && \
 				$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/worker.asm" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \
 			*) \
 				$(MR4ASM) -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \

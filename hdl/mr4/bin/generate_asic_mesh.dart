@@ -28,6 +28,7 @@ void main(List<String> args) async {
   var meshCols = 4;
   var meshRows = 4;
   var torus = false;
+  var pipelineRouter = false;
   var nocFifoDepth = 16;
   var topName = 'mr4_mesh16_top';
   int? uartDivisor;
@@ -63,6 +64,8 @@ void main(List<String> args) async {
       meshRows = int.tryParse(args[++i]) ?? meshRows;
     } else if (args[i] == '--torus') {
       torus = true;
+    } else if (args[i] == '--pipeline-router') {
+      pipelineRouter = true;
     } else if (args[i] == '--noc-fifo-depth' && i + 1 < args.length) {
       nocFifoDepth = int.tryParse(args[++i]) ?? nocFifoDepth;
     } else if (args[i] == '--top-name' && i + 1 < args.length) {
@@ -157,6 +160,7 @@ void main(List<String> args) async {
     '${enableFpu ? ', fpu=fp16' : ''}'
     '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''}'
+    '${pipelineRouter ? ', router=2stage' : ''}'
     '${uartDivisor != null ? ', uartDiv=$uartDivisor' : ''})...',
   );
 
@@ -198,6 +202,7 @@ void main(List<String> args) async {
     meshCols: meshCols,
     meshRows: meshRows,
     torus: torus,
+    pipelineRouter: pipelineRouter,
     nocFifoDepth: nocFifoDepth,
     config: tileCfg,
     uartDivisor: uartDivisor,
@@ -215,6 +220,7 @@ void main(List<String> args) async {
     meshCols: meshCols,
     meshRows: meshRows,
     torus: torus,
+    pipelineRouter: pipelineRouter,
     nocFifoDepth: nocFifoDepth,
     tileConfig: tileCfg,
     uartDivisor: uartDivisor,
@@ -234,6 +240,7 @@ void main(List<String> args) async {
     meshCols: meshCols,
     meshRows: meshRows,
     torus: torus,
+    pipelineRouter: pipelineRouter,
     nocFifoDepth: nocFifoDepth,
     tileConfig: tileCfg,
     uartDivisor: uartDivisor,

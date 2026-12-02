@@ -26,6 +26,7 @@ class Mr4MeshRouter extends Module {
   final int yWidth;
   final int coreIdWidth;
   final bool torus;
+  final bool pipelineRouter;
 
   static bool _isPow2(int n) => n >= 2 && (n & (n - 1)) == 0;
 
@@ -72,6 +73,7 @@ class Mr4MeshRouter extends Module {
     this.meshCols = 4,
     this.meshRows = 4,
     this.torus = false,
+    this.pipelineRouter = false,
     super.name = 'mr4_mesh_router',
   })  : xWidth = coordWidth(meshCols),
         yWidth = coordWidth(meshRows),
@@ -150,8 +152,11 @@ class Mr4MeshRouter extends Module {
     }
 
     // 1. Elastic 2-slot registered input buffers on all 4 external ports (N/S/E/W)
-    //    Guarantees zero combinational feed-through across tile boundaries!
-    final bufOutReady = List.generate(4, (d) => Logic(name: 'buf_out_ready_${dirNames[d]}'));
+    //    (plus Local port L when pipelineRouter=true, decoupling NocRouterNi's
+    //    netOutReady from the 22-gate arbiter path -> cuts tile depth in half!).
+    final bufCount = pipelineRouter ? 5 : 4;
+    final bufOutReady = List.generate(
+        bufCount, (d) => Logic(name: 'buf_out_ready_${dirNames[d]}'));
     final bufV = <Logic>[];
     final bufT = <Logic>[];
     final bufSc = <Logic>[];
@@ -179,12 +184,33 @@ class Mr4MeshRouter extends Module {
       bufP.add(hop.output('outPayload'));
     }
 
+    if (pipelineRouter) {
+      final hopL = RegisteredNocHop(
+        clk: clk,
+        reset: reset,
+        inValid: lV,
+        inType: lT,
+        inSrcCore: tileId,
+        inDstCore: lDc,
+        inPayload: lP,
+        coreIdWidth: coreIdWidth,
+        outReady: bufOutReady[4],
+        name: 'in_buf_l',
+      );
+      inReadyOut[4] <= hopL.output('inReady'); // Strictly ~skidValidQ (FF Q!)
+      bufV.add(hopL.output('outValid'));
+      bufT.add(hopL.output('outType'));
+      bufSc.add(hopL.output('outSrcCore'));
+      bufDc.add(hopL.output('outDstCore'));
+      bufP.add(hopL.output('outPayload'));
+    }
+
     // Unified 5-input stream array: 0=N, 1=S, 2=E, 3=W, 4=L
-    final srcV = [...bufV, lV];
-    final srcT = [...bufT, lT];
-    final srcSc = [...bufSc, tileId];
-    final srcDc = [...bufDc, lDc];
-    final srcP = [...bufP, lP];
+    final srcV = pipelineRouter ? bufV : [...bufV, lV];
+    final srcT = pipelineRouter ? bufT : [...bufT, lT];
+    final srcSc = pipelineRouter ? bufSc : [...bufSc, tileId];
+    final srcDc = pipelineRouter ? bufDc : [...bufDc, lDc];
+    final srcP = pipelineRouter ? bufP : [...bufP, lP];
 
     // 2. XY Route Decode per input port (purely from registered head-of-line dst!)
     final myX = tileId.slice(xWidth - 1, 0);
@@ -275,14 +301,6 @@ class Mr4MeshRouter extends Module {
         ]),
       ]);
 
-      Sequential(clk, reset: reset, resetValues: {
-        rrPtr: 0,
-      }, [
-        If(anyReq & outReady[outIdx], then: [
-          rrPtr < nextPtr,
-        ]),
-      ]);
-
       // Output payload/header mux (depends strictly on internal FFs, NEVER outReady!)
       final selT = Logic(name: 'out_t_${dirNames[outIdx]}');
       final selSc = Logic(name: 'out_sc_${dirNames[outIdx]}', width: coreIdWidth);
@@ -311,23 +329,61 @@ class Mr4MeshRouter extends Module {
         ]),
       ]);
 
-      outValidOut[outIdx] <= anyReq;
-      outTypeOut[outIdx] <= selT;
-      outSrcOut[outIdx] <= selSc;
-      outDstOut[outIdx] <= selDc;
-      outPayloadOut[outIdx] <= selP;
+      // Track I.4: Optional 2-stage output-registered elastic pipeline (`SW_ALLOC/XBAR -> OUT_BUF`)
+      // Cuts inter-tile forward & backward logic to ZERO gates (FF Q -> wire -> FF D)
+      // and isolates external outReady from the arbiter/crossbar while sustaining 1.0 flit/cyc!
+      final Logic arbReady;
+      if (pipelineRouter) {
+        final outBuf = RegisteredNocHop(
+          clk: clk,
+          reset: reset,
+          inValid: anyReq,
+          inType: selT,
+          inSrcCore: selSc,
+          inDstCore: selDc,
+          inPayload: selP,
+          coreIdWidth: coreIdWidth,
+          outReady: outReady[outIdx],
+          name: 'out_buf_${dirNames[outIdx]}',
+        );
+        arbReady = outBuf.output('inReady'); // Strictly ~skidValidQ (local FF Q!)
+        outValidOut[outIdx] <= outBuf.output('outValid');
+        outTypeOut[outIdx] <= outBuf.output('outType');
+        outSrcOut[outIdx] <= outBuf.output('outSrcCore');
+        outDstOut[outIdx] <= outBuf.output('outDstCore');
+        outPayloadOut[outIdx] <= outBuf.output('outPayload');
+      } else {
+        arbReady = outReady[outIdx];
+        outValidOut[outIdx] <= anyReq;
+        outTypeOut[outIdx] <= selT;
+        outSrcOut[outIdx] <= selSc;
+        outDstOut[outIdx] <= selDc;
+        outPayloadOut[outIdx] <= selP;
+      }
+
+      Sequential(clk, reset: reset, resetValues: {
+        rrPtr: 0,
+      }, [
+        If(anyReq & arbReady, then: [
+          rrPtr < nextPtr,
+        ]),
+      ]);
 
       // Feed granted-and-ready consume pulse back to each candidate input buffer
       for (var c = 0; c < k; c++) {
-        inputConsumedTerms[cands[c]].add(grants[c] & outReady[outIdx]);
+        inputConsumedTerms[cands[c]].add(grants[c] & arbReady);
       }
     }
 
-    // Wire consumed pulses back to the 4 external input buffers and Local NI
+    // Wire consumed pulses back to input buffers (and Local NI if unpipelined)
     for (var d = 0; d < 4; d++) {
       bufOutReady[d] <= inputConsumedTerms[d].reduce((a, b) => a | b);
     }
-    inReadyOut[4] <= inputConsumedTerms[4].reduce((a, b) => a | b);
+    if (pipelineRouter) {
+      bufOutReady[4] <= inputConsumedTerms[4].reduce((a, b) => a | b);
+    } else {
+      inReadyOut[4] <= inputConsumedTerms[4].reduce((a, b) => a | b);
+    }
   }
 
   /// Generates a combinational one-hot round-robin grant vector of length `reqs.length`.

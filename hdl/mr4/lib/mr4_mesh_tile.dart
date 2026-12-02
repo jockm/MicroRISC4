@@ -34,6 +34,7 @@ class Mr4MeshTile extends Module {
   final int nocFifoDepth;
   final int uartDivisor;
   final bool torus;
+  final bool pipelineRouter;
 
   Mr4MeshTile({
     required Logic clk,
@@ -71,6 +72,7 @@ class Mr4MeshTile extends Module {
     this.meshCols = 4,
     this.meshRows = 4,
     this.torus = false,
+    this.pipelineRouter = false,
     this.nocFifoDepth = 16,
     CpuConfig? config,
     int? uartDivisor,
@@ -320,6 +322,7 @@ class Mr4MeshTile extends Module {
       meshCols: meshCols,
       meshRows: meshRows,
       torus: torus,
+      pipelineRouter: pipelineRouter,
       name: 'mesh_router',
     );
 
@@ -613,6 +616,7 @@ class Mr4MeshCluster extends Module {
   final int numTiles;
   final int coreIdWidth;
   final bool torus;
+  final bool pipelineRouter;
   final bool useTileBlackbox;
   final List<Mr4MeshTile> tiles = [];
 
@@ -623,6 +627,7 @@ class Mr4MeshCluster extends Module {
     this.meshCols = 4,
     this.meshRows = 4,
     this.torus = false,
+    this.pipelineRouter = false,
     int nocFifoDepth = 16,
     CpuConfig? tileConfig,
     int? uartDivisor,
@@ -811,6 +816,7 @@ class Mr4MeshCluster extends Module {
             meshCols: meshCols,
             meshRows: meshRows,
             torus: torus,
+            pipelineRouter: pipelineRouter,
             nocFifoDepth: nocFifoDepth,
             config: tileConfig,
             uartDivisor: uartDivisor,

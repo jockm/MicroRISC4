@@ -91,10 +91,19 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
     - **L0 Loop Buffer Benchmark (48-iter loop, 7-stage + BTB-16, 2-bank):** `sramDiv=1` = `270` cycles (`1.00×`), **`sramDiv=3` = `306` cycles (`1.13×` cycles → `2.65×` real throughput @ `3×` clk!)**, **`sramDiv=4` = `326` cycles (`1.21×` cycles → `3.31×` real throughput @ `4×` clk!)**.
     - **Yosys Structural & Depth Preflight:** `make orfs-preflight` (**12/12** PASS), `make asic-sram-check` (`ihp-sg13g2`, `sramDiv=3`, `2× RM_IHPSG13_1P_1024x16_c2_bm_bist`: PASS, zero FPGA primitives), balanced `cmos2` gate depth = **`21` gates** (down from `44` in Phase 3; pre-registered `portBIsMmioQ` + outermost 1-MUX2 `ramPortAStall` clears `port_a_addr` off the critical path).
     - **4-State Dirty-`0xDEAD` Hard-SRAM Sims (`iverilog`/`vvp`, `-DSYNTHESIS`):** `ihp-sg13g2` `sramDiv=3` (**PASS 2/2**), `ihp-sg13g2` `sramDiv=4` (**PASS 2/2**), and `asap7` `sramDiv=2` (**PASS 2/2**).
-    - **OpenROAD 130 nm Hard-SRAM Result (`0` DRC, `6_final_lec` PASS):** **`ihp-sg13g2` (`2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`) = `481.46 MHz`** (`2.08 ns`, `0.412 mm²`, `112 mW` — **`+141%` / `2.41×`** over Phase 3's `199.71 MHz` ceiling!); *I.3c removes stray sync-reset from `m_data_q`/`m_data_inv_q` (pure `$_DFF_P_`) + adds `set_dont_touch` on `sram_clk` for ASAP7 `sramDiv=2` to push past **`500+ MHz` @ 130 nm** and **`3.5–4.0+ GHz` @ 7 nm***.
-- [ ] **I.4 2-Stage Pipelined 5-Port Mesh Router (`SW_ALLOC → XBAR`)**
-  - Add an optional `pipelineRouter: true` mode in `hdl/mr4/lib/mesh_router.dart` splitting XY route/arbitration (`SW_ALLOC`) from the 5-port crossbar mux (`XBAR`) to cut the 7 nm mesh tile critical path (`1.64 GHz → 2.2+ GHz`) and inter-tile link timing (`911 MHz → 1.5–2.0 GHz`) while keeping `Mr4MeshRouter` 100% deadlock-free.
-  - Verify in `mesh_noc_test.dart`, Verilator 4×4 Mesh/Torus, and 7 nm ASAP7 hierarchical ORFS (`mr4_mesh_tile_asap7` + `mr4_mesh16_top_asap7`).
+    - **OpenROAD Hard-SRAM Silicon Results (`0` DRC, `6_final_lec` PASS):**
+      - **IHP 130 nm (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`):** **`481.46 MHz`** (`2.08 ns`, `0.412 mm²`, `112 mW` — **`+141%` / `2.41×`** over Phase 3's `199.71 MHz` ceiling! *I.3c removes stray sync-reset from `m_data_q`/`m_data_inv_q` → pure `$_DFF_P_` to push past `500+ MHz` on the next IHP Docker run*).
+      - **ASAP7 7 nm (`asap7` RVt + `fakeram7_2048x39`, `sramDiv=2`):** **`3.148 GHz`** (`317.63 ps`, `0.0053 mm²`, **`28.7 mW`** [down from `33.4 mW`], `1.15%` VDD IR drop, `0` DRC, `6_final_lec` PASS — **`u_sram` 100% off critical path**!).
+- [x] **I.4 2-Stage Pipelined 5-Port Mesh Router (`SW_ALLOC → XBAR`)**
+  - Added optional `pipelineRouter: true` mode in `hdl/mr4/lib/mesh_router.dart`, wired end-to-end through `Mr4MeshTile`, `Mr4MeshCluster` (`hdl/mr4/lib/mr4_mesh_tile.dart`), `hdl/mr4/bin/generate_asic_mesh.dart` (`--pipeline-router`), and `Makefile` (`ASIC_MESH_PIPELINE_ROUTER=1`).
+  - **2-Stage Decoupled Output & Local-Injection Elastic Buffers:**
+    - Inserts 2-slot elastic `RegisteredNocHop` output stages (`out_buf_n/s/e/w/l`) on all 5 output ports so **all 216 tile perimeter outputs are pure FF `Q` pins (`0` combinational gates on inter-tile links)** and external downstream `ready` never enters the arbiter/crossbar.
+    - Inserts 2-slot elastic `RegisteredNocHop` local-injection buffer (`in_buf_l`) on Local port 4 so `noc_ni.netOutReady` (`l_in_ready = ~skidValidQ`) is completely decoupled from the 5-port arbiter while keeping XY routing 100% deadlock-free.
+  - **Verified:**
+    - **Yosys combinational gate depth (`mr4_mesh_tile`, `7-stage + BTB-16 + pipelineRouter`, balanced `cmos2`):** dropped **`42 → 30` gates**, removing **`Mr4MeshRouter` 100% from the tile critical path** with `0` gates on tile-to-tile perimeter wires.
+    - **ROHD Test Suite (`make test-rohd`):** **90/90 PASS** (including **9/9** in `hdl/mr4/test/mesh_noc_test.dart`: 4×4 Mesh diagonal + 8-stream bisection under backpressure, 4×4 Torus wrap-around, and 7-stage `Mr4MeshTile(pipelineRouter: true)` SV emission).
+    - **16-Core Verilator Full-Chip Sims (`ASIC_PIPELINE_DEPTH=7 ASIC_BTB_ENTRIES=16 ASIC_MESH_PIPELINE_ROUTER=1`):** 4×4 **Mesh** **PASS 3/3** (`0.162 s`) and 4×4 **Torus** **PASS 3/3** (`0.147 s`) — cold boot `MR4 TILE0 OK`, 16-tile Trap-14 sweep `RING PASS`, interactive echo `MESH`.
+    - **ASIC & ORFS Preflight:** `make asic-mesh-check` PASS (`216` `IO_CONSTRAINTS` pins + `16` `96×215 um` macro placements verified, `0` FPGA primitives) and `make orfs-preflight` **12/12 PASS** (`0` errors, `0` warnings) — ready for 7 nm ASAP7 hierarchical Docker closure (`asap7-mesh-tile-flow` + `asap7-mesh16-flow`).
 
 ---
 

@@ -189,6 +189,7 @@ ASIC_MESH_TOP          ?= mr4_mesh16_top
 ASIC_MESH_COLS         ?= 4
 ASIC_MESH_ROWS         ?= 4
 ASIC_MESH_TORUS        ?= 0
+ASIC_MESH_PIPELINE_ROUTER ?= 0
 
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
@@ -1430,6 +1431,7 @@ generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
 		--mesh-cols "$(ASIC_MESH_COLS)" \
 		--mesh-rows "$(ASIC_MESH_ROWS)" \
 		$(if $(filter 1,$(ASIC_MESH_TORUS)),--torus,) \
+		$(if $(filter 1,$(ASIC_MESH_PIPELINE_ROUTER)),--pipeline-router,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
 		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \

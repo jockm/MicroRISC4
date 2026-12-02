@@ -22,6 +22,7 @@ class _MeshFabric4x4 extends Module {
   final int cols = 4;
   final int rows = 4;
   final bool torus;
+  final bool pipelineRouter;
 
   late final List<Logic> lInValid;
   late final List<Logic> lInType;
@@ -36,8 +37,12 @@ class _MeshFabric4x4 extends Module {
   late final List<Logic> lOutDst;
   late final List<Logic> lOutPayload;
 
-  _MeshFabric4x4(Logic clk, Logic reset, {this.torus = false})
-      : super(name: torus ? 'torus_fabric_4x4' : 'mesh_fabric_4x4') {
+  _MeshFabric4x4(
+    Logic clk,
+    Logic reset, {
+    this.torus = false,
+    this.pipelineRouter = false,
+  }) : super(name: torus ? 'torus_fabric_4x4' : 'mesh_fabric_4x4') {
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
 
@@ -139,6 +144,7 @@ class _MeshFabric4x4 extends Module {
           meshCols: cols,
           meshRows: rows,
           torus: torus,
+          pipelineRouter: pipelineRouter,
           name: 'rtr_${x}_$y',
         );
 
@@ -590,6 +596,212 @@ void main() {
       expect(sv.contains('fakeram7_2048x39'), isTrue);
       expect(sv.contains('EHXPLLL'), isFalse);
       expect(sv.contains(r'$readmemh'), isFalse);
+    });
+  });
+
+  group('Pipelined 2-Stage 5-Port Mesh Router (Track I.4)', () {
+    test(
+        '4x4 2D Mesh (pipelineRouter=true): diagonal hop, 8-stream bisection & lossless backpressure',
+        () async {
+      await Simulator.reset();
+      final clk = SimpleClockGenerator(10).clk;
+      final reset = Logic(name: 'reset');
+      final dut = _MeshFabric4x4(clk, reset, torus: false, pipelineRouter: true);
+      await dut.build();
+
+      reset.put(1);
+      for (var i = 0; i < 16; i++) {
+        dut.lInValid[i].put(0);
+        dut.lInType[i].put(0);
+        dut.lInDst[i].put(0);
+        dut.lInPayload[i].put(0);
+        dut.lOutReady[i].put(1);
+      }
+
+      unawaited(Simulator.run());
+      try {
+        Future<void> tick() async {
+          await clk.nextPosedge;
+          await Simulator.postTick.first;
+        }
+
+        await tick();
+        await tick();
+        reset.put(0);
+        await tick();
+
+        // 1. Corner-to-corner (0,0) -> (3,3): 6 inter-tile hops + local out_buf
+        dut.lInValid[0].put(1);
+        dut.lInDst[0].put(15);
+        dut.lInPayload[0].put(0xBEEF);
+        var arrived = false;
+        for (var c = 1; c <= 20; c++) {
+          await tick();
+          dut.lInValid[0].put(0);
+          if (dut.lOutValid[15].value.toInt() == 1) {
+            expect(dut.lOutSrc[15].value.toInt(), equals(0));
+            expect(dut.lOutPayload[15].value.toInt(), equals(0xBEEF));
+            arrived = true;
+            break;
+          }
+        }
+        expect(arrived, isTrue, reason: 'Corner-to-corner packet must arrive');
+        await tick(); // Consume 0xBEEF from tile 15 out_buf before bisection test
+
+        // 2. 8-stream simultaneous bisection + intermittent backpressure:
+        //    Each row y=0..3 sends 4 packets East (0,y)->(3,y) AND 4 packets West (3,y)->(0,y)
+        //    = 32 total packets crossing the vertical bisection concurrently!
+        final sentE = List.filled(4, 0);
+        final sentW = List.filled(4, 0);
+        final rxE = List.generate(4, (_) => <int>[]);
+        final rxW = List.generate(4, (_) => <int>[]);
+
+        for (var c = 0; c < 48; c++) {
+          // Stall receivers every 4th cycle to stress elastic skid buffers
+          final rdy = (c % 4 == 2) ? 0 : 1;
+          for (var i = 0; i < 16; i++) {
+            dut.lOutReady[i].put(rdy);
+            dut.lInValid[i].put(0);
+          }
+          for (var y = 0; y < 4; y++) {
+            final srcE = y * 4 + 0;
+            final dstE = y * 4 + 3;
+            if (sentE[y] < 4) {
+              dut.lInValid[srcE].put(1);
+              dut.lInDst[srcE].put(dstE);
+              dut.lInPayload[srcE].put(0xE000 | (y << 4) | sentE[y]);
+            }
+            final srcW = y * 4 + 3;
+            final dstW = y * 4 + 0;
+            if (sentW[y] < 4) {
+              dut.lInValid[srcW].put(1);
+              dut.lInDst[srcW].put(dstW);
+              dut.lInPayload[srcW].put(0x5000 | (y << 4) | sentW[y]);
+            }
+          }
+          // Sample handshake right before clock edge
+          final fireE = [
+            for (var y = 0; y < 4; y++)
+              sentE[y] < 4 && dut.lInReady[y * 4 + 0].value.toInt() == 1
+          ];
+          final fireW = [
+            for (var y = 0; y < 4; y++)
+              sentW[y] < 4 && dut.lInReady[y * 4 + 3].value.toInt() == 1
+          ];
+          final capE = [
+            for (var y = 0; y < 4; y++)
+              (rdy == 1 && dut.lOutValid[y * 4 + 3].value.toInt() == 1)
+                  ? dut.lOutPayload[y * 4 + 3].value.toInt()
+                  : -1
+          ];
+          final capW = [
+            for (var y = 0; y < 4; y++)
+              (rdy == 1 && dut.lOutValid[y * 4 + 0].value.toInt() == 1)
+                  ? dut.lOutPayload[y * 4 + 0].value.toInt()
+                  : -1
+          ];
+          await tick();
+          for (var y = 0; y < 4; y++) {
+            if (fireE[y]) sentE[y]++;
+            if (fireW[y]) sentW[y]++;
+            if (capE[y] >= 0) rxE[y].add(capE[y]);
+            if (capW[y] >= 0) rxW[y].add(capW[y]);
+          }
+        }
+
+        for (var y = 0; y < 4; y++) {
+          expect(rxE[y], equals([for (var k = 0; k < 4; k++) 0xE000 | (y << 4) | k]));
+          expect(rxW[y], equals([for (var k = 0; k < 4; k++) 0x5000 | (y << 4) | k]));
+        }
+      } finally {
+        await Simulator.endSimulation();
+      }
+    });
+
+    test('4x4 2D Torus (pipelineRouter=true): wrap-around shortest path',
+        () async {
+      await Simulator.reset();
+      final clk = SimpleClockGenerator(10).clk;
+      final reset = Logic(name: 'reset');
+      final dut = _MeshFabric4x4(clk, reset, torus: true, pipelineRouter: true);
+      await dut.build();
+
+      reset.put(1);
+      for (var i = 0; i < 16; i++) {
+        dut.lInValid[i].put(0);
+        dut.lInType[i].put(0);
+        dut.lInDst[i].put(0);
+        dut.lInPayload[i].put(0);
+        dut.lOutReady[i].put(1);
+      }
+
+      unawaited(Simulator.run());
+      try {
+        Future<void> tick() async {
+          await clk.nextPosedge;
+          await Simulator.postTick.first;
+        }
+
+        await tick();
+        await tick();
+        reset.put(0);
+        await tick();
+
+        // (0,0) -> (3,3) wraps West then North (2 hops!)
+        dut.lInValid[0].put(1);
+        dut.lInDst[0].put(15);
+        dut.lInPayload[0].put(0x7091);
+        var arrived = false;
+        for (var c = 1; c <= 12; c++) {
+          await tick();
+          dut.lInValid[0].put(0);
+          if (dut.lOutValid[15].value.toInt() == 1) {
+            expect(dut.lOutPayload[15].value.toInt(), equals(0x7091));
+            arrived = true;
+            break;
+          }
+        }
+        expect(arrived, isTrue);
+      } finally {
+        await Simulator.endSimulation();
+      }
+    });
+
+    test('Pipelined 7-stage Mr4MeshTile emits out_buf_* and zero FPGA primitives',
+        () async {
+      final tile = Mr4MeshTile(
+        clk: Logic(name: 'clk'),
+        rstN: Logic(name: 'rst_n'),
+        tileId: Logic(name: 'tile_id', width: 4),
+        uartRxd: Logic(name: 'uart_rxd'),
+        nInValid: Logic(), nInType: Logic(), nInSrc: Logic(width: 4), nInDst: Logic(width: 4), nInPayload: Logic(width: 16), nOutReady: Logic(),
+        sInValid: Logic(), sInType: Logic(), sInSrc: Logic(width: 4), sInDst: Logic(width: 4), sInPayload: Logic(width: 16), sOutReady: Logic(),
+        eInValid: Logic(), eInType: Logic(), eInSrc: Logic(width: 4), eInDst: Logic(width: 4), eInPayload: Logic(width: 16), eOutReady: Logic(),
+        wInValid: Logic(), wInType: Logic(), wInSrc: Logic(width: 4), wInDst: Logic(width: 4), wInPayload: Logic(width: 16), wOutReady: Logic(),
+        meshCols: 4,
+        meshRows: 4,
+        pipelineRouter: true,
+        config: const CpuConfig(
+          memoryTarget: MemoryTarget.asicSram1p,
+          sramPdk: SramPdk.fakeram7,
+          pipelineDepth: 7,
+          btbEntries: 16,
+          memWords: 2048,
+          memReadLatency: 2,
+          clkFreqMhz: 2500,
+        ),
+      );
+      await tile.build();
+      final sv = tile.generateSynth();
+      expect(sv, contains('module mr4_mesh_tile'));
+      expect(sv, contains('out_buf_n'));
+      expect(sv, contains('out_buf_s'));
+      expect(sv, contains('out_buf_e'));
+      expect(sv, contains('out_buf_w'));
+      expect(sv, contains('out_buf_l'));
+      expect(sv, contains('fakeram7_2048x39'));
+      expect(sv, isNot(contains('EHXPLLL')));
+      expect(sv, isNot(contains(r'$readmemh')));
     });
   });
 }

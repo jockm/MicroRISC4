@@ -351,14 +351,32 @@ compile-time diagnostic coverage.
 
 ### Stage 5: Code-generation and command-line parity
 
-- Match startup/vector generation and the `--org` and `--nopreamble` modes.
-- Match BSS zeroing, runtime helper use, dead-function elimination, and
-  `--hw-math` behavior.
-- Match output path defaults, import search ordering, and error exit behavior.
-- Compare host and resident outputs across the complete fixture corpus.
+**Status: Complete.** The resident compiler supports CLI flags (`-o <out>`,
+`-I <dir>` up to 4 include directories, `--org <addr>`, `--nopreamble`,
+`--preamble`, `--hw-math`, and default `<stem>.ASM` output when flags are
+supplied), matches host startup/vector generation, BSS zeroing, dead-function
+elimination, `--hw-math` MMIO `0x0010–0x0016` lowering + `CPU_CAPS.b3`
+startup guard, and Phase 3 CSP primitives (`chan`, `mbox`, `send`, `recv`,
+`spawn`, `select` with lazy `_ACT4_CSP_*` helper emission). Emitted `.include`
+directives use double quotes (`"common.inc"`, `"M4R_LIB.asm"`), and safe
+single-atom expression and compact `0`/`1`/`0xFFFF` lowering keep output
+compact.
 
-**Exit criteria:** no unexplained semantic, binary, or runtime differences
-remain in the selected compatibility corpus.
+- [x] Match startup/vector generation and the `--org` and `--nopreamble`/`--preamble` modes.
+- [x] Match BSS zeroing, runtime helper use, dead-function elimination, and
+  `--hw-math` behavior (including `CPU_CAPS.b3` startup guard).
+- [x] Match output path defaults, `-I` import search ordering, and error exit behavior.
+- [x] Support Phase 3 CSP primitives (`chan`, `mbox`, `send`, `recv`, `spawn`,
+  `select`) with lazy `_ACT4_CSP_*` helper emission.
+
+**Validation:** [`os_resident_compiler_stage5_smoke`](../tools/test_os.py)
+verifies `-I`, `--org 0x500`, `--preamble`, `--nopreamble`, `-o`, default
+`<stem>.ASM` output, `--hw-math` execution (`60 == 60` vs host) and
+`CPU_CAPS.b3=0` guard halt, 2-core NoC CSP execution (`(1, 25, 115)` vs host),
+lazy helper omission, and invalid option rejection.
+
+**Exit criteria: met.** Host and resident outputs match across the Stage 3–5
+compatibility corpus.
 
 ### Stage 6: Resident assembler and runtime integration
 

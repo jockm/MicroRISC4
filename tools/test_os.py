@@ -38,6 +38,7 @@ def compile_and_assemble(
     nopreamble: bool = False,
     sparsebin: bool = False,
     hw_math: bool = False,
+    include_dirs: list[Path] | None = None,
 ) -> Path:
     asm_path = out_bin.with_suffix(".asm")
     lst_path = out_bin.with_suffix(".lst")
@@ -50,6 +51,9 @@ def compile_and_assemble(
         "-I",
         str(LIB_DIR),
     ]
+    if include_dirs:
+        for d in include_dirs:
+            cmd_c += ["-I", str(d)]
     if org is not None:
         cmd_c.extend(["--org", hex(org)])
     if nopreamble:
@@ -3986,6 +3990,241 @@ def test_os_resident_compiler_stage4_smoke(_args):
         )
 
 
+def test_os_resident_compiler_stage5_smoke(args):
+    """Focused Stage 5 differential test: CLI flags (-o, -I, --org, --preamble,
+    --nopreamble, default output path, --hw-math + CPU_CAPS.b3 guard) and Phase 3
+    CSP primitives (chan, mbox, send, recv, select + lazy _ACT4_CSP_* helpers).
+    """
+    with tempfile.TemporaryDirectory(prefix="mr4_stage5_smoke_") as tmp:
+        root = Path(tmp)
+        sd_root = root / "sd"
+        bin_dir = sd_root / "BIN"
+        work = sd_root / "WORK"
+        inc_dir = work / "INC"
+        bin_dir.mkdir(parents=True)
+        inc_dir.mkdir(parents=True)
+        shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
+
+        # 1. Imported helper in -I directory
+        (inc_dir / "MATHINC.A4").write_text(
+            "const u16 SCALE = 7;\n"
+            "u16 muldiv(u16 a, u16 b) {\n"
+            "  return (a * b) / 3 + (a % 3) + (b << 2) + (a >> 1);\n"
+            "}\n",
+            encoding="ascii",
+        )
+        math_src = (
+            'import "MATHINC.A4";\n'
+            "u16 out_res = 0;\n"
+            "void main(void) {\n"
+            "  out_res = muldiv(11, SCALE);\n"
+            "  while (true) {}\n"
+            "}\n"
+        )
+        math_path = work / "M.A4"
+        math_path.write_text(math_src, encoding="ascii")
+
+        # 2. 2-core CSP program (chan, mbox, send, recv, select + default)
+        csp_src = (
+            "const chan CH_HOST = chan(0);\n"
+            "const chan MB_HOST = mbox(0);\n"
+            "u16 cpuid @ 0x000D;\n"
+            "u16 got_rx = 0;\n"
+            "u16 got_mb = 0;\n"
+            "u16 def_hits = 0;\n"
+            "u16 done = 0;\n"
+            "void main(void) {\n"
+            "  u16 id = cpuid;\n"
+            "  u16 v = 0;\n"
+            "  u16 got = 0;\n"
+            "  chan w1 = chan(1);\n"
+            "  if (id == 0) {\n"
+            "    send(w1, 15);\n"
+            "    while (got < 2) {\n"
+            "      select {\n"
+            "        case v = recv(CH_HOST): {\n"
+            "          got_rx = v;\n"
+            "          got++;\n"
+            "        }\n"
+            "        case v = recv(MB_HOST): {\n"
+            "          got_mb = v;\n"
+            "          got++;\n"
+            "        }\n"
+            "        default: {\n"
+            "          def_hits++;\n"
+            "        }\n"
+            "      }\n"
+            "    }\n"
+            "    done = 1;\n"
+            "  } else {\n"
+            "    v = recv(w1);\n"
+            "    send(CH_HOST, v + 10);\n"
+            "    send(MB_HOST, v + 100);\n"
+            "  }\n"
+            "  while (true) {}\n"
+            "}\n"
+        )
+        csp_path = work / "C.A4"
+        csp_path.write_text(csp_src, encoding="ascii")
+
+        sd_image_path = root / "stage5_smoke.img"
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mksdimage.py"),
+                str(sd_root),
+                "-o",
+                str(sd_image_path),
+                "--size-mb",
+                "16",
+                "--spc",
+                "1",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(sd_image_path.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.load_symbols(str(OS_BUILD / "act4c.lst"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
+        pid1_state = sim.sym_to_addr["_procs"] + 10
+
+        def run_cmd(cmd: str, max_steps: int = 160000000) -> str:
+            start = len(uart_out)
+            for ch in cmd + "\r":
+                sim.rx_queue.append(ord(ch))
+            ok = run_until_prompt(sim, uart_out, max_steps, worker=worker)
+            out = "".join(uart_out[start:])
+            assert ok, f"{cmd} timed out at worker PC=0x{worker.pc:04X}; out={out!r}"
+            return out
+
+        # A. Compile M.A4 with -I INC, --org 0x500, --preamble, --hw-math, default M.ASM (56 chars)
+        out = run_cmd(
+            "! ACT4C.PRG M.A4 -I INC --org 0x500 --preamble --hw-math"
+        )
+        assert "act4c: wrote Stage 3 assembly to M.ASM" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # B. Compile C.A4 with --preamble and explicit -o C.ASM (36 chars)
+        out = run_cmd("! ACT4C.PRG --preamble C.A4 -o C.ASM")
+        assert "act4c: wrote Stage 3 assembly to C.ASM" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # C. Compile C.A4 with --nopreamble and -o NP.ASM (51 chars)
+        out = run_cmd("! ACT4C.PRG C.A4 -o NP.ASM --nopreamble --org 0x400")
+        assert "act4c: wrote Stage 3 assembly to NP.ASM" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # D. Unknown CLI option rejected cleanly
+        out_bad = run_cmd("! ACT4C.PRG --bogus M.A4", max_steps=60000000)
+        assert "invalid CLI option" in out_bad, out_bad
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 1
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+
+        # Inspect generated assemblies
+        math_asm = read_fat32_file(sim.sd_card.image, "WORK/M.ASM").decode("ascii")
+        assert ".org 0x0100" in math_asm and ".org 0x0500" in math_asm
+        assert "_act4_require_hw_math:" in math_asm and "_ACT4_HW_MUL:" in math_asm
+        assert "_ACT4_CSP_" not in math_asm
+
+        csp_asm = read_fat32_file(sim.sd_card.image, "WORK/C.ASM").decode("ascii")
+        assert ".org 0x0100" in csp_asm
+        assert "_ACT4_CSP_SEND:" in csp_asm and "_ACT4_CSP_RECV:" in csp_asm
+        assert "_ACT4_CSP_TRY_RECV:" in csp_asm and "_ACT4_CSP_SPAWN:" not in csp_asm
+
+        np_asm = read_fat32_file(sim.sd_card.image, "WORK/NP.ASM").decode("ascii")
+        assert ".org 0x0100" not in np_asm and ".org 0x0400" in np_asm and "_entry:" in np_asm
+
+        def assemble_text(asm_text: str, stem: str):
+            a_path = root / f"{stem}.asm"
+            b_path = root / f"{stem}.bin"
+            l_path = root / f"{stem}.lst"
+            a_path.write_text(asm_text, encoding="ascii")
+            r = subprocess.run(
+                [sys.executable, str(TOOLS_DIR / "mr4asm.py"), "-I", str(LIB_DIR),
+                 str(a_path), "-o", str(b_path), "-l", str(l_path)],
+                capture_output=True, text=True, check=False,
+            )
+            assert r.returncode == 0, f"{stem} assemble failed: {r.stderr}"
+            return b_path, l_path
+
+        # Verify S5MATH.ASM with enable_math=True vs host AND CPU_CAPS.b3 guard when False
+        res_math_bin, res_math_lst = assemble_text(math_asm, "res_s5math")
+        host_math_bin = root / "host_s5math.bin"
+        host_math_lst = compile_and_assemble(
+            math_path, host_math_bin, org=0x0500, nopreamble=False,
+            sparsebin=False, hw_math=True, include_dirs=[inc_dir],
+        )
+
+        def run_math(binary: Path, listing: Path, enable_math: bool):
+            c = mr4sim.MicroRISC4Sim(core_id=0)
+            c.enable_math = enable_math
+            c.load_binary(str(binary), offset=0x0000)
+            c.load_symbols(str(listing))
+            uart, bad = attach_uart_and_watch(c)
+            c.pc = 0x0100
+            for _ in range(10000):
+                c.step()
+            assert not bad, f"Bad low-mem writes: {bad}"
+            return c.mem[c.sym_to_addr["_out_res"]], "".join(uart), c.r[1]
+
+        # Expected: (11*7)/3 + (11%3) + (7<<2) + (11>>1) = 25 + 2 + 28 + 5 = 60
+        res_m, res_u, _ = run_math(res_math_bin, res_math_lst, True)
+        host_m, _, _ = run_math(host_math_bin, host_math_lst, True)
+        assert res_m == host_m == 60, f"hw-math mismatch: res={res_m} host={host_m}"
+        assert res_u == "", f"unexpected UART output on hw-math pass: {res_u!r}"
+
+        guard_m, guard_u, guard_r1 = run_math(res_math_bin, res_math_lst, False)
+        assert guard_m == 0 and guard_r1 == 1, f"hw-math guard failed: out={guard_m} r1={guard_r1}"
+        assert "requires hardware math accelerator" in guard_u, f"missing guard msg: {guard_u!r}"
+
+        # Verify 2-core CSP execution matches host
+        res_csp_bin, res_csp_lst = assemble_text(csp_asm, "res_s5csp")
+        host_csp_bin = root / "host_s5csp.bin"
+        host_csp_lst = compile_and_assemble(
+            csp_path, host_csp_bin, org=0x0400, nopreamble=False, sparsebin=False
+        )
+
+        def run_csp_2core(binary: Path, listing: Path):
+            sims = [mr4sim.MicroRISC4Sim(core_id=i) for i in range(2)]
+            for s in sims:
+                s.load_binary(str(binary), offset=0x0000)
+                s.load_symbols(str(listing))
+                s.pc = 0x0100
+            fabric = mr4sim.LeanNocFabric(sims, fifo_depth=16)
+            done_addr = sims[0].sym_to_addr["_done"]
+            for _ in range(40000):
+                for s in sims:
+                    s.step()
+                fabric.flush_pending()
+                if sims[0].mem[done_addr] != 0:
+                    break
+            return (
+                sims[0].mem[done_addr],
+                sims[0].mem[sims[0].sym_to_addr["_got_rx"]],
+                sims[0].mem[sims[0].sym_to_addr["_got_mb"]],
+                sims[0].mem[sims[0].sym_to_addr["_def_hits"]] > 0,
+            )
+
+        res_csp = run_csp_2core(res_csp_bin, res_csp_lst)
+        host_csp = run_csp_2core(host_csp_bin, host_csp_lst)
+        assert res_csp[:3] == host_csp[:3] == (1, 25, 115), (
+            f"Stage 5 CSP mismatch: res={res_csp} host={host_csp}"
+        )
+
+
 TESTS = [
     ("compiler_runtime", test_compiler_runtime),
     ("trap_isr", test_trap_isr),
@@ -4009,6 +4248,7 @@ TESTS = [
     ("hw_math_codegen", test_hw_math_codegen),
     ("os_resident_compiler_array_smoke", test_os_resident_compiler_array_smoke),
     ("os_resident_compiler_stage4_smoke", test_os_resident_compiler_stage4_smoke),
+    ("os_resident_compiler_stage5_smoke", test_os_resident_compiler_stage5_smoke),
 ]
 
 

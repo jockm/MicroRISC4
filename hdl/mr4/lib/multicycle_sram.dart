@@ -378,7 +378,8 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
         l0Valid[i] & l0Tag[i].eq(aL0Tag),
     ];
     final aL0HitRaw = _muxTree(aL0Idx, l0EntryHits);
-    final aL0HitSafe = aL0HitRaw & (~(bWriteSram & bL0Idx.eq(aL0Idx)));
+    // Suppress L0 hit on any SRAM write cycle (zero bL0Idx==aL0Idx compare on port_a_stall!)
+    final aL0HitSafe = aL0HitRaw & (~bWriteSram);
 
     final portBReq = portBEn & (~bDoneQ);
     final portAMissReq = portAEn & (~aL0HitSafe);

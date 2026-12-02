@@ -320,16 +320,61 @@ class CpuCore extends Module {
         isSpiMatch |
         isNocMatch;
 
+    // Pre-registered MMIO flag for 5/7-stage mode (Track I.3b): removes 10 gates
+    // of portBAddr MMIO decode from ramBEn/ramBWe -> portAStall -> portAAddr!
+    Logic computeIsMmio(Logic addr) {
+      final pg = addr.slice(15, 6).eq(Const(0, width: 10));
+      final off = addr.slice(5, 0);
+      Logic m = Const(0);
+      if (config.enableCpuid) m = m | off.eq(Const(0x0D, width: 6));
+      if (config.enableUart) {
+        m = m |
+            off.eq(Const(MicroRISC4Constants.addrUartRx, width: 6)) |
+            off.eq(Const(MicroRISC4Constants.addrUartTx, width: 6));
+      }
+      if (config.enableMathAccel) {
+        m = m | (off.gte(Const(0x10, width: 6)) & off.lte(Const(0x16, width: 6)));
+      }
+      if (config.enableSpi) {
+        m = m | (off.gte(Const(0x18, width: 6)) & off.lte(Const(0x1A, width: 6)));
+      }
+      if (config.enableCpuInfo) {
+        m = m |
+            off.eq(Const(MicroRISC4Constants.addrCpuVer, width: 6)) |
+            off.eq(Const(MicroRISC4Constants.addrCpuCaps, width: 6)) |
+            off.eq(Const(MicroRISC4Constants.addrCpuCaps2, width: 6));
+      }
+      if (hasEpc) {
+        m = m | off.eq(Const(MicroRISC4Constants.addrEpc, width: 6));
+      }
+      if (config.enableNoc) {
+        m = m |
+            (off.gte(Const(MicroRISC4Constants.addrNocTxData, width: 6)) &
+                off.lte(Const(MicroRISC4Constants.addrNocInfo, width: 6)));
+      }
+      if (config.enableFpu) {
+        m = m |
+            (off.gte(Const(MicroRISC4Constants.addrFpuA, width: 6)) &
+                off.lte(Const(MicroRISC4Constants.addrFpuFlags, width: 6)));
+      }
+      return pg & m;
+    }
+
+    final portBIsMmioQ = use5Stage ? Logic(name: 'port_b_is_mmio_q') : null;
+    final ramIsMmio = use5Stage ? portBIsMmioQ! : isMmio;
+
     // External SDRAM-cached address detector (zero carry chain)
     final addrHigh = config.addrWidth - 1;
     Logic isExtAddr(Logic addr) => ~addr
         .slice(15, config.addrWidth)
         .eq(Const(0, width: 16 - config.addrWidth));
     final isExtPortB = useExtCache ? isExtAddr(portBAddr) : Const(0);
-    final ramBEn =
-        useExtCache ? (portBEn & (~isMmio) & (~isExtPortB)) : (portBEn & (~isMmio));
-    final ramBWe =
-        useExtCache ? (portBWe & ~isMmio & ~isExtPortB) : (portBWe & ~isMmio);
+    final ramBEn = useExtCache
+        ? (portBEn & (~ramIsMmio) & (~isExtPortB))
+        : (portBEn & (~ramIsMmio));
+    final ramBWe = useExtCache
+        ? (portBWe & ~ramIsMmio & ~isExtPortB)
+        : (portBWe & ~ramIsMmio);
 
     final resetActive = ~rstN;
 
@@ -1356,34 +1401,56 @@ class CpuCore extends Module {
             (extIfIsWait & icRespValidIn))
         : Const(1);
 
-    if (useFastAsicBtb) {
-      final extIfBtbLaunch = useExtCache
-          ? ((~portAEn) &
-              (~extIfActive) &
-              iqHasRoom &
-              isExtPortA &
-              (~localInFlight))
-          : Const(0);
-      final nextPortAIdxNormal = mux(
-        if2BtbHitQ!,
-        if2BtbTargetQ!.slice(btbAw - 1, 0),
-        mux(
-          paRawLaunch,
-          nextPortAAddr.slice(btbAw - 1, 0),
-          useExtCache
-              ? mux(
-                  extIfBtbLaunch,
-                  mux(btbHit, btbRdTarget, portAAddrPlus1).slice(btbAw - 1, 0),
-                  portAAddr.slice(btbAw - 1, 0),
-                )
-              : portAAddr.slice(btbAw - 1, 0),
-        ),
-      );
-      nextPortAIdx! <= mux(
+    // Track I.3b: When 7-stage+BTB+1P-SRAM without ext-cache, pre-select
+    // flush/BTB/inc targets from pure FFs so late ramPortAStall sits on ONE
+    // outermost 2:1 MUX directly into portAAddr & KeepSyncReg btb_idx!
+    final useFastFlatPortA =
+        use7Stage && useBtb && !useExtCache && ramPortAStall != null;
+    Logic? fastPortANext;
+    if (useFastFlatPortA) {
+      final preTarget = mux(
         flush,
-        redirectTarget.slice(btbAw - 1, 0),
-        nextPortAIdxNormal,
+        redirectTarget,
+        mux(if2BtbHitQ!, if2BtbTargetQ!, nextPortAAddr),
       );
+      final portAHold =
+          (~(flush | if2BtbHitQ!)) & ((~portAEn) | ramPortAStall);
+      fastPortANext = mux(portAHold, portAAddr, preTarget);
+    }
+
+    if (useFastAsicBtb) {
+      if (useFastFlatPortA) {
+        nextPortAIdx! <= fastPortANext!.slice(btbAw - 1, 0);
+      } else {
+        final extIfBtbLaunch = useExtCache
+            ? ((~portAEn) &
+                (~extIfActive) &
+                iqHasRoom &
+                isExtPortA &
+                (~localInFlight))
+            : Const(0);
+        final nextPortAIdxNormal = mux(
+          if2BtbHitQ!,
+          if2BtbTargetQ!.slice(btbAw - 1, 0),
+          mux(
+            paRawLaunch,
+            nextPortAAddr.slice(btbAw - 1, 0),
+            useExtCache
+                ? mux(
+                    extIfBtbLaunch,
+                    mux(btbHit, btbRdTarget, portAAddrPlus1)
+                        .slice(btbAw - 1, 0),
+                    portAAddr.slice(btbAw - 1, 0),
+                  )
+                : portAAddr.slice(btbAw - 1, 0),
+          ),
+        );
+        nextPortAIdx! <= mux(
+          flush,
+          redirectTarget.slice(btbAw - 1, 0),
+          nextPortAIdxNormal,
+        );
+      }
     }
 
     // =========================================================================
@@ -1556,6 +1623,7 @@ class CpuCore extends Module {
       memDestMaskQ: Const(0, width: 4),
       if (useExtCache) memIsExtWrQ: Const(0, width: 1),
       if (ramPortBStall != null) memIsLocalWrQ!: Const(0, width: 1),
+      if (use5Stage) portBIsMmioQ!: Const(0, width: 1),
       portBAddr: Const(0, width: 16),
       portBWdata: Const(0, width: 16),
       portBWe: Const(0, width: 1),
@@ -1713,6 +1781,7 @@ class CpuCore extends Module {
           if (use5Stage)
             If(mIsLoadQ!, then: [
               portBAddr < mEffLQ!,
+              portBIsMmioQ! < computeIsMmio(mEffLQ!),
               portBWe < 0,
               portBEn < 1,
               memDestQ < mLoadDestQ!,
@@ -1725,6 +1794,7 @@ class CpuCore extends Module {
             ], orElse: [
               If(mIsStoreQ!, then: [
                 portBAddr < mux(mIsPushQ!, mDataQ!, mEffRQ!),
+                portBIsMmioQ! < computeIsMmio(mux(mIsPushQ!, mDataQ!, mEffRQ!)),
                 portBWdata < mEffLQ!,
                 portBWe < 1,
                 portBEn < 1,
@@ -2097,6 +2167,7 @@ class CpuCore extends Module {
       // =======================================================================
       // Stage 1 (IF): Prefetch Queue, Pure-FF FWFT Head & Port A Sequencer
       // =======================================================================
+      if (useFastFlatPortA) portAAddr < fastPortANext!,
       If(flush, then: [
         iqWrPtrQ < Const(0, width: iqAw),
         iqRdPtrQ < Const(0, width: iqAw),
@@ -2113,7 +2184,7 @@ class CpuCore extends Module {
         paV1Q < 0,
         if (config.memReadLatency == 2) paV2Q < 0,
         if (use7Stage && useBtb) if2BtbHitQ! < 0,
-        portAAddr < redirectTarget,
+        if (!useFastFlatPortA) portAAddr < redirectTarget,
         portAEn < (extIfWillBeIdleOnFlush & (~isExtRedirect)),
         if (useExtCache)
           Case(extIfStQ, [
@@ -2229,14 +2300,14 @@ class CpuCore extends Module {
         //  - portAEn == 0: portAAddr IS the next un-fetched PC
         if (use7Stage && useBtb)
           If(if2BtbHitQ!, then: [
-            portAAddr < if2BtbTargetQ!,
+            if (!useFastFlatPortA) portAAddr < if2BtbTargetQ!,
             portAEn < ((~extIfActive) & (~isExtIf2BtbTarget) & iqHasRoom),
             suppressNextBtbQ! < 0,
           ], orElse: [
             If(portAEn, then: [
               if (ramPortAStall != null)
                 If(~ramPortAStall, then: [
-                  portAAddr < nextPortAAddr,
+                  if (!useFastFlatPortA) portAAddr < nextPortAAddr,
                   portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
                   suppressNextBtbQ! < 0,
                 ])

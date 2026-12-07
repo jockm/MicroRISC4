@@ -4,7 +4,7 @@
 
 SHELL          := /bin/bash
 DART           ?= dart
-PYTHON         ?= $(shell command -v python3 2>/dev/null || echo python)
+PYTHON         ?= $(if $(shell command -v python3 2>/dev/null),python3,python)
 
 ROHD_DIR       := hdl/mr4
 BUILD_DIR      := build

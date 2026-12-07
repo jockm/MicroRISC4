@@ -202,12 +202,57 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 
 ---
 
+### Track O: Unified Resident Compiler (`ACT4C.PRG`) & Native Self-Hosted Ergonomics
+*Goal: Make native development inside MR4OS painless and 100% source-compatible with host `tools/act4c.py` — ONE compiler binary (`ACT4C.PRG`) that compiles both user programs (`HI.A4`, `xi.a4`, OS utilities) and itself.*
+
+- [ ] **O.1 Retire `SH.PRG` & Unify on One `ACT4C.PRG`**
+  - Retire the confusing `SH.PRG` filename and fold the compact `8,192`-token self-hosting compiler engine (`act4c_sh.a4`) into the single canonical resident **`ACT4C.PRG`**.
+- [ ] **O.2 Standard `import "sys.a4"` Built-In Intrinsics + `/LIB/M4R_SYS.ASM`**
+  - Teach resident `ACT4C.PRG` to recognize `import "sys.a4";` natively (registering standard `sys_puts`, `sys_putc`, `sys_getc`, `sys_exit`, `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_getargs`, `sys_spawn`, etc. directly in the symbol table with **0 source tokens consumed**, and emitting `.INCLUDE "/LIB/M4R_SYS.ASM"` just like `common.inc` in assembly!).
+  - Replace all non-standard `s_*` shim names with the exact canonical `sys_*` ABI so any `.a4` file compiles identically on host `tools/act4c.py` and resident `! ACT4C <src.a4> <out.asm>`.
+- [ ] **O.3 End-to-End Parity & Self-Host Verification**
+  - Verify `HI.A4` (unmodified with `import "sys.a4";`, `sys_puts`, `sys_exit`) compiles, assembles (`ASM.PRG`), and runs identically under both cross-compilation and native MR4OS, AND verify `ACT4C.PRG` still reproduces a bit-exact Generation-2 self-hosted fixed point.
+
+---
+
+### Track P: MR4OS Bulk Syscall, Loader & `xi` Responsiveness
+*Goal: Eliminate glacial `xi` screen redraws and slow `.PRG` / file transfers without changing SPI hardware (see [ObservedIssues.md](ObservedIssues.md) and ParticleMan `kernel.md` §6.6).*
+
+- [ ] **P.1 Differential / Dirty-Line Redraw & Coalesced Output in `xi.a4`**
+  - Replace full-screen redraws on every arrow key (~2,000 bytes = ~175 ms @ 115,200 baud) with ANSI cursor-only movement (`\x1b[r;cH` = 8 bytes = ~0.7 ms, ~250× faster) and single-line redraws on edits.
+  - Coalesce per-frame ANSI output into a single buffer per `sys_puts` syscall instead of dozens of tiny per-fragment syscalls.
+- [ ] **P.2 Hand-Optimized Assembly Burst NoC Transfers (`noc_send_block` / `noc_recv_block`)**
+  - Replace per-word ACT4 / `LOAD16` copy loops (~40–80 cycles/word) in `os_noc.a4` and the worker loader stub with tight post-increment `(R2++)` assembly bursts (1 `NOC_STAT` check per 8-word burst → ~5–8 cycles/word).
+- [ ] **P.3 Sector-Aligned Bulk Syscalls (`512 B`) & Deeper NoC RX FIFOs (`64` Words)**
+  - Raise bulk `sys_read` / `sys_write` / `sys_puts` chunk size from `64 B` to `512 B` (1 full FAT32 sector per syscall → 8× fewer round-trips) and bump ULX3S-85F `nocFifoDepth` from `16 → 64` words to eliminate mid-burst FIFO stalls.
+  - Optimize Core 0 `uart_puts` (inline assembly / optional TX ring buffer + optional `921,600` baud ULX3S build flag for 8× wire speed) and benchmark before/after `xi` redraw latency & 32 KB `.PRG` load time.
+
+---
+
 ## 4. Phase 4 Exit Criteria
 
 Phase 4 is complete when:
 1. **Silicon speed frontier** hits `>= 500 MHz` on 130 nm core (with decoupled real hard SRAM), `>= 2.0 GHz` on 45 nm, and `>= 4.0 GHz` on 7 nm (all `0` DRC, `6_final_lec` PASS).
-2. **`ACT4C.PRG`** is clean, documented, free of magic numbers, Phase-3-compliant (CSP + `--hw-math`), and completes a reproducible **Generation-2 self-hosting bootstrap** on MR4OS.
+2. **`ACT4C.PRG`** is unified (retiring `SH.PRG`), handles `import "sys.a4";` and canonical `sys_*` names identically to host `act4c.py` (Track O), and completes a reproducible **Generation-2 self-hosting bootstrap** on MR4OS.
 3. **FP16 (`f16` / `--hw-fpu`)** compiles natively in ACT4 and runs live demos on FPGA.
-4. **2D Mesh** runs live on ULX3S-85F (including 16-core MR4OS + 48-core mesh) with native `(x, y)` CSP topology.
+4. **2D Mesh** runs live on ULX3S-85F (including 16-core MR4OS + 32/40-core mesh) with native `(x, y)` CSP topology.
 5. **256-Core MR4 Node (`16×16`)** passes full-chip Verilator simulation and hierarchical 7 nm ORFS closure, validating the foundation for [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md).
-6. **Tapeout signoff package** passes DRC/LVS/antenna/SDF-GLS, ready for foundry submission.
+6. **MR4OS responsiveness** eliminates full-screen `xi` redraws and upgrades bulk syscall / NoC block transfers to 512 B bursts + 64-word FIFOs (Track P).
+7. **Tapeout signoff package** passes DRC/LVS/antenna/SDF-GLS, ready for foundry submission (Track N).
+
+---
+
+## 5. Ultimate Silicon Speed Ceilings & Phase 5 Planning Horizon
+
+Anchored to verified closed-GDSII ORFS runs (`0` DRC, `6_final_lec` PASS), below are the engineering ceilings for the MicroRISC4 ISA across open PDKs — setting realistic targets for **Phase 5**:
+
+| Process Node (PDK) | Measured Today (Closed GDSII) | Realistic Phase-5 Ceiling (`SRAM_DIV=2` + Balanced 5/7-Stage) | Theoretical Hard Ceiling (`SLVT` + Custom ALU / Pipelined SRAM) | Fundamental Physical Wall |
+| :--- | :--- | :--- | :--- | :--- |
+| **130 nm** (`ihp-sg13g2`, 1.2 V) | **302 MHz** (2P SRAM, Track I.2) | **450 – 520 MHz** | **~600 – 650 MHz** | `RM_IHPSG13` SRAM access (`~2.2 ns`) + 130 nm FO4 (`~70 ps`) |
+| **45 nm** (`nangate45`, 1.1 V) | **1.35 GHz** (1P FakeRAM45) | **1.9 – 2.3 GHz** | **~2.6 – 3.0 GHz** | FakeRAM45 access (`~0.55 ns`) + 45 nm FO4 (`~22 ps`) |
+| **7 nm** (`asap7`, 0.77 V RVT) | **3.15 GHz** (`mr4_asic_fakeram`, 4-stage RVT) | **4.2 – 4.8 GHz** (RVT) | **~5.2 – 5.8 GHz** (`SLVT` + 7-stage) | Clock skew/uncertainty (`~30 ps`) + FF `clk→Q + setup` (`~45 ps`) + wire RC exceed 40% of cycle above ~5.5 GHz |
+
+**Phase 5 Speed-Pushing Levers:**
+1. **Decoupled multi-cycle SRAM (`SRAM_DIV=2/3`) + L0 instruction buffer** so SRAM access time never caps core frequency on 130 nm / 45 nm / 7 nm.
+2. **Balanced 6/7-stage execution** splitting `EX` (16-bit prefix-adder ALU + branch compare) and `MEM` (SRAM capture + forwarding) down to `~14–16 FO4/stage`.
+3. **Mixed-Vt (`RVT` + `SLVT` critical-path cells) on 7 nm ASAP7** to reach the **4.5–5.5 GHz** single-core frontier (`> 1.1 TIPS` per 256-core MR4 Node!).

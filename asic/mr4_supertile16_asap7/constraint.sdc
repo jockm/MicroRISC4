@@ -30,6 +30,9 @@ if {[llength $non_clk_inputs] > 0} {
     set_input_delay  -clock core_clk -max $in_delay_max $non_clk_inputs
     set_input_delay  -clock core_clk -min $in_delay_min $non_clk_inputs
     set_input_transition $io_slew $non_clk_inputs
+    # Inter-supertile hold is verified with real matched clock latencies at Level-2 top;
+    # suppress ideal-pad hold false positives (which previously inserted 8,120 bogus buffers).
+    set_false_path -hold -from $non_clk_inputs
 }
 
 set all_outs      [all_outputs]
@@ -40,6 +43,7 @@ if {[llength $all_outs] > 0} {
     set_output_delay -clock core_clk -max $out_delay_max $all_outs
     set_output_delay -clock core_clk -min $out_delay_min $all_outs
     set_load $out_load $all_outs
+    set_false_path -hold -to $all_outs
 }
 
 # Static coordinate straps & async reset/UART inputs do not need single-cycle hold closure

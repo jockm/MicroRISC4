@@ -13,22 +13,26 @@ void uart_putc(u16 ch) {
 }
 
 void uart_puts(u16 *s) {
-    u16 i = 0;
+    u16 *p = s;
+    u16 w = 0;
     u16 ch = 0;
     while (true) {
-        ch = getbyte(s, i); // TODO we should inline this for performance
+        w = p[0];
+        p++;
+        ch = w & 0x00FF;
         if (ch == 0) {
             return;
         }
-
-        // inlining uart_putc(ch);
         while (uart_tx != 0) {
-            // Nothing
         }
         uart_tx = ch;
-
-
-        i++;
+        ch = w >> 8;
+        if (ch == 0) {
+            return;
+        }
+        while (uart_tx != 0) {
+        }
+        uart_tx = ch;
     }
 }
 

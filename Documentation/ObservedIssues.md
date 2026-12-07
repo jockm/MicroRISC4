@@ -44,3 +44,26 @@ From the (kernel.md)[https://github.com/jockm/Particle/blob/main/Documentation/P
     * **Small receive FIFOs** (16 words) with flow control, so a sender often stalls.
 
 So to improve performance we need structural changes in Mr OS, and in xi. I have done a minor tweak to uart_puts, but the whole thing should be hand optimized assembly, but the big problem is syscalls back to the kernel
+
+---
+
+We are not done.  We have to address a couple of things:
+
+## Resident compiler
+
+I have no idea what act4_sh is or what it does.  I think it is a wrapper for compiling the compiler giving some needed support, but I am not sure.   The name SH.PRG for it is not good, since it makes it sound like it is an alternate command shell.  Additionally it uses different names for the syscalls.  So I cannot compile and run the new HI.A4 program for two reasons:
+
+1. the syscall differnces
+2. the import statement generates an error that there are too many symbols.
+
+I accept the resident compiler may not be able to include the library, but we need a workaround (much like we do with common.inc) so I can both cross compile and resident compile any program the same way with simular commands
+
+I would like to get to a point where one day we can develop the OS, new tools, etc inside of the OS and it not be horribly painful
+
+## MR4OS Performance
+Program loading is glacial, the xi editor also has glacial screen updates, and both come from the same place: syscalls are slow when transfering more than a handful of bytes.  As I plan for an operating system for your sister project (Particle), I asked for an analysis of why these things are slow.  You can find it here: https://github.com/jockm/Particle/blob/main/Documentation/ParticleMan/kernel.md
+
+I don't want to change SPI now; optimizing sys_puts() would be nice, and I did a small bit of it already; but fifo stalls feel like the biggest issue.  Do you agree, and what can we do about it?
+
+## Ultimate speed goal
+We have done amazing work and I am very impressed with how fast we can run.  What I am curious about is how far we can go.  What do you think is a reasonable estimate of how fast we can get at 130nm, 45nm, and 7nm?

@@ -17,7 +17,7 @@ const u16 XI_DIRTY_LINE_ALL = 0xFFFF;
 const u16 XI_DIRTY_LINE_NONE = 0xFFF0;
 
 const u16 XI_IO_BYTES = 512;
-const u16 XI_IO_WORDS = 256 >> 1;
+const u16 XI_IO_WORDS = XI_IO_BYTES >> 1;
 
 u16 xi_buf[XI_BUF_WORDS];
 u16 xi_undo[XI_BUF_WORDS];

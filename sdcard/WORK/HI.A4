@@ -7,6 +7,6 @@
 import "sys.a4";
 
 void main(void) {
-    sys_puts("Hi World!\\r\\n");
+    sys_puts("Hi World!\r\n");
     sys_exit(0);
 }

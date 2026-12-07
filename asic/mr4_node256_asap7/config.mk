@@ -38,7 +38,8 @@ export GDS_ALLOW_EMPTY        ?= fakeram.*
 export DIE_AREA              ?= 0 0 2200 4160
 export CORE_AREA             ?= 16 16 2184 4144
 # Unlock M8 (H) and M9 (V) above Level-1 supertile M1-M7 obstructions (ASAP7 defaults to M7)
-export MAX_ROUTING_LAYER     ?= M9
-export MAX_CLK_ROUTING_LAYER ?= M9
+export MAX_ROUTING_LAYER     = M9
+export MAX_CLK_ROUTING_LAYER = M9
+export FASTROUTE_TCL         = $(MR4_NODE256_DIR)/fastroute_asap7.tcl
 export PDN_TCL               ?= $(MR4_NODE256_DIR)/pdn_asap7.tcl
 export MACRO_PLACEMENT_TCL   ?= $(MR4_NODE256_DIR)/macro_placement.tcl

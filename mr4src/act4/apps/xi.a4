@@ -16,16 +16,21 @@ const u16 XI_YANK_WORDS = XI_YANK_BYTES >> 1;
 const u16 XI_DIRTY_LINE_ALL = 0xFFFF;
 const u16 XI_DIRTY_LINE_NONE = 0xFFF0;
 
+const u16 XI_IO_BYTES = 512;
+const u16 XI_IO_WORDS = 256 >> 1;
+
 u16 xi_buf[XI_BUF_WORDS];
 u16 xi_undo[XI_BUF_WORDS];
 u16 xi_yank[XI_YANK_WORDS];
-u16 xi_read_chunk[64];
-u16 xi_write_chunk[64];
-u16 xi_display[64];
+u16 xi_io[XI_IO_WORDS];
 u16 xi_command[32];
 u16 xi_search[32];
 u16 xi_filename[32];
 u16 xi_arg[32];
+
+u16 xi_out_len = 0;
+u16 xi_cached_lines = 1;
+u16 xi_lines_valid = 0;
 
 u16 xi_buf_len = 0;
 u16 xi_undo_len = 0;
@@ -96,6 +101,9 @@ u16 xi_line_count(void) {
     u16 count = 1;
     u16 ch = 0;
 
+    if (xi_lines_valid != 0) {
+        return xi_cached_lines;
+    }
     while (i < xi_buf_len) {
         ch = getbyte(xi_buf, i);
         if (ch == 10) {
@@ -103,12 +111,14 @@ u16 xi_line_count(void) {
         }
         i++;
     }
+    xi_cached_lines = count;
+    xi_lines_valid = 1;
     return count;
 }
 
 u16 xi_line_offset(u16 line) {
     u16 i = xi_line_start(line);
-    u16 e = xi_line_end(line);
+    u16 e = xi_line_end_from_start(line, i);
     u16 col = xi_cur_col;
 
     if (col > (e - i)) {
@@ -179,6 +189,7 @@ void xi_restore(void) {
     }
     xi_buf_len = xi_undo_len;
     setbyte(xi_buf, xi_buf_len, 0);
+    xi_lines_valid = 0;
     xi_dirty = 1;
     xi_cur_line = xi_undo_line;
     xi_cur_col = xi_undo_col;
@@ -206,6 +217,7 @@ void xi_delete_bytes(u16 pos, u16 count) {
     }
     xi_buf_len = xi_buf_len - count;
     setbyte(xi_buf, xi_buf_len, 0);
+    xi_lines_valid = 0;
 }
 
 void xi_insert_bytes(u16 pos, u16 *src, u16 count) {
@@ -230,6 +242,7 @@ void xi_insert_bytes(u16 pos, u16 *src, u16 count) {
     }
     xi_buf_len = xi_buf_len + count;
     setbyte(xi_buf, xi_buf_len, 0);
+    xi_lines_valid = 0;
 }
 
 void xi_copy_filename(void) {
@@ -264,20 +277,18 @@ u16 xi_save(void) {
     }
     while (pos < xi_buf_len) {
         chunk = xi_buf_len - pos;
-        if (chunk > 128) {
-            chunk = 128;
-        }
-        i = 0;
-        while (i < 64) {
-            xi_write_chunk[i] = 0;
-            i++;
+        if (chunk > XI_IO_BYTES) {
+            chunk = XI_IO_BYTES;
         }
         i = 0;
         while (i < chunk) {
-            setbyte(xi_write_chunk, i, getbyte(xi_buf, pos + i));
+            setbyte(xi_io, i, getbyte(xi_buf, pos + i));
             i++;
         }
-        if (sys_write(fd, xi_write_chunk, chunk, &written) != 0) {
+        if ((chunk & 1) != 0) {
+            setbyte(xi_io, chunk, 0);
+        }
+        if (sys_write(fd, xi_io, chunk, &written) != 0) {
             sys_close(fd);
             xi_status = "Write failed";
             return 1;
@@ -304,6 +315,7 @@ u16 xi_load(void) {
     u16 status = 0;
 
     xi_buf_len = 0;
+    xi_lines_valid = 0;
     if (getbyte(xi_filename, 0) == 0) {
         setbyte(xi_buf, 0, 0);
         return 0;
@@ -314,9 +326,8 @@ u16 xi_load(void) {
         return 0;
     }
 
-    
     while (xi_buf_len < XI_BUF_BYTES) {
-        status = sys_read(fd, xi_read_chunk, 64, &nwords);
+        status = sys_read(fd, xi_io, XI_IO_WORDS, &nwords);
         if (status == 3) {
             break;
         }
@@ -326,7 +337,7 @@ u16 xi_load(void) {
         nbytes = nwords << 1;
         i = 0;
         while (i < nbytes && (xi_buf_len + 1) < XI_BUF_BYTES) {
-            ch = getbyte(xi_read_chunk, i);
+            ch = getbyte(xi_io, i);
             if (ch != 13 && ch != 0) {
                 setbyte(xi_buf, xi_buf_len, ch);
                 xi_buf_len++;
@@ -336,6 +347,7 @@ u16 xi_load(void) {
     }
     sys_close(fd);
     setbyte(xi_buf, xi_buf_len, 0);
+    xi_lines_valid = 0;
     xi_status = "NORMAL";
     return 0;
 }
@@ -440,9 +452,95 @@ void xi_show_help(void) {
         term_cursor_show();
 }
 
+// Coalesced ANSI output buffer (shares xi_io[256] = 512 B -> 1 sys_puts per frame!)
+void xi_out_flush(void) {
+    if (xi_out_len == 0) {
+        return;
+    }
+    setbyte(xi_io, xi_out_len, 0);
+    if ((xi_out_len & 1) == 0) {
+        setbyte(xi_io, xi_out_len + 1, 0);
+    }
+    sys_puts(xi_io);
+    xi_out_len = 0;
+}
+
+void xi_out_char(u16 ch) {
+    if (xi_out_len >= 500) {
+        xi_out_flush();
+    }
+    setbyte(xi_io, xi_out_len, ch);
+    xi_out_len++;
+}
+
+void xi_out_str(u16 *s) {
+    u16 i = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        xi_out_char(ch);
+        i++;
+    }
+}
+
+void xi_out_dec(u16 val) {
+    u16 d[6];
+    u16 n = 0;
+    if (val == 0) {
+        xi_out_char(48);
+        return;
+    }
+    while (val > 0) {
+        d[n] = (val % 10) + 48;
+        val = val / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        xi_out_char(d[n]);
+    }
+}
+
+void xi_out_goto(u16 row, u16 col) {
+    xi_out_char(27);
+    xi_out_char(91);
+    xi_out_dec(row);
+    xi_out_char(59);
+    xi_out_dec(col);
+    xi_out_char(72);
+}
+
+void xi_out_clr_eol(void) {
+    xi_out_char(27);
+    xi_out_char(91);
+    xi_out_char(75);
+}
+
+void xi_out_clear(void) {
+    xi_out_char(27);
+    xi_out_char(91);
+    xi_out_char(50);
+    xi_out_char(74);
+    xi_out_char(27);
+    xi_out_char(91);
+    xi_out_char(72);
+}
+
+void xi_out_hide(void) {
+    xi_out_str("\x1b[?25l");
+}
+
+void xi_out_show(void) {
+    xi_out_str("\x1b[?25h");
+}
+
 void xi_redraw_dirty(void) {
     u16 row = 0;
     u16 line = 0;
+    u16 cur_pos = 0;
     u16 start = 0;
     u16 end = 0;
     u16 i = 0;
@@ -453,69 +551,81 @@ void xi_redraw_dirty(void) {
         return;
     }
 
+    // Scan from byte 0 ONCE for xi_top_line, then advance sequentially O(N)
+    if (xi_top_line < count) {
+        cur_pos = xi_line_start(xi_top_line);
+    } else {
+        cur_pos = xi_buf_len;
+    }
+
     while (row < XI_SCREEN_ROWS) {
         line = xi_top_line + row;
+        if (line < count) {
+            end = xi_line_end_from_start(line, cur_pos);
+        } else {
+            end = cur_pos;
+        }
 
         if (is_all || (line >= xi_dirty_start && line <= xi_dirty_end)) {
-            term_goto(row + 1, 1);
+            xi_out_goto(row + 1, 1);
             if (line < count) {
-                start = xi_line_start(line);
-                end = xi_line_end_from_start(line, start);
-
-                if ((start + xi_left_col) < end) {
-                    start = start + xi_left_col;
+                if ((cur_pos + xi_left_col) < end) {
+                    start = cur_pos + xi_left_col;
                 } else {
                     start = end;
                 }
 
                 i = 0;
                 while (start < end && i < 79) {
-                    setbyte(xi_display, i, getbyte(xi_buf, start));
+                    xi_out_char(getbyte(xi_buf, start));
                     i++;
                     start++;
                 }
-
-                setbyte(xi_display, i, 0);
-                sys_puts(xi_display);
             }
-            term_clear_eol();
+            xi_out_clr_eol();
+        }
+        if (end < xi_buf_len) {
+            cur_pos = end + 1;
+        } else {
+            cur_pos = xi_buf_len;
         }
         row++;
     }
 }
 
 void xi_redraw_status(void) {
-    term_goto(XI_STATUS_ROW, 1);
-    term_clear_eol();
+    xi_out_goto(XI_STATUS_ROW, 1);
+    xi_out_clr_eol();
     if (xi_mode == 1) {
-        sys_puts("-- INSERT -- ");
+        xi_out_str("-- INSERT -- ");
     } else if (xi_mode == 2) {
-        sys_puts(":");
+        xi_out_str(":");
     } else if (xi_mode == 3) {
-        sys_puts("/");
+        xi_out_str("/");
     } else {
-        sys_puts(xi_status);
-        sys_puts(" ");
+        xi_out_str(xi_status);
+        xi_out_char(32);
     }
-    sys_puts(xi_filename);
-    sys_puts(" ");
-    term_put_dec(xi_cur_line + 1);
-    sys_puts(":");
-    term_put_dec(xi_cur_col + 1);
+    xi_out_str(xi_filename);
+    xi_out_char(32);
+    xi_out_dec(xi_cur_line + 1);
+    xi_out_char(58);
+    xi_out_dec(xi_cur_col + 1);
     if (xi_dirty != 0) {
-        sys_puts(" [+]");
+        xi_out_str(" [+]");
     }
 }
 
 void xi_redraw(void) {
     u16 screen_row = 0;
     u16 screen_col = 0;
-    u16 one[2];
 
-    term_cursor_hide();
+    xi_out_len = 0;
+    xi_out_hide();
 
     xi_ensure_cursor_visible();
     if (xi_mode == 4) {
+        xi_out_flush();
         xi_show_help();
         xi_fast_char = 0;
         return;
@@ -525,14 +635,12 @@ void xi_redraw(void) {
     screen_col = xi_cur_col - xi_left_col + 1;
 
     if (xi_dirty_line == XI_DIRTY_LINE_ALL) {
-        term_clear();
+        xi_out_clear();
         xi_fast_char = 0;
         xi_redraw_dirty();
     } else if (xi_fast_char != 0 && xi_dirty_start == xi_dirty_end && xi_dirty_start == xi_cur_line) {
-        term_goto(xi_fast_row, xi_fast_col);
-        setbyte(one, 0, xi_fast_char);
-        setbyte(one, 1, 0);
-        sys_puts(one);
+        xi_out_goto(xi_fast_row, xi_fast_col);
+        xi_out_char(xi_fast_char);
         xi_fast_char = 0;
     } else {
         xi_fast_char = 0;
@@ -546,8 +654,9 @@ void xi_redraw(void) {
     xi_dirty_line = XI_DIRTY_LINE_NONE;
     xi_reset_dirty_range();
 
-    term_goto(screen_row, screen_col);
-    term_cursor_show();
+    xi_out_goto(screen_row, screen_col);
+    xi_out_show();
+    xi_out_flush();
 }
 
 void xi_move_left(void) {

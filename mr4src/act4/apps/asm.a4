@@ -7,7 +7,7 @@ const u16 ASM_NAME_BYTES = 32;
 const u16 ASM_PATH_BYTES = 64;
 const u16 ASM_MAX_SYMBOLS = 1152;
 const u16 ASM_SYMBOL_HASH_SLOTS = 2048;
-const u16 ASM_READ_WORDS = 64;
+const u16 ASM_READ_WORDS = 256;
 const u16 ASM_MAX_INCLUDES = 4;
 const u16 ASM_CHUNK_WORDS = 17408;
 const u16 ASM_EXPR_DEPTH = 48;
@@ -2046,8 +2046,8 @@ u16 asm_write_chunk(void) {
         u16 status = 0;
         while (remaining != 0) {
             byte_count = remaining;
-            if (byte_count > 128) {
-                byte_count = 128;
+            if (byte_count > 512) {
+                byte_count = 512;
 }
             i = 0;
             while (i < byte_count) {

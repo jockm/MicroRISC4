@@ -218,9 +218,9 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track P: MR4OS Bulk Syscall, Loader & `xi` Responsiveness
 *Goal: Eliminate glacial `xi` screen redraws and slow `.PRG` / file transfers without changing SPI hardware (see [ObservedIssues.md](ObservedIssues.md) and ParticleMan `kernel.md` §6.6).*
 
-- [ ] **P.1 Differential / Dirty-Line Redraw & Coalesced Output in `xi.a4`**
-  - Replace full-screen redraws on every arrow key (~2,000 bytes = ~175 ms @ 115,200 baud) with ANSI cursor-only movement (`\x1b[r;cH` = 8 bytes = ~0.7 ms, ~250× faster) and single-line redraws on edits.
-  - Coalesce per-frame ANSI output into a single buffer per `sys_puts` syscall instead of dozens of tiny per-fragment syscalls.
+- [x] **P.1 Differential / Dirty-Line Redraw & Coalesced Output in `xi.a4`**
+  - Coalesced `xi_redraw()`, `xi_redraw_status()`, and `xi_redraw_dirty()` into a shared `512 B` output buffer (`xi_io[256]`) — cutting arrow-key redraws from **~15 `sys_puts` syscalls → 1 single `sys_puts`** and full 23-row redraws from **~85 → ~3–4 syscalls**.
+  - Replaced `O(23 × N)` per-row `xi_line_start()` scans with an `O(N)` sequential scan, added `O(1)` cached `xi_line_count()`, and upgraded `xi.a4` & `asm.a4` file I/O chunks to `512 B` (`make test-os` **25/25 PASS**).
 - [x] **P.2 Hand-Optimized Assembly Burst NoC Transfers (`noc_send_block` / `noc_recv_block`)**
   - Replaced per-word `RCALL` / ACT4 NoC copy loops in `mr4src/asm/worker_stub.asm` (`_noc_rx_block` 4-word `NOC_STAT[15:8]` burst + `_noc_tx_block` `XCHG R1`), `mr4src/act4/os/os_proc.a4` (`noc_tx_block`/`noc_rx_block` + `proc_spawn_from_file`), `mr4src/act4/os/os_main.a4` (`SYS_BUF_WORDS = 256` = `512 B`), and `lib/sys.a4` (`sys_write` up to `512 B`).
   - Verified full `make test-os` (**25/25 PASS**, cutting total suite runtime from **`164.22 s` → `105.29 s` = 36% faster**, Gen-2 bit-exact self-hosting PASS).

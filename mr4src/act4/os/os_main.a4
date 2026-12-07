@@ -49,7 +49,7 @@ const u16 FAULT_CODE_MASK = 0xFFF0;
 const u16 FAULT_CODE_BASE = 0xFF00;
 const u16 FAULT_ALIGN     = 0xFF0F;
 
-const u16 SYS_BUF_WORDS = 64;
+const u16 SYS_BUF_WORDS = 256;
 
 u16 sys_buf[SYS_BUF_WORDS];
 DirEntry sys_ent;
@@ -65,17 +65,17 @@ void drain_fifo(u16 count) {
 
 // Read a Class B NUL-terminated packed string payload from Lean Ring RX into sys_buf
 void read_fifo_str(u16 wlen) {
-    u16 i = 0;
-    u16 w = 0;
-    while (i < wlen) {
-        w = noc_rx_word();
-        if (i < (SYS_BUF_WORDS - 1)) {
-            sys_buf[i] = w;
-        }
-        i++;
+    u16 keep = wlen;
+    if (keep > (SYS_BUF_WORDS - 1)) {
+        keep = SYS_BUF_WORDS - 1;
     }
-    if (wlen == 0) {
+    if (keep > 0) {
+        noc_rx_block(sys_buf, keep);
+    } else {
         sys_buf[0] = 0;
+    }
+    if (wlen > keep) {
+        drain_fifo(wlen - keep);
     }
     sys_buf[SYS_BUF_WORDS - 1] = 0;
 }
@@ -251,13 +251,15 @@ void handle_syscall(void) {
     if (id == SYS_WRITE) {
         extra = noc_rx_word();          // (byte_len << 4) | (fd & 0x0F)
         wlen  = noc_rx_word();
-        i = 0;
-        while (i < wlen) {
-            arg1 = noc_rx_word();
-            if (i < SYS_BUF_WORDS) {
-                sys_buf[i] = arg1;
-            }
-            i++;
+        i = wlen;
+        if (i > SYS_BUF_WORDS) {
+            i = SYS_BUF_WORDS;
+        }
+        if (i > 0) {
+            noc_rx_block(sys_buf, i);
+        }
+        if (wlen > i) {
+            drain_fifo(wlen - i);
         }
         fd   = extra & 0x000F;
         arg2 = extra >> 4;
@@ -421,8 +423,8 @@ void handle_syscall(void) {
     if (id == SYS_READ) {
         extra = noc_rx_word();          // fd
         wlen  = noc_rx_word();          // max_words
-        if (wlen > 64) {
-            wlen = 64;
+        if (wlen > SYS_BUF_WORDS) {
+            wlen = SYS_BUF_WORDS;
         }
         arg1 = fat32_read_bytes(extra, sys_buf, wlen << 1);
         if (arg1 == 0) {
@@ -432,11 +434,7 @@ void handle_syscall(void) {
             arg2 = (arg1 + 1) >> 1;     // word count
             noc_tx_word(ERR_OK);
             noc_tx_word(arg2);
-            i = 0;
-            while (i < arg2) {
-                noc_tx_word(sys_buf[i]);
-                i++;
-            }
+            noc_tx_block(sys_buf, arg2);
         }
         return;
     }

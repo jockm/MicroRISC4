@@ -221,8 +221,9 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 - [ ] **P.1 Differential / Dirty-Line Redraw & Coalesced Output in `xi.a4`**
   - Replace full-screen redraws on every arrow key (~2,000 bytes = ~175 ms @ 115,200 baud) with ANSI cursor-only movement (`\x1b[r;cH` = 8 bytes = ~0.7 ms, ~250× faster) and single-line redraws on edits.
   - Coalesce per-frame ANSI output into a single buffer per `sys_puts` syscall instead of dozens of tiny per-fragment syscalls.
-- [ ] **P.2 Hand-Optimized Assembly Burst NoC Transfers (`noc_send_block` / `noc_recv_block`)**
-  - Replace per-word ACT4 / `LOAD16` copy loops (~40–80 cycles/word) in `os_noc.a4` and the worker loader stub with tight post-increment `(R2++)` assembly bursts (1 `NOC_STAT` check per 8-word burst → ~5–8 cycles/word).
+- [x] **P.2 Hand-Optimized Assembly Burst NoC Transfers (`noc_send_block` / `noc_recv_block`)**
+  - Replaced per-word `RCALL` / ACT4 NoC copy loops in `mr4src/asm/worker_stub.asm` (`_noc_rx_block` 4-word `NOC_STAT[15:8]` burst + `_noc_tx_block` `XCHG R1`), `mr4src/act4/os/os_proc.a4` (`noc_tx_block`/`noc_rx_block` + `proc_spawn_from_file`), `mr4src/act4/os/os_main.a4` (`SYS_BUF_WORDS = 256` = `512 B`), and `lib/sys.a4` (`sys_write` up to `512 B`).
+  - Verified full `make test-os` (**25/25 PASS**, cutting total suite runtime from **`164.22 s` → `105.29 s` = 36% faster**, Gen-2 bit-exact self-hosting PASS).
 - [ ] **P.3 Sector-Aligned Bulk Syscalls (`512 B`) & Deeper NoC RX FIFOs (`64` Words)**
   - Raise bulk `sys_read` / `sys_write` / `sys_puts` chunk size from `64 B` to `512 B` (1 full FAT32 sector per syscall → 8× fewer round-trips) and bump ULX3S-85F `nocFifoDepth` from `16 → 64` words to eliminate mid-burst FIFO stalls.
   - Optimize Core 0 `uart_puts` (inline assembly / optional TX ring buffer + optional `921,600` baud ULX3S build flag for 8× wire speed) and benchmark before/after `xi` redraw latency & 32 KB `.PRG` load time.

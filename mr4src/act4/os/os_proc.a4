@@ -100,6 +100,66 @@ void noc_send_mbox(u16 dst, u16 val) {
     noc_mbox_send = val;
 }
 
+// Fast bulk NoC block transfers (zero per-word calls; drains MBOX only on stall)
+u16 _nb_ptr = 0;
+
+void noc_tx_block(u16 *src, u16 count) {
+    u16 *p = src;
+    u16 n  = count;
+    while (n > 0) {
+        if ((noc_stat & NOC_STAT_TX_RDY) != 0) {
+            noc_tx_data = p[0];
+            p++;
+            n--;
+        } else {
+            noc_drain_mbox();
+        }
+    }
+}
+
+void noc_rx_block(u16 *dst, u16 count) {
+    u16 *p = dst;
+    u16 n  = count;
+    while (n >= 4) {
+        if ((noc_stat & 0xFC00) != 0) {
+            _nb_ptr = p;
+            asm {
+                LOAD16  R2, __nb_ptr
+                LD      R2, (R2)
+                LOAD16  R0, 0x0022
+                LD      R1, (R0)
+                LD      (R2), R1
+                INC     R2
+                LD      R1, (R0)
+                LD      (R2), R1
+                INC     R2
+                LD      R1, (R0)
+                LD      (R2), R1
+                INC     R2
+                LD      R1, (R0)
+                LD      (R2), R1
+            }
+            p = p + 4;
+            n = n - 4;
+        } else if ((noc_stat & NOC_STAT_RX_NE) != 0) {
+            p[0] = noc_rx_data;
+            p++;
+            n--;
+        } else {
+            noc_drain_mbox();
+        }
+    }
+    while (n > 0) {
+        if ((noc_stat & NOC_STAT_RX_NE) != 0) {
+            p[0] = noc_rx_data;
+            p++;
+            n--;
+        } else {
+            noc_drain_mbox();
+        }
+    }
+}
+
 u16 fg_rx_buf[FG_RX_CAP];
 u16 fg_rx_head = 0;
 u16 fg_rx_tail = 0;
@@ -434,12 +494,12 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
             }
             break;
         }
-        w_idx = 0;
-        while (w_idx < 256 && sent < word_count) {
-            noc_tx_word(sec_buf[w_idx]);
-            w_idx++;
-            sent++;
+        w_idx = word_count - sent;
+        if (w_idx > 256) {
+            w_idx = 256;
         }
+        noc_tx_block(sec_buf, w_idx);
+        sent = sent + w_idx;
     }
 
     fat32_close(fd);

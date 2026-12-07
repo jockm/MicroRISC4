@@ -241,9 +241,9 @@ u16 sys_open(u16 *path, u16 mode, u16 *out_fd) {
 u16 sys_write(u16 fd, u16 *src_buf, u16 byte_len, u16 *out_written) {
     _sys_p1 = src_buf;
     _sys_p2 = (byte_len + 1) >> 1;
-    if (_sys_p2 > 64) {
-        _sys_p2 = 64;
-        byte_len = 128;
+    if (_sys_p2 > 256) {
+        _sys_p2 = 256;
+        byte_len = 512;
     }
     _sys_p3 = (byte_len << 4) | (fd & 0x000F);
     asm {

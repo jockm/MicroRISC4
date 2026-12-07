@@ -240,14 +240,7 @@ _loader_start_rx:
     LD      (R0), R1
 
 _loader_copy_loop:
-    LOAD16  R0, _loader_launch
-    JMP.Z   R0, R3                  ; Done when word_count == 0
-    RCALL   _noc_rx_word            ; R1 = next program word (preserves R2, R3)
-    LD      (R2), R1                ; Write to worker RAM / SDRAM cache
-    INC     R2                      ; load_addr++
-    DEC     R3                      ; word_count--
-    LOAD16  R0, _loader_copy_loop
-    JMP     R0
+    RCALL   _noc_rx_block           ; Burst-receive R3 words into (R2++)
 
 _loader_launch:
     LOAD16  R0, STUB_ENTRY_ADDR
@@ -376,14 +369,8 @@ _sys_class_buf_out:
 
     LOAD16  R2, STUB_ARG1
     LD      R2, (R2)                ; R2 = src_ptr
-_buf_out_loop:
+    RCALL   _noc_tx_block           ; Burst-send R3 words from (R2++)
     LOAD16  R0, _sys_wait_scalar_reply
-    JMP.Z   R0, R3                  ; Done streaming when count == 0
-    LD      R1, (R2)                ; Load word from app RAM
-    RCALL   _noc_tx_word            ; Push word (preserves R2, R3)
-    INC     R2
-    DEC     R3
-    LOAD16  R0, _buf_out_loop
     JMP     R0
 
 ; --- Class C: Buffer In (0x20..0x2F) -----------------------------------------
@@ -412,15 +399,7 @@ _sys_class_buf_in:
 
     LOAD16  R2, STUB_ARG1
     LD      R2, (R2)                ; R2 = dst_ptr
-_buf_in_loop:
-    LOAD16  R0, _buf_in_done
-    JMP.Z   R0, R3
-    RCALL   _noc_rx_word            ; R1 = data word (preserves R2, R3)
-    LD      (R2), R1                ; Store to app RAM
-    INC     R2
-    DEC     R3
-    LOAD16  R0, _buf_in_loop
-    JMP     R0
+    RCALL   _noc_rx_block           ; Burst-receive R3 words into (R2++)
 
 _buf_in_done:
     LOAD16  R0, STUB_ARG2
@@ -446,6 +425,85 @@ _sys_wait_scalar_reply:
 ; ==============================================================================
 ; LEAN RING TRANSPORT HELPERS
 ; ==============================================================================
+
+; Blocking RX block: reads R3 words from NOC_RX_DATA into (R2++).
+; Uses 4-word unrolled burst whenever R3 >= 4 and NOC_STAT[15:8] (rx_count) >= 4.
+_noc_rx_block:
+    RPUSH   R0
+_rx_blk_loop:
+    LOAD16  R0, _rx_blk_done
+    JMP.Z   R0, R3
+_rx_blk_poll:
+    LOAD16  R0, NOC_STAT
+    LD      R1, (R0)
+    LOAD16  R0, 0xFC00              ; rx_count >= 4?
+    AND     R0, R1
+    LOAD16  R1, _rx_blk_single
+    JMP.Z   R1, R0
+    LOAD16  R0, 0xFFFC              ; remaining R3 >= 4?
+    AND     R0, R3
+    LOAD16  R1, _rx_blk_single
+    JMP.Z   R1, R0
+    ; 4-word unrolled burst (zero status polls!)
+    LOAD16  R0, NOC_RX_DATA
+    LD      R1, (R0)
+    LD      (R2), R1
+    INC     R2
+    LD      R1, (R0)
+    LD      (R2), R1
+    INC     R2
+    LD      R1, (R0)
+    LD      (R2), R1
+    INC     R2
+    LD      R1, (R0)
+    LD      (R2), R1
+    INC     R2
+    DEC     R3
+    DEC     R3
+    DEC     R3
+    DEC     R3
+    LOAD16  R0, _rx_blk_loop
+    JMP     R0
+_rx_blk_single:
+    LOAD16  R0, NOC_STAT
+    LD      R1, (R0)
+    LD      R0, 1
+    AND     R1, R0
+    LOAD16  R0, _rx_blk_poll
+    JMP.Z   R0, R1
+    LOAD16  R0, NOC_RX_DATA
+    LD      R1, (R0)
+    LD      (R2), R1
+    INC     R2
+    DEC     R3
+    LOAD16  R0, _rx_blk_loop
+    JMP     R0
+_rx_blk_done:
+    RRET
+
+; Blocking TX block: writes R3 words from (R2++) to NOC_TX_DATA (zero stack ops).
+_noc_tx_block:
+    RPUSH   R0
+_tx_blk_loop:
+    LOAD16  R0, _tx_blk_done
+    JMP.Z   R0, R3
+    LD      R1, (R2++)
+    XCHG    R1
+_tx_blk_poll:
+    LOAD16  R0, NOC_STAT
+    LD      R1, (R0)
+    LD      R0, 4
+    AND     R1, R0
+    LOAD16  R0, _tx_blk_poll
+    JMP.Z   R0, R1
+    XCHG    R1
+    LOAD16  R0, NOC_TX_DATA
+    LD      (R0), R1
+    DEC     R3
+    LOAD16  R0, _tx_blk_loop
+    JMP     R0
+_tx_blk_done:
+    RRET
 
 ; Blocking RX pop: polls NOC_STAT[0] (rx_not_empty), returns NOC_RX_DATA in R1.
 ; Preserves R2 and R3.

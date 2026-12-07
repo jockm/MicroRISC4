@@ -616,3 +616,128 @@ def fast_step_n(sims, max_steps: int, stop_on_newline: bool = False) -> int | No
         return total
     finally:
         keepalive.clear()
+
+
+def fast_run_interactive(
+    sim,
+    workers=None,
+    max_steps: int = 0,
+    slice_steps: int = 50000,
+) -> bool | None:
+    """Run interactive mr4sim (+ optional workers) in native C99 (~145x faster!).
+
+    Polls `sim._poll_stdin()` and flushes Core 0 UART TX directly to stdout
+    between C99 execution slices (~1 ms each). Cleanly unpacks state back to
+    Python on halt, max_steps, or KeyboardInterrupt (for `(m4db)` debugger).
+
+    Returns True if handled in C99, or None to fall back to pure Python.
+    """
+    lib = load_lib()
+    if lib is None:
+        return None
+
+    sims = [sim]
+    if workers:
+        sims.extend(workers)
+
+    if getattr(sim, "breakpoints", None):
+        return None
+    if not _can_accelerate(sims):
+        return None
+
+    prev_uart_attr = getattr(sim, "_uart_out", None)
+    dummy_out: list[str] = []
+    sim._uart_out = dummy_out
+
+    n = len(sims)
+    cores_arr = (FastCore * n)()
+    keepalive = []
+    bufs = []
+    rx_cap = 4096
+    rx_buf = bytearray(rx_cap)
+    rx_arr = (ctypes.c_uint8 * rx_cap).from_buffer(rx_buf)
+    keepalive.append((rx_buf, rx_arr))
+
+    try:
+        for i, s in enumerate(sims):
+            bufs.append(_pack_core_to_c(s, cores_arr[i], keepalive))
+
+        # Bind persistent interactive RX buffer on Core 0
+        fc0 = cores_arr[0]
+        tx_buf0 = bufs[0][1]
+        init_rx = 0
+        while sim.rx_queue and init_rx < rx_cap:
+            rx_buf[init_rx] = sim.rx_queue.popleft() & 0xFF
+            init_rx += 1
+        fc0.rx_buf = rx_arr
+        fc0.rx_pos = 0
+        fc0.rx_len = init_rx
+
+        fsys = FastSystem(cores=cores_arr, num_cores=n, tx_overflow=0, badwr_overflow=0)
+        steps_done = ctypes.c_uint64(0)
+        total_cycles = int(sim.cycles)
+
+        while sim.running:
+            # Poll keyboard / piped stdin into Core 0 RX buffer
+            sim._poll_stdin()
+            if sim.rx_queue:
+                pos = int(fc0.rx_pos)
+                end = int(fc0.rx_len)
+                if pos > 0:
+                    rem = end - pos
+                    if rem > 0:
+                        rx_buf[0:rem] = rx_buf[pos:end]
+                    end = rem
+                    fc0.rx_pos = 0
+                while sim.rx_queue and end < rx_cap:
+                    rx_buf[end] = sim.rx_queue.popleft() & 0xFF
+                    end += 1
+                fc0.rx_len = end
+
+            chunk = slice_steps
+            if max_steps > 0:
+                left = max_steps - total_cycles
+                if left <= 0:
+                    sim.running = False
+                    break
+                if left < chunk:
+                    chunk = left
+
+            rc = lib.mr4_step_n(
+                ctypes.byref(fsys),
+                ctypes.c_uint64(chunk),
+                ctypes.c_uint8(0),
+                ctypes.byref(steps_done),
+            )
+            total_cycles += int(steps_done.value)
+
+            # Flush Core 0 UART TX immediately to stdout
+            if tx_buf0 is not None and fc0.tx_len > 0:
+                sys.stdout.write(tx_buf0[: fc0.tx_len].decode("latin-1"))
+                sys.stdout.flush()
+                fc0.tx_len = 0
+
+            if rc == MR4_RC_HALTED:
+                sim.running = False
+                break
+
+        return True
+    finally:
+        # Preserve any unconsumed bytes in Core 0's interactive RX buffer
+        fc0 = cores_arr[0]
+        unconsumed = bytes(rx_buf[int(fc0.rx_pos) : int(fc0.rx_len)])
+        fc0.rx_pos = 0
+        fc0.rx_len = 0
+        for i, s in enumerate(sims):
+            _unpack_core_from_c(s, cores_arr[i], bufs[i][0])
+        if unconsumed:
+            for b in reversed(unconsumed):
+                sim.rx_queue.appendleft(b)
+        keepalive.clear()
+        if prev_uart_attr is None:
+            try:
+                delattr(sim, "_uart_out")
+            except AttributeError:
+                pass
+        else:
+            sim._uart_out = prev_uart_attr

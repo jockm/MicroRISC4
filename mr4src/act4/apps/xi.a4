@@ -13,6 +13,8 @@ const u16 XI_SCREEN_ROWS = 23; // 23 text rows + row 24 status/command bar (80x2
 const u16 XI_STATUS_ROW  = 24;
 const u16 XI_YANK_BYTES = 256;
 const u16 XI_YANK_WORDS = XI_YANK_BYTES >> 1;
+const u16 XI_DIRTY_LINE_ALL = 0xFFFF;
+const u16 XI_DIRTY_LINE_NONE = 0xFFF0;
 
 u16 xi_buf[XI_BUF_WORDS];
 u16 xi_undo[XI_BUF_WORDS];
@@ -33,6 +35,12 @@ u16 xi_cur_col = 0;
 u16 xi_top_line = 0;
 u16 xi_left_col = 0;
 u16 xi_dirty = 0;
+u16 xi_dirty_line = XI_DIRTY_LINE_ALL;
+u16 xi_dirty_start = 0;
+u16 xi_dirty_end = 0;
+u16 xi_fast_char = 0;
+u16 xi_fast_row = 0;
+u16 xi_fast_col = 0;
 u16 xi_mode = 0;                 // 0 normal, 1 insert, 2 colon, 3 search, 4 help
 u16 xi_z_pending = 0;
 u16 xi_undo_line = 0;
@@ -41,6 +49,7 @@ u16 xi_undo_available = 0;
 u16 *xi_status = "NORMAL";
 
 void xi_quit(void) {
+    term_clear();
     term_cursor_show();
     sys_exit(0);
 }
@@ -60,8 +69,9 @@ u16 xi_line_start(u16 line) {
     return i;
 }
 
-u16 xi_line_end(u16 line) {
-    u16 i = xi_line_start(line);
+
+u16 xi_line_end_from_start(u16 line, u16 start) {
+    u16 i = start;
     u16 ch = 0;
 
     while (i < xi_buf_len) {
@@ -72,6 +82,13 @@ u16 xi_line_end(u16 line) {
         i++;
     }
     return i;
+}
+
+u16 xi_line_end(u16 line) {
+    u16 i = xi_line_start(line);
+    u16 ret = xi_line_end_from_start(line, i);
+
+    return ret;
 }
 
 u16 xi_line_count(void) {
@@ -154,6 +171,8 @@ void xi_restore(void) {
         xi_status = "Nothing to undo";
         return;
     }
+
+    xi_fast_char = 0;
     while (i < xi_undo_len) {
         setbyte(xi_buf, i, getbyte(xi_undo, i));
         i++;
@@ -167,6 +186,7 @@ void xi_restore(void) {
         xi_cur_line = xi_line_count() - 1;
     }
     xi_cur_col = xi_cursor_offset() - xi_line_start(xi_cur_line);
+    xi_mark_dirty_from(xi_cur_line);
     xi_undo_available = 0;
     xi_status = "Undone";
 }
@@ -293,6 +313,8 @@ u16 xi_load(void) {
         xi_status = "New file";
         return 0;
     }
+
+    
     while (xi_buf_len < XI_BUF_BYTES) {
         status = sys_read(fd, xi_read_chunk, 64, &nwords);
         if (status == 3) {
@@ -318,8 +340,58 @@ u16 xi_load(void) {
     return 0;
 }
 
+void xi_reset_dirty_range(void) {
+    xi_dirty_start = XI_DIRTY_LINE_NONE;
+    xi_dirty_end = 0;
+}
+
+void xi_mark_dirty_line(u16 line) {
+    if (xi_dirty_line == XI_DIRTY_LINE_ALL) {
+        return;
+    }
+    if (xi_dirty_line == XI_DIRTY_LINE_NONE) {
+        xi_dirty_line = line;
+        xi_dirty_start = line;
+        xi_dirty_end = line;
+        return;
+    }
+    if (line < xi_dirty_start) {
+        xi_dirty_start = line;
+    }
+    if (line > xi_dirty_end) {
+        xi_dirty_end = line;
+    }
+    xi_dirty_line = xi_dirty_start;
+}
+
+void xi_mark_dirty_from(u16 line) {
+    u16 bottom = xi_top_line + XI_SCREEN_ROWS;
+
+    if (bottom > 0) {
+        bottom--;
+    }
+    if (xi_dirty_line == XI_DIRTY_LINE_ALL) {
+        return;
+    }
+    if (xi_dirty_line == XI_DIRTY_LINE_NONE) {
+        xi_dirty_start = line;
+        xi_dirty_end = bottom;
+        xi_dirty_line = xi_dirty_start;
+        return;
+    }
+    if (line < xi_dirty_start) {
+        xi_dirty_start = line;
+    }
+    if (bottom > xi_dirty_end) {
+        xi_dirty_end = bottom;
+    }
+    xi_dirty_line = xi_dirty_start;
+}
+
 void xi_ensure_cursor_visible(void) {
     u16 count = xi_line_count();
+    u16 old_top = xi_top_line;
+    u16 old_left = xi_left_col;
 
     if (xi_cur_line < xi_top_line) {
         xi_top_line = xi_cur_line;
@@ -336,21 +408,16 @@ void xi_ensure_cursor_visible(void) {
     if (xi_cur_col >= (xi_left_col + XI_SCREEN_COLS)) {
         xi_left_col = xi_cur_col - (XI_SCREEN_COLS - 1);
     }
+
+    if (xi_top_line != old_top || xi_left_col != old_left) {
+        xi_fast_char = 0;
+        xi_mark_dirty_from(xi_top_line);
+    }
 }
 
-void xi_redraw(void) {
-    u16 row = 0;
-    u16 line = 0;
-    u16 start = 0;
-    u16 end = 0;
-    u16 i = 0;
-    u16 count = xi_line_count();
+void xi_show_help(void) {
+        term_clear();
 
-    term_cursor_hide();
-
-    xi_ensure_cursor_visible();
-    term_clear();
-    if (xi_mode == 4) {
         term_goto(1, 1);
         sys_puts("XI v0.1 COMMAND HELP");
         term_goto(2, 1);
@@ -371,31 +438,53 @@ void xi_redraw(void) {
         term_clear_eol();
 
         term_cursor_show();
+}
+
+void xi_redraw_dirty(void) {
+    u16 row = 0;
+    u16 line = 0;
+    u16 start = 0;
+    u16 end = 0;
+    u16 i = 0;
+    u16 count = xi_line_count();
+    u16 is_all = (xi_dirty_line == XI_DIRTY_LINE_ALL);
+
+    if (xi_dirty_line == XI_DIRTY_LINE_NONE) {
         return;
     }
+
     while (row < XI_SCREEN_ROWS) {
         line = xi_top_line + row;
-        term_goto(row + 1, 1);
-        term_clear_eol();
-        if (line < count) {
-            start = xi_line_start(line);
-            end = xi_line_end(line);
-            i = 0;
-            if ((start + xi_left_col) < end) {
-                start = start + xi_left_col;
-            } else {
-                start = end;
+
+        if (is_all || (line >= xi_dirty_start && line <= xi_dirty_end)) {
+            term_goto(row + 1, 1);
+            if (line < count) {
+                start = xi_line_start(line);
+                end = xi_line_end_from_start(line, start);
+
+                if ((start + xi_left_col) < end) {
+                    start = start + xi_left_col;
+                } else {
+                    start = end;
+                }
+
+                i = 0;
+                while (start < end && i < 79) {
+                    setbyte(xi_display, i, getbyte(xi_buf, start));
+                    i++;
+                    start++;
+                }
+
+                setbyte(xi_display, i, 0);
+                sys_puts(xi_display);
             }
-            while (start < end && i < 79) {
-                setbyte(xi_display, i, getbyte(xi_buf, start));
-                i++;
-                start++;
-            }
-            setbyte(xi_display, i, 0);
-            sys_puts(xi_display);
+            term_clear_eol();
         }
         row++;
     }
+}
+
+void xi_redraw_status(void) {
     term_goto(XI_STATUS_ROW, 1);
     term_clear_eol();
     if (xi_mode == 1) {
@@ -416,7 +505,48 @@ void xi_redraw(void) {
     if (xi_dirty != 0) {
         sys_puts(" [+]");
     }
-    term_goto(xi_cur_line - xi_top_line + 1, xi_cur_col - xi_left_col + 1);
+}
+
+void xi_redraw(void) {
+    u16 screen_row = 0;
+    u16 screen_col = 0;
+    u16 one[2];
+
+    term_cursor_hide();
+
+    xi_ensure_cursor_visible();
+    if (xi_mode == 4) {
+        xi_show_help();
+        xi_fast_char = 0;
+        return;
+    }
+
+    screen_row = xi_cur_line - xi_top_line + 1;
+    screen_col = xi_cur_col - xi_left_col + 1;
+
+    if (xi_dirty_line == XI_DIRTY_LINE_ALL) {
+        term_clear();
+        xi_fast_char = 0;
+        xi_redraw_dirty();
+    } else if (xi_fast_char != 0 && xi_dirty_start == xi_dirty_end && xi_dirty_start == xi_cur_line) {
+        term_goto(xi_fast_row, xi_fast_col);
+        setbyte(one, 0, xi_fast_char);
+        setbyte(one, 1, 0);
+        sys_puts(one);
+        xi_fast_char = 0;
+    } else {
+        xi_fast_char = 0;
+        if (xi_dirty_line != XI_DIRTY_LINE_NONE) {
+            xi_redraw_dirty();
+        }
+    }
+
+    xi_redraw_status();
+
+    xi_dirty_line = XI_DIRTY_LINE_NONE;
+    xi_reset_dirty_range();
+
+    term_goto(screen_row, screen_col);
     term_cursor_show();
 }
 
@@ -507,31 +637,48 @@ void xi_move_word_backward(void) {
 
 void xi_insert_char(u16 ch) {
     u16 pos = xi_cursor_offset();
+    u16 line_end = xi_line_end(xi_cur_line);
+    u16 at_eol = (pos == line_end);
     u16 one[1];
 
     setbyte(one, 0, ch);
     xi_insert_bytes(pos, one, 1);
     xi_set_cursor_from_offset(pos + 1);
     xi_dirty = 1;
+    xi_mark_dirty_line(xi_cur_line);
+
+    if (at_eol && (xi_cur_col - xi_left_col) < XI_SCREEN_COLS && xi_cur_line >= xi_top_line && xi_cur_line < (xi_top_line + XI_SCREEN_ROWS)) {
+        xi_fast_char = ch;
+        xi_fast_row = xi_cur_line - xi_top_line + 1;
+        xi_fast_col = (xi_cur_col - 1) - xi_left_col + 1;
+    } else {
+        xi_fast_char = 0;
+    }
 }
 
 void xi_insert_newline(void) {
     u16 pos = xi_cursor_offset();
+    u16 line = xi_cur_line;
     u16 one[1];
 
+    xi_fast_char = 0;
     setbyte(one, 0, 10);
     xi_insert_bytes(pos, one, 1);
     xi_set_cursor_from_offset(pos + 1);
     xi_dirty = 1;
+    xi_mark_dirty_from(line);
 }
 
 void xi_open_below(void) {
     u16 end = xi_line_end(xi_cur_line);
+    u16 line = xi_cur_line;
 
+    xi_fast_char = 0;
     xi_snapshot();
     xi_insert_newline_at(end);
     xi_set_cursor_from_offset(end + 1);
     xi_mode = 1;
+    xi_mark_dirty_from(line);
 }
 
 void xi_insert_newline_at(u16 pos) {
@@ -540,16 +687,19 @@ void xi_insert_newline_at(u16 pos) {
     setbyte(one, 0, 10);
     xi_insert_bytes(pos, one, 1);
     xi_dirty = 1;
+    xi_mark_dirty_from(xi_cur_line);
 }
 
 void xi_delete_char(void) {
     u16 pos = xi_cursor_offset();
     u16 ch = getbyte(xi_buf, pos);
 
+    xi_fast_char = 0;
     if (pos < xi_buf_len && ch != 10) {
         xi_snapshot();
         xi_delete_bytes(pos, 1);
         xi_dirty = 1;
+        xi_mark_dirty_line(xi_cur_line);
         xi_set_cursor_from_offset(pos);
     }
 }
@@ -558,7 +708,9 @@ void xi_delete_line(void) {
     u16 start = xi_line_start(xi_cur_line);
     u16 end = xi_line_end(xi_cur_line);
     u16 count = end - start;
+    u16 top_dirty = xi_cur_line;
 
+    xi_fast_char = 0;
     xi_snapshot();
     if (end < xi_buf_len) {
         count++;
@@ -569,6 +721,7 @@ void xi_delete_line(void) {
     }
     xi_cur_col = 0;
     xi_dirty = 1;
+    xi_mark_dirty_from(top_dirty);
 }
 
 void xi_delete_word(void) {
@@ -576,6 +729,7 @@ void xi_delete_word(void) {
     u16 end = pos;
     u16 ch = 0;
 
+    xi_fast_char = 0;
     xi_snapshot();
     while (end < xi_buf_len) {
         ch = getbyte(xi_buf, end);
@@ -591,6 +745,7 @@ void xi_delete_word(void) {
         xi_delete_bytes(pos, end - pos);
         xi_dirty = 1;
         xi_set_cursor_from_offset(pos);
+        xi_mark_dirty_line(xi_cur_line);
     }
 }
 
@@ -613,6 +768,8 @@ void xi_paste(void) {
     if (xi_yank_len == 0) {
         return;
     }
+
+    xi_fast_char = 0;
     xi_snapshot();
     if (pos < xi_buf_len) {
         pos++;
@@ -629,6 +786,7 @@ void xi_paste(void) {
     }
     xi_dirty = 1;
     xi_set_cursor_from_offset(pos);
+    xi_mark_dirty_from(xi_cur_line);
 }
 
 u16 xi_search_match(u16 start) {
@@ -838,6 +996,8 @@ void xi_read_colon(void) {
     u16 key = 0;
     u16 len = 0;
     u16 result = 0;
+    u16 deleted_ch;
+    u16 pos;
 
     xi_mode = 2;
     len = 0;
@@ -863,14 +1023,18 @@ void xi_read_colon(void) {
             }
             return;
         } else if (key == 8 || key == KEY_BACKSPACE) {
-            if (len > 0) {
-                len--;
-                setbyte(xi_command, len, 0);
-                term_goto(XI_STATUS_ROW, 1);
-                term_clear_eol();
-                sys_puts(":");
-                sys_puts(xi_command);
-            }
+            pos = xi_cursor_offset();
+            if (pos > 0) {
+                deleted_ch = getbyte(xi_buf, pos - 1);
+                xi_delete_bytes(pos - 1, 1);
+                xi_dirty = 1;
+                xi_set_cursor_from_offset(pos - 1);
+                if (deleted_ch == 10) {
+                    xi_dirty_line = XI_DIRTY_LINE_ALL;
+                } else {
+                    xi_dirty_line = xi_cur_line;
+                }
+            }            
         } else if (key >= 32 && key < 127 && len < 31) {
             setbyte(xi_command, len, key);
             len++;
@@ -1035,31 +1199,48 @@ void xi_normal_key(u16 key) {
         xi_read_colon();
     } else if (key == 'Z') {
         xi_z_pending = 3;
+    } else if (key == '=') {
+        // This is a debugging feature only
+        xi_dirty_line = XI_DIRTY_LINE_ALL;
+        xi_redraw();
     }
 }
 
 void xi_insert_key(u16 key) {
     u16 pos = 0;
+    u16 deleted_ch = 0;
 
     if (key == 27) {
+        xi_fast_char = 0;
         xi_mode = 0;
         xi_status = "NORMAL";
     } else if (key == 13 || key == 10) {
         xi_insert_newline();
     } else if (key == 8 || key == KEY_BACKSPACE) {
         pos = xi_cursor_offset();
+        xi_fast_char = 0;
         if (pos > 0) {
+            deleted_ch = getbyte(xi_buf, pos - 1);
             xi_delete_bytes(pos - 1, 1);
             xi_dirty = 1;
             xi_set_cursor_from_offset(pos - 1);
+            if (deleted_ch == 10) {
+                xi_mark_dirty_from(xi_cur_line);
+            } else {
+                xi_mark_dirty_line(xi_cur_line);
+            }
         }
     } else if (key == KEY_LEFT) {
+        xi_fast_char = 0;
         xi_move_left();
     } else if (key == KEY_RIGHT) {
+        xi_fast_char = 0;
         xi_move_right();
     } else if (key == KEY_UP) {
+        xi_fast_char = 0;
         xi_move_up();
     } else if (key == KEY_DOWN) {
+        xi_fast_char = 0;
         xi_move_down();
     } else if (key >= 32 && key < 127) {
         xi_insert_char(key);
@@ -1080,6 +1261,7 @@ void main(void) {
     xi_left_col = 0;
     xi_undo_available = 0;
     xi_dirty = 0;
+    xi_dirty_line = XI_DIRTY_LINE_ALL;
     xi_mode = 0;
     term_cursor_hide();
     if (getbyte(xi_filename, 0) == 0) {

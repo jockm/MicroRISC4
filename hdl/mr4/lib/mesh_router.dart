@@ -75,6 +75,7 @@ class Mr4MeshRouter extends Module {
     this.torus = false,
     this.pipelineRouter = false,
     super.name = 'mr4_mesh_router',
+    super.definitionName,
   })  : xWidth = coordWidth(meshCols),
         yWidth = coordWidth(meshRows),
         coreIdWidth = coordWidth(meshCols) + coordWidth(meshRows) {

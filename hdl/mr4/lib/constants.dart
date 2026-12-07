@@ -47,7 +47,8 @@ abstract class MicroRISC4Constants {
   static const int addrNocMboxSrc   = 0x0027; // R: sender core ID of doorbell
   static const int addrNocChCfg0    = 0x0028; // Reserved (unused in direct ring)
   static const int addrNocChCfg1    = 0x0029; // Reserved (unused in direct ring)
-  static const int addrNocInfo      = 0x002A; // R: {fifoDepth[7:0], numCores[7:0]}
+  static const int addrNocInfo      = 0x002A; // R: {fifoDepth[7:0], numCores[7:0]} or {H[3:0], W[3:0], N[7:0]}
+  static const int addrNocBcastSend = 0x002B; // W: broadcast 16-bit word via Hardware Boot Wave (Tile 0 -> all workers)
 
   // Compact IEEE-754 Binary16 (fp16) FPU Accelerator MMIO (0x0030-0x0034, CPU_CAPS.b4)
   static const int addrFpuA         = 0x0030; // R/W: Operand A (fp16 or int16/uint16)

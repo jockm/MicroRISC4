@@ -305,7 +305,7 @@ class CpuCore extends Module {
     final isNocMatch = config.enableNoc
         ? (isMmioPage &
             mmioOff.gte(Const(MicroRISC4Constants.addrNocTxData, width: 6)) &
-            mmioOff.lte(Const(MicroRISC4Constants.addrNocInfo, width: 6)))
+            mmioOff.lte(Const(MicroRISC4Constants.addrNocBcastSend, width: 6)))
         : Const(0);
 
     final isMmio = isMmioCpuid |
@@ -350,7 +350,7 @@ class CpuCore extends Module {
       if (config.enableNoc) {
         m = m |
             (off.gte(Const(MicroRISC4Constants.addrNocTxData, width: 6)) &
-                off.lte(Const(MicroRISC4Constants.addrNocInfo, width: 6)));
+                off.lte(Const(MicroRISC4Constants.addrNocBcastSend, width: 6)));
       }
       if (config.enableFpu) {
         m = m |

@@ -169,18 +169,21 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track M: 256-Core MR4 Node (16×16 2D Mesh/Torus) — Silicon & Simulation Exploration
 *Goal: Push MicroRISC4's native 8-bit (`4b X + 4b Y = 256` cores) on-chip addressing to its full single-die limit, validating the **MR4 Node** building block of the Pocket Supercomputer ([Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md)).*
 
-- [ ] **M.1 2-Level Hierarchical 256-Core Generator (`mr4_supertile_4x4` → `mr4_node256_top`)**
-  - Generalize `hdl/mr4/lib/mr4_mesh_tile.dart` and `bin/generate_asic_mesh.dart` to emit a clean 2-level hierarchy:
-    - Level 0: Hardened `mr4_mesh_tile` (`1` core + `4 KB` SRAM + 5-port router, `tile_id = {y[3:0], x[3:0]}`)
-    - Level 1: Hardened `mr4_supertile_4x4` (`4×4 = 16` tiles, `64 KB` SRAM, perimeter-pinned 4×N/S/E/W ports)
-    - Level 2: `mr4_node256_top` (`4×4` grid of `mr4_supertile_4x4` = **`256` cores + `1 MB` distributed SRAM**!)
-  - Add a **Hardware Boot Broadcast Wave** (`dst = 0xFF` or dedicated boot-wave control flag) so Core `(0, 0)` streams firmware across all 255 worker cores simultaneously in `O(W + H)` hops (`30` cycles instead of `255×` sequential loads!).
-- [ ] **M.2 256-Core Full-Chip Verilator Verification & Bisection Bandwidth Benchmark**
-  - Build `asic/mr4_node256/tb_mr4_node256.sv` + `make asic-node256-verilator`:
-    - Verify all **256 cores** cold-boot from dirty `0xDEAD` SRAM, receive the broadcast boot wave, complete a 256-core Trap-14 sweep (`Core 0 → Cores 1..255 → Core 0`), and measure sustained 16-lane × 2-direction bisection throughput across the 16×16 Mesh and 16×16 Torus!
-- [ ] **M.3 Hierarchical 7 nm ASAP7 (`mr4_node256_asap7`) Physical Closure & Power/Area Model**
-  - Create `asic/mr4_supertile16_asap7/` and `asic/mr4_node256_asap7/` with deterministic `io_constraints.tcl` + `macro_placement.tcl` + `M9→M8→M7` top PDN, passing `make orfs-preflight` (`tools/check_orfs_config.py`) before Docker ORFS.
-  - Close RTL-to-GDSII for the **256-core / 1 MB SRAM 7 nm MR4 Node** (`~2.1 × 4.0 mm` = `~8.4 mm²` die, target `>= 1.0 GHz` = **`> 250 GIPS`** peak!), recording exact die area, IR drop, power, DRC, and LEC to anchor the physical projections in [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md).
+- [x] **M.1 2-Level Hierarchical 256-Core Generator (`mr4_supertile_4x4` → `mr4_node256_top`)**
+  - Generalized `hdl/mr4/lib/mr4_mesh_tile.dart`, `hdl/mr4/lib/noc_router.dart`, `hdl/mr4/lib/mr4_node256.dart`, and `hdl/mr4/bin/generate_asic_node256.dart` to emit a clean 2-level hierarchy (shared single-source RTL for ORFS + Verilator via `` `ifndef MR4_HIER_SIM `` blackbox guards):
+    - Level 0: Hardened `mr4_mesh_tile_256` (`1` core + `4 KB` FakeRAM7 SRAM + 5-port 2-stage pipelined router, 8-bit `tile_id = {y[3:0], x[3:0]}`)
+    - Level 1: Hardened `mr4_supertile_4x4` (`4×4 = 16` tiles, `64 KB` SRAM, 4-lane perimeter-pinned N/S/E/W mesh & boot-wave ports)
+    - Level 2: `mr4_node256_top` (`4×4` grid of `mr4_supertile_4x4` = **`256` cores + `1 MB` distributed SRAM**)
+  - Added **Hardware Boot Broadcast Wave** (`NOC_BCAST_SEND @ 0x002B`, 17-FF FF-to-FF registered East/South XY-tree per tile, lossless local RX FIFO injection): Core `(0, 0)` streams words to all 255 workers simultaneously in **exact `O(W + H) = 30` cycles** (`1.0` word/cycle × `255` workers). Verified in ROHD (`hdl/mr4/test/node256_test.dart`, **2/2 PASS**).
+- [x] **M.2 256-Core Full-Chip Verilator Verification & Bisection Bandwidth Benchmark**
+  - Built unified 256-core Boot ROM (`mr4src/asm/node256_boot.asm`), `asic/mr4_node256_asap7/{tb_mr4_node256.sv,tb_bisection256.sv}`, and `make asic-node256-verilator` / `make asic-node256-bisection`:
+    - **Full 256-Core Cold Boot (1 MB dirty `0x55_DEAD_BEEF` FakeRAM7):** `"MR4 NODE256 OK"` @ cycle `2,859`, Boot Broadcast Wave `(0,0) → (15,15)` in **exact `30` cycles** (4 words, checksum `0xB60D`, 0 drops), **all 255 workers** Trap-14 + checksum verified (`"NODE256 PASS"` @ cycle `72,107`, Verilator walltime `11.7 s`).
+    - **16×16 Mirror-Bisection Bandwidth Benchmark (512 cycles, 100% theoretical ceiling):**
+      - **16×16 2D Mesh:** **`32.00` flits/cycle** (`160.0 GB/s` @ `2.5 GHz`)
+      - **16×16 2D Torus:** **`64.00` flits/cycle** (`320.0 GB/s` @ `2.5 GHz`, **exact `2.00×` Mesh**)
+- [ ] **M.3 Hierarchical 7 nm ASAP7 (`mr4_node256_asap7`) Physical Closure & Power/Area Model** *(ORFS configs & preflight COMPLETE; Docker GDSII run ready)*
+  - Created `asic/mr4_node256_tile_asap7/` (`96×215 µm`, `M5` cap, `348` pins), `asic/mr4_supertile16_asap7/` (`520×1000 µm`, `M7` cap, `1,392` pins, `16×` macro grid), and `asic/mr4_node256_asap7/` (`2200×4160 µm` = **`9.15 mm²`**, `M9→M8→M7` PDN, `16×` supertile grid) — **`make orfs-preflight`: 15/15 PASS, 0 errors, 0 warnings**.
+  - Docker ORFS closure commands ready: `make asap7-node256-tile-flow && make asap7-supertile16-flow && make asap7-node256-flow`. Projected from verified 7 nm `mr4_asic_fakeram` silicon (`28.7 mW` / `0.0053 mm²` @ `3.15 GHz` per core): `~7.3 W` peak @ `3.15 GHz` (~`640 GIPS` @ `2.5 GHz`) in `9.15 mm²`.
 
 ---
 

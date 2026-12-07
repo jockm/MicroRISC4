@@ -195,6 +195,12 @@ ASIC_MESH_ROWS         ?= 4
 ASIC_MESH_TORUS        ?= 0
 ASIC_MESH_PIPELINE_ROUTER ?= 0
 
+# 256-Core (16x16) 2-Level Hierarchical MR4 Node (Phase 4 Track M)
+ASIC_NODE256_BLD       := $(BUILD_DIR)/asic_node256_asap7
+ASIC_NODE256_BOOT      ?= mr4src/asm/node256_boot.asm
+ASIC_NODE256_TOP       ?= mr4_node256_top
+ASIC_NODE256_TORUS     ?= 0
+
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
@@ -1596,6 +1602,166 @@ asap7-mesh16-flow:
 		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_mesh16_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
 	fi
 	@echo "==> 4x4 (16-Tile) 7nm ASAP7 2D Mesh GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base/"
+	@$(DOT_CLEAN_CMD)
+
+# ------------------------------------------------------------------------------
+# 256-Core (16x16) 2-Level Hierarchical MR4 Node (Phase 4 Track M)
+# ------------------------------------------------------------------------------
+
+$(ASIC_NODE256_BLD):
+	mkdir -p $@
+
+generate-asic-node256: setup | $(ASIC_NODE256_BLD)
+	@echo "==> Assembling unified 256-Core Boot ROM ($(ASIC_NODE256_BOOT)) -> $(ASIC_NODE256_BLD)/node256_boot.hex..."
+	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_NODE256_BOOT)" --hex -o "$(ASIC_NODE256_BLD)/node256_boot.hex" -l "$(ASIC_NODE256_BLD)/node256_boot.lst"
+	@echo "==> Generating 2-level 256-Core Node (mr4_mesh_tile_256 -> mr4_supertile_4x4 -> $(ASIC_NODE256_TOP))..."
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_asic_node256.dart \
+		--boot-hex "$(CURDIR)/$(ASIC_NODE256_BLD)/node256_boot.hex" \
+		--boot-rom-base "$(ASIC_BOOT_ROM_BASE)" \
+		--boot-rom-words "$(ASIC_BOOT_ROM_WORDS)" \
+		--out "$(CURDIR)/$(ASIC_NODE256_BLD)" \
+		--mem-target sram1p \
+		--sram-pdk asap7 \
+		--mem-words 2048 \
+		--mem-latency 2 \
+		--clk-mhz 2500 \
+		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		$(if $(filter 1,$(ASIC_NODE256_TORUS)),--torus,) \
+		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
+		--top-name "$(ASIC_NODE256_TOP)"
+	@$(DOT_CLEAN_CMD)
+
+asic-node256-check: generate-asic-node256
+	@echo "==> Checking $(ASIC_NODE256_BLD)/*.sv for forbidden FPGA primitives..."
+	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" \
+		"$(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv" \
+		"$(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv" \
+		"$(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv"; then \
+		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found!"; exit 1; \
+	fi
+	@echo "==> Running Yosys structural check on all 3 hierarchy levels..."
+	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/tile256_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv; hierarchy -check -top mr4_mesh_tile_256; proc; opt; check -assert; stat" | tail -n 20
+	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/supertile_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv; hierarchy -check -top mr4_supertile_4x4; proc; opt; check -assert; stat" | tail -n 15
+	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/node256_check.log" \
+		-p "read_verilog -sv -DSYNTHESIS $(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv; hierarchy -check -top $(ASIC_NODE256_TOP); proc; opt; check -assert; stat" | tail -n 15
+	@$(PYTHON) tools/check_orfs_config.py \
+		asic/mr4_node256_tile_asap7/config.mk \
+		asic/mr4_supertile16_asap7/config.mk \
+		asic/mr4_node256_asap7/config.mk
+	@echo "==> [PASS] 256-Core 2-level hierarchy & ORFS preflight clean!"
+	@$(DOT_CLEAN_CMD)
+
+asic-node256-verilator:
+	@"$(MAKE)" generate-asic-node256 FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
+	@echo "==> Compiling 256-Core Full-Chip Verilator sim (256x dirty FakeRAM7 = 1 MB SRAM)..."
+	@$(VERILATOR) --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
+		-DSYNTHESIS -DMR4_HIER_SIM -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		--top-module tb_mr4_node256 \
+		--Mdir "$(ASIC_NODE256_BLD)/obj_node256" \
+		-o Vtb_mr4_node256 \
+		asic/mr4_fakeram/sim/fakeram_models.sv \
+		asic/mr4_node256_asap7/tb_mr4_node256.sv \
+		"$(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv" \
+		"$(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv" \
+		"$(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv"
+	@echo "==> Running 256-Core Full-Chip Verilator simulation..."
+	@"$(ASIC_NODE256_BLD)/obj_node256/Vtb_mr4_node256"
+	@"$(MAKE)" asic-node256-bisection
+	@$(DOT_CLEAN_CMD)
+
+asic-node256-bisection:
+	@echo "==> Compiling 16x16 Mesh vs Torus Bisection Bandwidth Benchmark..."
+	@$(VERILATOR) --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE -Wno-MODDUP \
+		--top-module tb_bisection256 \
+		--Mdir "$(ASIC_NODE256_BLD)/obj_bisect256" \
+		-o Vtb_bisection256 \
+		asic/mr4_node256_asap7/tb_bisection256.sv \
+		"$(ASIC_NODE256_BLD)/mr4_mesh_router_256.sv" \
+		"$(ASIC_NODE256_BLD)/mr4_torus_router_256.sv"
+	@echo "==> Running 16x16 Mesh vs Torus Bisection Bandwidth Benchmark..."
+	@"$(ASIC_NODE256_BLD)/obj_bisect256/Vtb_bisection256"
+	@$(DOT_CLEAN_CMD)
+
+asap7-node256-tile-flow: generate-asic-node256
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_node256_tile_asap7/config.mk
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_node256_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_node256_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_node256_tile_asap7/base" \
+	          "$(ASIC_BLD)/orfs/results/asap7/mr4_node256_tile_asap7/base"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Hardening Level-0 7nm ASAP7 mr4_mesh_tile_256 in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_node256_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_node256_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	fi
+	@$(DOT_CLEAN_CMD)
+
+asap7-supertile16-flow:
+	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_node256_tile_asap7/base"; \
+	if [ ! -f "$$TILE_OUT/mr4_mesh_tile_256.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
+		echo "[FAIL] Hardened mr4_mesh_tile_256 abstracts not found. Run 'make asap7-node256-tile-flow' first."; exit 1; \
+	fi
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_supertile16_asap7/config.mk
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_supertile16_asap7/base" \
+	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_supertile16_asap7/base" \
+	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_supertile16_asap7/base" \
+	          "$(ASIC_BLD)/orfs/results/asap7/mr4_supertile16_asap7/base"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Hardening Level-1 7nm ASAP7 4x4 mr4_supertile_4x4 in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_supertile16_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_supertile16_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
+	fi
+	@$(DOT_CLEAN_CMD)
+
+asap7-node256-flow:
+	@ST_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_supertile16_asap7/base"; \
+	if [ ! -f "$$ST_OUT/mr4_supertile_4x4.lef" ] || [ ! -f "$$ST_OUT/6_final.gds" ]; then \
+		echo "[FAIL] Hardened mr4_supertile_4x4 abstracts not found. Run 'make asap7-supertile16-flow' first."; exit 1; \
+	fi
+	@$(PYTHON) tools/check_orfs_config.py asic/mr4_node256_asap7/config.mk
+	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_node256_asap7/base" \
+	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_node256_asap7/base" \
+	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_node256_asap7/base" \
+	          "$(ASIC_BLD)/orfs/results/asap7/mr4_node256_asap7/base"
+	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
+		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
+		HOST_ROOT="$(CURDIR)"; \
+		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
+		DOCKER_USER_FLAG=""; \
+		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
+		echo "==> Assembling Level-2 7nm ASAP7 256-Core mr4_node256_top (9.15 mm^2) in Docker..."; \
+		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
+			-v "$$HOST_ROOT:/work/mr4" \
+			"$(ORFS_DOCKER_IMAGE)" \
+			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_node256_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	else \
+		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_node256_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
+	fi
 	@$(DOT_CLEAN_CMD)
 
 # Validate all ORFS config.mk / IO_CONSTRAINTS / MACRO_PLACEMENT_TCL files before Docker runs

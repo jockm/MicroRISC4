@@ -121,6 +121,7 @@ class NocRouterNi extends Module {
   final int meshCols;
   final int meshRows;
   final int coreIdWidth;
+  final bool enableBootWave;
   final MemoryTarget memoryTarget;
 
   static int idWidthForCores(int numCores) =>
@@ -143,6 +144,7 @@ class NocRouterNi extends Module {
     this.fifoDepth = 16,
     this.meshCols = 0,
     this.meshRows = 0,
+    this.enableBootWave = false,
     this.memoryTarget = MemoryTarget.fpgaEcp5,
     super.name = 'noc_router_ni',
   }) : coreIdWidth = idWidthForCores(numCores) {
@@ -175,6 +177,10 @@ class NocRouterNi extends Module {
     final outPayload =
         addOutput('netOutPayload', width: MicroRISC4Constants.dataWidth);
     final trapReq = addOutput('mboxTrapReq');
+    final bcastOutValid = enableBootWave ? addOutput('bcastOutValid') : null;
+    final bcastOutPayload = enableBootWave
+        ? addOutput('bcastOutPayload', width: MicroRISC4Constants.dataWidth)
+        : null;
 
     final rxPtrWidth = (fifoDepth - 1).bitLength;
     final rxCntWidth = fifoDepth.bitLength;
@@ -249,6 +255,7 @@ class NocRouterNi extends Module {
     final isRxTryR = off.eq(Const(0x4, width: 4));
     final isMboxSend = off.eq(Const(0x5, width: 4));
     final isMboxData = off.eq(Const(0x6, width: 4));
+    final isBcastSend = off.eq(Const(0xB, width: 4));
 
     final rxPop = re & (isRxData | isRxTryR) & rxNotEmpty;
     final mboxPop = re & isMboxData & mboxValidQ;
@@ -318,6 +325,23 @@ class NocRouterNi extends Module {
     trapReq <= mboxValidQ;
 
     final wdataDstValid = wdata.lt(Const(numCores, width: MicroRISC4Constants.dataWidth));
+
+    if (enableBootWave) {
+      final bcastValidQ = Logic(name: 'bcastValidQ');
+      final bcastPayloadQ =
+          Logic(name: 'bcastPayloadQ', width: MicroRISC4Constants.dataWidth);
+      bcastOutValid! <= bcastValidQ;
+      bcastOutPayload! <= bcastPayloadQ;
+      Sequential(clk, reset: reset, resetValues: {
+        bcastValidQ: 0,
+        bcastPayloadQ: 0,
+      }, [
+        bcastValidQ < (we & isBcastSend),
+        If(we & isBcastSend, then: [
+          bcastPayloadQ < wdata,
+        ]),
+      ]);
+    }
 
     Sequential(clk, reset: reset, resetValues: {
       dstCoreQ: coreId & ((1 << coreIdWidth) - 1),

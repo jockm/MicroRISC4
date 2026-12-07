@@ -35,6 +35,8 @@ class Mr4MeshTile extends Module {
   final int uartDivisor;
   final bool torus;
   final bool pipelineRouter;
+  final bool enableBootWave;
+  final String tileModuleName;
 
   Mr4MeshTile({
     required Logic clk,
@@ -69,10 +71,17 @@ class Mr4MeshTile extends Module {
     required Logic wInDst,
     required Logic wInPayload,
     required Logic wOutReady,
+    // Optional Hardware Boot Broadcast Wave inputs (Track M)
+    Logic? bwWInValid,
+    Logic? bwWInData,
+    Logic? bwNInValid,
+    Logic? bwNInData,
     this.meshCols = 4,
     this.meshRows = 4,
     this.torus = false,
     this.pipelineRouter = false,
+    this.enableBootWave = false,
+    this.tileModuleName = 'mr4_mesh_tile',
     this.nocFifoDepth = 16,
     CpuConfig? config,
     int? uartDivisor,
@@ -172,6 +181,26 @@ class Mr4MeshTile extends Module {
     final wOutDstOut = addOutput('w_out_dst', width: coreIdWidth);
     final wOutPayloadOut = addOutput('w_out_payload', width: dw);
 
+    // Optional Hardware Boot Broadcast Wave perimeter ports (Track M)
+    final bwWInV =
+        enableBootWave ? addInput('bw_w_in_valid', bwWInValid ?? Const(0)) : null;
+    final bwWInD = enableBootWave
+        ? addInput('bw_w_in_data', bwWInData ?? Const(0, width: dw), width: dw)
+        : null;
+    final bwNInV =
+        enableBootWave ? addInput('bw_n_in_valid', bwNInValid ?? Const(0)) : null;
+    final bwNInD = enableBootWave
+        ? addInput('bw_n_in_data', bwNInData ?? Const(0, width: dw), width: dw)
+        : null;
+    final bwEOutValidOut =
+        enableBootWave ? addOutput('bw_e_out_valid') : null;
+    final bwEOutDataOut =
+        enableBootWave ? addOutput('bw_e_out_data', width: dw) : null;
+    final bwSOutValidOut =
+        enableBootWave ? addOutput('bw_s_out_valid') : null;
+    final bwSOutDataOut =
+        enableBootWave ? addOutput('bw_s_out_data', width: dw) : null;
+
     final sysReset = ~rstN;
 
     // UART RX/TX MMIO latches
@@ -234,13 +263,13 @@ class Mr4MeshTile extends Module {
       name: 'cpu_core',
     );
 
-    // Fast MMIO decode for NoC NI (0x0020..0x002A)
+    // Fast MMIO decode for NoC NI (0x0020..0x002A, or 0x002B with Boot Wave)
     final busAddr = cpu.portBAddr;
     final busWdata = cpu.portBWdata;
     final busWe = cpu.portBWe;
     final busEn = cpu.portBEn;
     final inNocRange = busAddr.slice(15, 4).eq(Const(0x002, width: 12)) &
-        busAddr.slice(3, 0).lte(Const(0xA, width: 4));
+        busAddr.slice(3, 0).lte(Const(enableBootWave ? 0xB : 0xA, width: 4));
 
     // Late-bound router <-> local NI wires
     final rtrLOutValid = Logic(name: 'rtr_l_out_valid');
@@ -249,6 +278,43 @@ class Mr4MeshTile extends Module {
     final rtrLOutPayload = Logic(name: 'rtr_l_out_payload', width: dw);
     final rtrLInReady = Logic(name: 'rtr_l_in_ready');
 
+    // Optional registered XY-tree Hardware Boot Broadcast Wave (17 FFs/tile):
+    // Core (0,0) writes NOC_BCAST_SEND (0x002B) -> propagates East along row 0
+    // and South down every column, reaching tile (x,y) in exactly x+y cycles
+    // with zero duplicates and 1.0 word/cycle sustained throughput!
+    Logic niInValid = rtrLOutValid;
+    Logic niInType = rtrLOutType;
+    Logic niInSrc = rtrLOutSrc;
+    Logic niInPayload = rtrLOutPayload;
+    Logic? bwDeliver;
+    Logic? bwIsRoot;
+    Logic? bwIsTopRow;
+    Logic? bwRegValidQ;
+    Logic? bwRegDataQ;
+
+    if (enableBootWave) {
+      final xWidth = Mr4MeshRouter.coordWidth(meshCols);
+      final yWidth = Mr4MeshRouter.coordWidth(meshRows);
+      bwIsRoot = tileId.eq(Const(0, width: coreIdWidth));
+      bwIsTopRow =
+          tileId.slice(coreIdWidth - 1, xWidth).eq(Const(0, width: yWidth));
+      bwRegValidQ = Logic(name: 'bw_reg_valid_q');
+      bwRegDataQ = Logic(name: 'bw_reg_data_q', width: dw);
+      Sequential(clk, reset: sysReset, resetValues: {
+        bwRegValidQ: 0,
+        bwRegDataQ: 0,
+      }, [
+        bwRegValidQ <
+            mux(bwIsRoot, Const(0), mux(bwIsTopRow, bwWInV!, bwNInV!)),
+        bwRegDataQ < mux(bwIsTopRow, bwWInD!, bwNInD!),
+      ]);
+      bwDeliver = (~bwIsRoot) & bwRegValidQ;
+      niInValid = mux(bwDeliver, Const(1), rtrLOutValid);
+      niInType = mux(bwDeliver, Const(0), rtrLOutType);
+      niInSrc = mux(bwDeliver, Const(0, width: coreIdWidth), rtrLOutSrc);
+      niInPayload = mux(bwDeliver, bwRegDataQ, rtrLOutPayload);
+    }
+
     final ni = NocRouterNi(
       clk: clk,
       reset: sysReset,
@@ -256,19 +322,29 @@ class Mr4MeshTile extends Module {
       mmioWdata: busWdata,
       mmioWe: busEn & busWe & inNocRange,
       mmioRe: busEn & (~busWe) & inNocRange,
-      netInValid: rtrLOutValid,
-      netInType: rtrLOutType,
-      netInSrcCore: rtrLOutSrc,
-      netInPayload: rtrLOutPayload,
+      netInValid: niInValid,
+      netInType: niInType,
+      netInSrcCore: niInSrc,
+      netInPayload: niInPayload,
       netOutReady: rtrLInReady,
       coreId: 0,
       numCores: numCores,
       fifoDepth: nocFifoDepth,
       meshCols: meshCols,
       meshRows: meshRows,
+      enableBootWave: enableBootWave,
       memoryTarget: baseCfg.memoryTarget,
       name: 'noc_ni',
     );
+
+    if (enableBootWave) {
+      final bwOutV = mux(bwIsRoot!, ni.output('bcastOutValid'), bwRegValidQ!);
+      final bwOutD = mux(bwIsRoot, ni.output('bcastOutPayload'), bwRegDataQ!);
+      bwSOutValidOut! <= bwOutV;
+      bwSOutDataOut! <= bwOutD;
+      bwEOutValidOut! <= bwIsTopRow! & bwOutV;
+      bwEOutDataOut! <= bwOutD;
+    }
 
     nocRdataBus <= ni.output('mmioRdata');
 
@@ -320,7 +396,9 @@ class Mr4MeshTile extends Module {
       lInType: ni.output('netOutType'),
       lInDst: ni.output('netOutDstCore'),
       lInPayload: ni.output('netOutPayload'),
-      lOutReady: ni.output('netInReady'),
+      lOutReady: enableBootWave
+          ? ((~bwDeliver!) & ni.output('netInReady'))
+          : ni.output('netInReady'),
       meshCols: meshCols,
       meshRows: meshRows,
       torus: torus,
@@ -403,10 +481,15 @@ class Mr4MeshTile extends Module {
   }
 
   @override
-  String get definitionName => 'mr4_mesh_tile';
+  String get definitionName => tileModuleName;
 
   Logic get uartTxd => output('uart_txd');
   Logic get debugPc => output('debug_pc');
+
+  Logic get bwEOutValid => output('bw_e_out_valid');
+  Logic get bwEOutData => output('bw_e_out_data');
+  Logic get bwSOutValid => output('bw_s_out_valid');
+  Logic get bwSOutData => output('bw_s_out_data');
 
   Logic get nInReady => output('n_in_ready');
   Logic get nOutValid => output('n_out_valid');
@@ -440,6 +523,9 @@ class Mr4MeshTile extends Module {
 /// Port-exact `(* blackbox *)` SystemVerilog stub for hardened `mr4_mesh_tile` macros.
 class Mr4MeshTileBlackbox extends Module with SystemVerilog {
   final int coreIdWidth;
+  final bool enableBootWave;
+  final String tileModuleName;
+  final bool ifdefSynthesisGuard;
 
   Mr4MeshTileBlackbox({
     required Logic clk,
@@ -470,9 +556,16 @@ class Mr4MeshTileBlackbox extends Module with SystemVerilog {
     required Logic wInDst,
     required Logic wInPayload,
     required Logic wOutReady,
+    Logic? bwWInValid,
+    Logic? bwWInData,
+    Logic? bwNInValid,
+    Logic? bwNInData,
     required this.coreIdWidth,
+    this.enableBootWave = false,
+    this.tileModuleName = 'mr4_mesh_tile',
+    this.ifdefSynthesisGuard = false,
     super.name = 'mr4_mesh_tile_inst',
-  }) : super(definitionName: 'mr4_mesh_tile') {
+  }) : super(definitionName: tileModuleName) {
     const dw = MicroRISC4Constants.dataWidth;
     addInput('clk', clk);
     addInput('rst_n', rstN);
@@ -507,6 +600,17 @@ class Mr4MeshTileBlackbox extends Module with SystemVerilog {
     addInput('w_in_payload', wInPayload, width: dw);
     addInput('w_out_ready', wOutReady);
 
+    if (enableBootWave) {
+      addInput('bw_w_in_valid', bwWInValid ?? Const(0));
+      addInput('bw_w_in_data', bwWInData ?? Const(0, width: dw), width: dw);
+      addInput('bw_n_in_valid', bwNInValid ?? Const(0));
+      addInput('bw_n_in_data', bwNInData ?? Const(0, width: dw), width: dw);
+      addOutput('bw_e_out_valid');
+      addOutput('bw_e_out_data', width: dw);
+      addOutput('bw_s_out_valid');
+      addOutput('bw_s_out_data', width: dw);
+    }
+
     addOutput('uart_txd');
     addOutput('debug_pc', width: 16);
 
@@ -521,10 +625,15 @@ class Mr4MeshTileBlackbox extends Module with SystemVerilog {
   }
 
   @override
-  String get definitionName => 'mr4_mesh_tile';
+  String get definitionName => tileModuleName;
 
   Logic get uartTxd => output('uart_txd');
   Logic get debugPc => output('debug_pc');
+
+  Logic get bwEOutValid => output('bw_e_out_valid');
+  Logic get bwEOutData => output('bw_e_out_data');
+  Logic get bwSOutValid => output('bw_s_out_valid');
+  Logic get bwSOutData => output('bw_s_out_data');
 
   Logic get nInReady => output('n_in_ready');
   Logic get nOutValid => output('n_out_valid');
@@ -571,9 +680,22 @@ class Mr4MeshTileBlackbox extends Module with SystemVerilog {
   output logic $idRange${p}_out_dst,
   output logic [15:0] ${p}_out_payload''';
 
-    return '''
+    final bwPorts = enableBootWave
+        ? '''
+  input  logic bw_w_in_valid,
+  input  logic [15:0] bw_w_in_data,
+  input  logic bw_n_in_valid,
+  input  logic [15:0] bw_n_in_data,
+  output logic bw_e_out_valid,
+  output logic [15:0] bw_e_out_data,
+  output logic bw_s_out_valid,
+  output logic [15:0] bw_s_out_data,
+'''
+        : '';
+
+    final body = '''
 (* blackbox *)
-module mr4_mesh_tile (
+module $tileModuleName (
   input  logic clk,
   input  logic rst_n,
   input  logic ${idRange}tile_id,
@@ -582,11 +704,15 @@ ${dirPorts('n')},
 ${dirPorts('s')},
 ${dirPorts('e')},
 ${dirPorts('w')},
-  output logic uart_txd,
+${bwPorts}  output logic uart_txd,
   output logic [15:0] debug_pc
 );
 endmodule
 ''';
+    if (ifdefSynthesisGuard) {
+      return '`ifndef MR4_HIER_SIM\n$body`endif\n';
+    }
+    return body;
   }
 }
 
@@ -619,6 +745,7 @@ class Mr4MeshCluster extends Module {
   final int coreIdWidth;
   final bool torus;
   final bool pipelineRouter;
+  final bool enableBootWave;
   final bool useTileBlackbox;
   final List<Mr4MeshTile> tiles = [];
 
@@ -630,6 +757,7 @@ class Mr4MeshCluster extends Module {
     this.meshRows = 4,
     this.torus = false,
     this.pipelineRouter = false,
+    this.enableBootWave = false,
     int nocFifoDepth = 16,
     CpuConfig? tileConfig,
     int? uartDivisor,
@@ -663,6 +791,20 @@ class Mr4MeshCluster extends Module {
     final sOut = List.generate(numTiles, (i) => _MeshLink('link_${i}_s', coreIdWidth));
     final eOut = List.generate(numTiles, (i) => _MeshLink('link_${i}_e', coreIdWidth));
     final wOut = List.generate(numTiles, (i) => _MeshLink('link_${i}_w', coreIdWidth));
+
+    // Optional Boot Broadcast Wave directed wires (East along row 0, South down cols)
+    final bwEOutV = enableBootWave
+        ? List.generate(numTiles, (i) => Logic(name: 'bw_${i}_e_v'))
+        : <Logic>[];
+    final bwEOutD = enableBootWave
+        ? List.generate(numTiles, (i) => Logic(name: 'bw_${i}_e_d', width: dw))
+        : <Logic>[];
+    final bwSOutV = enableBootWave
+        ? List.generate(numTiles, (i) => Logic(name: 'bw_${i}_s_v'))
+        : <Logic>[];
+    final bwSOutD = enableBootWave
+        ? List.generate(numTiles, (i) => Logic(name: 'bw_${i}_s_d', width: dw))
+        : <Logic>[];
 
     final zero1 = Const(0);
     final one1 = Const(1);
@@ -719,6 +861,11 @@ class Mr4MeshCluster extends Module {
         final wInP = hasW ? eOut[wNbr].payload : zeroP;
         final wOutRdy = hasW ? wOut[i].ready : one1;
 
+        final bwWInV = (enableBootWave && x > 0) ? bwEOutV[idx(x - 1, y)] : zero1;
+        final bwWInD = (enableBootWave && x > 0) ? bwEOutD[idx(x - 1, y)] : zeroP;
+        final bwNInV = (enableBootWave && y > 0) ? bwSOutV[idx(x, y - 1)] : zero1;
+        final bwNInD = (enableBootWave && y > 0) ? bwSOutD[idx(x, y - 1)] : zeroP;
+
         if (useTileBlackbox) {
           final bb = Mr4MeshTileBlackbox(
             clk: clk,
@@ -749,9 +896,20 @@ class Mr4MeshCluster extends Module {
             wInDst: wInDc,
             wInPayload: wInP,
             wOutReady: wOutRdy,
+            bwWInValid: enableBootWave ? bwWInV : null,
+            bwWInData: enableBootWave ? bwWInD : null,
+            bwNInValid: enableBootWave ? bwNInV : null,
+            bwNInData: enableBootWave ? bwNInD : null,
             coreIdWidth: coreIdWidth,
+            enableBootWave: enableBootWave,
             name: 'u_tile_${x}_$y',
           );
+          if (enableBootWave) {
+            bwEOutV[i] <= bb.bwEOutValid;
+            bwEOutD[i] <= bb.bwEOutData;
+            bwSOutV[i] <= bb.bwSOutValid;
+            bwSOutD[i] <= bb.bwSOutData;
+          }
           if (hasN) sOut[nNbr].ready <= bb.nInReady;
           if (hasS) nOut[sNbr].ready <= bb.sInReady;
           if (hasE) wOut[eNbr].ready <= bb.eInReady;
@@ -815,16 +973,27 @@ class Mr4MeshCluster extends Module {
             wInDst: wInDc,
             wInPayload: wInP,
             wOutReady: wOutRdy,
+            bwWInValid: enableBootWave ? bwWInV : null,
+            bwWInData: enableBootWave ? bwWInD : null,
+            bwNInValid: enableBootWave ? bwNInV : null,
+            bwNInData: enableBootWave ? bwNInD : null,
             meshCols: meshCols,
             meshRows: meshRows,
             torus: torus,
             pipelineRouter: pipelineRouter,
+            enableBootWave: enableBootWave,
             nocFifoDepth: nocFifoDepth,
             config: tileConfig,
             uartDivisor: uartDivisor,
             name: 'u_tile_${x}_$y',
           );
           tiles.add(tile);
+          if (enableBootWave) {
+            bwEOutV[i] <= tile.bwEOutValid;
+            bwEOutD[i] <= tile.bwEOutData;
+            bwSOutV[i] <= tile.bwSOutValid;
+            bwSOutD[i] <= tile.bwSOutData;
+          }
 
           if (hasN) sOut[nNbr].ready <= tile.nInReady;
           if (hasS) nOut[sNbr].ready <= tile.sInReady;

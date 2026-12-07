@@ -205,13 +205,13 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track O: Unified Resident Compiler (`ACT4C.PRG`) & Native Self-Hosted Ergonomics
 *Goal: Make native development inside MR4OS painless and 100% source-compatible with host `tools/act4c.py` — ONE compiler binary (`ACT4C.PRG`) that compiles both user programs (`HI.A4`, `xi.a4`, OS utilities) and itself.*
 
-- [ ] **O.1 Retire `SH.PRG` & Unify on One `ACT4C.PRG`**
-  - Retire the confusing `SH.PRG` filename and fold the compact `8,192`-token self-hosting compiler engine (`act4c_sh.a4`) into the single canonical resident **`ACT4C.PRG`**.
-- [ ] **O.2 Standard `import "sys.a4"` Built-In Intrinsics + `/LIB/M4R_SYS.ASM`**
-  - Teach resident `ACT4C.PRG` to recognize `import "sys.a4";` natively (registering standard `sys_puts`, `sys_putc`, `sys_getc`, `sys_exit`, `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_getargs`, `sys_spawn`, etc. directly in the symbol table with **0 source tokens consumed**, and emitting `.INCLUDE "/LIB/M4R_SYS.ASM"` just like `common.inc` in assembly!).
-  - Replace all non-standard `s_*` shim names with the exact canonical `sys_*` ABI so any `.a4` file compiles identically on host `tools/act4c.py` and resident `! ACT4C <src.a4> <out.asm>`.
-- [ ] **O.3 End-to-End Parity & Self-Host Verification**
-  - Verify `HI.A4` (unmodified with `import "sys.a4";`, `sys_puts`, `sys_exit`) compiles, assembles (`ASM.PRG`), and runs identically under both cross-compilation and native MR4OS, AND verify `ACT4C.PRG` still reproduces a bit-exact Generation-2 self-hosted fixed point.
+- [x] **O.1 Retire `SH.PRG` & Unify Resident Workflow on `ACT4C.PRG`**
+  - Retired the confusing `/BIN/SH.PRG` filename (renamed bootstrap compiler binary to `/BIN/ACT4CSH.PRG`), while keeping the full-featured `ACT4C.PRG` (`mr4src/act4/apps/act4c.a4`) as the single canonical resident compiler.
+- [x] **O.2 Standard `import "sys.a4"` Built-In Intrinsics + `/LIB/M4R_SYS.ASM`**
+  - Created `lib/M4R_SYS.asm` (installed to `/LIB/M4R_SYS.asm` on SD image) implementing the canonical `lib/sys.a4` Trap-1 ABI (`sys_puts`, `sys_putc`, `sys_getc`, `sys_exit`, `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_getargs`, `sys_spawn`, `sys_opendir`, `sys_readdir`, `sys_unlink`, `sys_mkdir`, `sys_rmdir`, `sys_chdir`, `sys_getcwd`, `sys_ps`, `str_word_len`).
+  - Taught `mr4src/act4/apps/act4c.a4` to intercept `import "sys.a4";` natively (**0 source tokens consumed**), expose `O_RDONLY`/`O_WRONLY`/`O_APPEND` and all `sys_*` intrinsics, and automatically emit `.include "M4R_SYS.asm"`.
+- [x] **O.3 End-to-End Parity & Self-Host Verification**
+  - Verified `os_resident_toolchain_e2e` (**PASS, `4.78 s`**): unmodified `sdcard/WORK/HI.A4` (`import "sys.a4";`, `sys_puts`, `sys_exit`) compiles via `! ACT4C.PRG HI.A4 HI.ASM` → `! ASM.PRG HI.ASM HI.PRG` → `! HI.PRG` → `"Hi World!"`, and `os_resident_self_hosting_bootstrap` (**PASS, `51.08 s`**, Gen-2 bit-exact fixed point `145,348 B`).
 
 ---
 

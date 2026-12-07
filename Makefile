@@ -1902,12 +1902,13 @@ $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 
 os-build: $(OS_MAIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
-$(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm
+$(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
 	rm -rf $(SD_SRC_DIR)
 	mkdir -p $(SD_SRC_DIR)/BIN $(SD_SRC_DIR)/LIB
 	cp -R $(SD_DATA_DIR)/. $(SD_SRC_DIR)/
 	cp $(LIB_DIR)/*.a4 $(SD_SRC_DIR)/LIB/
 	cp $(LIB_DIR)/M4R_LIB.asm $(SD_SRC_DIR)/LIB/M4R_LIB.asm
+	cp $(LIB_DIR)/M4R_SYS.asm $(SD_SRC_DIR)/LIB/M4R_SYS.asm
 	cp $(LS_PRG) $(SD_SRC_DIR)/BIN/LS.PRG
 	cp $(PS_PRG) $(SD_SRC_DIR)/BIN/PS.PRG
 	cp $(CAT_PRG) $(SD_SRC_DIR)/BIN/CAT.PRG
@@ -1916,7 +1917,7 @@ $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB
 	cp $(MUL_PRG) $(SD_SRC_DIR)/BIN/MUL.PRG
 	cp $(ASM_PRG) $(SD_SRC_DIR)/BIN/ASM.PRG
 	cp $(ACT4C_PRG) $(SD_SRC_DIR)/BIN/ACT4C.PRG
-	cp $(ACT4C_SH_PRG) $(SD_SRC_DIR)/BIN/SH.PRG
+	cp $(ACT4C_SH_PRG) $(SD_SRC_DIR)/BIN/ACT4CSH.PRG
 
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)

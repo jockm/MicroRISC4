@@ -4252,6 +4252,8 @@ def test_os_resident_toolchain_e2e(args):
         shutil.copy(OS_BUILD / "act4c.prg", bin_dir / "ACT4C.PRG")
         shutil.copy(OS_BUILD / "asm.prg", bin_dir / "ASM.PRG")
         shutil.copy(LIB_DIR / "M4R_LIB.asm", lib_dir / "M4R_LIB.asm")
+        shutil.copy(LIB_DIR / "M4R_SYS.asm", lib_dir / "M4R_SYS.asm")
+        shutil.copy(REPO_ROOT / "sdcard/WORK/HI.A4", work / "HI.A4")
 
         # Compact standalone Mr4OS app exercising structs, arrays, M4R_LIB (MULT/DIV/MOD),
         # loops, getbyte/setbyte, and live Mr4OS console output (no host transformation!)
@@ -4353,6 +4355,17 @@ def test_os_resident_toolchain_e2e(args):
         out_r = run_cmd("! APP.PRG", max_steps=10000000)
         assert "E2E 42\r\n" in out_r, f"Unexpected APP.PRG output: {out_r!r}"
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
+        # Track O: Unmodified HI.A4 (import "sys.a4"; sys_puts; sys_exit) -> HI.ASM -> HI.PRG -> ! HI.PRG
+        out_hc = run_cmd("! ACT4C.PRG HI.A4 HI.ASM")
+        assert "act4c: wrote Stage 3 assembly to HI.ASM" in out_hc, out_hc
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        out_ha = run_cmd("! ASM.PRG HI.ASM HI.PRG")
+        assert "asm: wrote HI.PRG" in out_ha, out_ha
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+        out_hr = run_cmd("! HI.PRG", max_steps=10000000)
+        assert "Hi World!" in out_hr, f"Unexpected HI.PRG output: {out_hr!r}"
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
 
 
@@ -4372,7 +4385,7 @@ def test_os_resident_self_hosting_bootstrap(args):
         bin_dir.mkdir(parents=True)
         lib_dir.mkdir(parents=True)
         work.mkdir(parents=True)
-        shutil.copy(OS_BUILD / "act4c_sh.prg", bin_dir / "SH.PRG")
+        shutil.copy(OS_BUILD / "act4c_sh.prg", bin_dir / "ACT4CSH.PRG")
         shutil.copy(OS_BUILD / "asm.prg", bin_dir / "ASM.PRG")
         shutil.copy(LIB_DIR / "M4R_LIB.asm", lib_dir / "M4R_LIB.asm")
         shutil.copy(REPO_ROOT / "mr4src/act4/apps/act4c_sh.a4", work / "SH.A4")
@@ -4455,8 +4468,8 @@ def test_os_resident_self_hosting_bootstrap(args):
             print(f"  [stage7] {cmd} ({sim.cycles - c0:,} cycles)", flush=True)
             return out
 
-        # Gen-0 -> Gen-1: SH.PRG compiles its own source SH.A4 -> SH1.ASM -> ASM.PRG -> SH1.PRG
-        out = run_cmd("! SH.PRG SH.A4 SH1.ASM")
+        # Gen-0 -> Gen-1: ACT4CSH.PRG compiles its own source SH.A4 -> SH1.ASM -> ASM.PRG -> SH1.PRG
+        out = run_cmd("! ACT4CSH.PRG SH.A4 SH1.ASM")
         assert "sh: ok" in out, out
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
         sh1_asm = read_fat32_file(sim.sd_card.image, "WORK/SH1.ASM")

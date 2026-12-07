@@ -39,8 +39,7 @@ const u16 ACT4C_NAME_BYTES           = 32;
 const u16 ACT4C_MAX_INITIALIZERS     = 512;
 const u16 ACT4C_MAX_STRINGS          = 64;
 const u16 ACT4C_EXPR_DEPTH           = 32;
-// Full 128-byte writes exceed the safe resident syscall transfer chunk size.
-const u16 ACT4C_OUTPUT_BYTES         = 64;
+const u16 ACT4C_OUTPUT_BYTES         = 128;
 const u16 ACT4C_MAX_PARAMS           = 8;
 const u16 ACT4C_MAX_PARAM_ARENA      = 256;
 const u16 ACT4C_MAX_LOCALS           = 256;
@@ -370,6 +369,7 @@ u16 act4c_codegen_loop_depth = 0;
 u16 act4c_codegen_control_depth = 0;
 u16 act4c_codegen_call_symbol = 0;
 u16 act4c_codegen_call_arg = 0;
+u16 act4c_use_sys = 0;
 u16 act4c_codegen_in_call_args = 0;
 u16 act4c_codegen_array_token = 0;
 u16 act4c_expr_frame_depth = 0;
@@ -1259,8 +1259,16 @@ void act4c_check_imports(void) {
                 if (act4c_make_import_paths(parent_id, token_index + 1) == 0) {
                     act4c_fail("import path is too long or invalid");
                 }
-                already_seen = act4c_import_seen(act4c_local_import) != 0
-                    || act4c_import_seen(act4c_lib_import) != 0;
+                // Built-in standard library intercept: `import "sys.a4";` registers
+                // canonical sys_* intrinsics + /LIB/M4R_SYS.asm with 0 source tokens!
+                if (act4c_equal_ci(act4c_import_name, "sys.a4") != 0
+                    || act4c_equal_ci(act4c_import_name, "/LIB/sys.a4") != 0) {
+                    act4c_use_sys = 1;
+                    already_seen = 1;
+                } else {
+                    already_seen = act4c_import_seen(act4c_local_import) != 0
+                        || act4c_import_seen(act4c_lib_import) != 0;
+                }
                 dir_idx = 0;
                 while (already_seen == 0
                     && dir_idx < act4c_include_dir_count
@@ -3047,6 +3055,20 @@ void act4c_codegen_load_simple(u16 token_id) {
         }
         symbol_id = act4c_find_symbol(token_id);
         if (symbol_id == ACT4C_NONE) {
+            if (act4c_use_sys != 0) {
+                if (act4c_token_equals(token_id, "O_RDONLY") != 0) {
+                    act4c_emit_load16_hex("LOAD16  R1, ", 0);
+                    return;
+                }
+                if (act4c_token_equals(token_id, "O_WRONLY") != 0) {
+                    act4c_emit_load16_hex("LOAD16  R1, ", 1);
+                    return;
+                }
+                if (act4c_token_equals(token_id, "O_APPEND") != 0) {
+                    act4c_emit_load16_hex("LOAD16  R1, ", 2);
+                    return;
+                }
+            }
             act4c_parse_fail("unknown identifier");
         }
         if (act4c_symbol_kind[symbol_id] == ACT4C_SYM_CONST) {
@@ -3526,9 +3548,45 @@ void act4c_codegen_call(void) {
         } else {
             sym = act4c_find_symbol(call_token);
             if (sym == ACT4C_NONE) {
-                act4c_parse_fail("unknown function");
-            }
-            if (act4c_symbol_kind[sym] == ACT4C_SYM_FUNC) {
+                if (act4c_use_sys != 0) {
+                    if (act4c_token_equals(call_token, "sys_exit") != 0
+                        || act4c_token_equals(call_token, "sys_putc") != 0
+                        || act4c_token_equals(call_token, "sys_getc") != 0
+                        || act4c_token_equals(call_token, "sys_puts") != 0
+                        || act4c_token_equals(call_token, "sys_close") != 0
+                        || act4c_token_equals(call_token, "sys_unlink") != 0
+                        || act4c_token_equals(call_token, "sys_mkdir") != 0
+                        || act4c_token_equals(call_token, "sys_rmdir") != 0
+                        || act4c_token_equals(call_token, "sys_chdir") != 0
+                        || act4c_token_equals(call_token, "str_word_len") != 0) {
+                        is_indirect = 2;
+                        expected_args = 1;
+                        sym = call_token;
+                    } else if (act4c_token_equals(call_token, "sys_opendir") != 0
+                        || act4c_token_equals(call_token, "sys_readdir") != 0
+                        || act4c_token_equals(call_token, "sys_spawn") != 0
+                        || act4c_token_equals(call_token, "sys_ps") != 0
+                        || act4c_token_equals(call_token, "sys_getargs") != 0
+                        || act4c_token_equals(call_token, "sys_getcwd") != 0) {
+                        is_indirect = 2;
+                        expected_args = 2;
+                        sym = call_token;
+                    } else if (act4c_token_equals(call_token, "sys_open") != 0) {
+                        is_indirect = 2;
+                        expected_args = 3;
+                        sym = call_token;
+                    } else if (act4c_token_equals(call_token, "sys_read") != 0
+                        || act4c_token_equals(call_token, "sys_write") != 0) {
+                        is_indirect = 2;
+                        expected_args = 4;
+                        sym = call_token;
+                    } else {
+                        act4c_parse_fail("unknown function");
+                    }
+                } else {
+                    act4c_parse_fail("unknown function");
+                }
+            } else if (act4c_symbol_kind[sym] == ACT4C_SYM_FUNC) {
                 is_indirect = 0;
                 expected_args = act4c_symbol_param_count[sym];
             } else if (act4c_symbol_kind[sym] == ACT4C_SYM_GLOBAL
@@ -3575,7 +3633,22 @@ void act4c_codegen_call(void) {
     if (expected_args != ACT4C_NONE && arg_count != expected_args) {
         act4c_parse_fail("function argument count mismatch");
     }
-    if (is_indirect != 0) {
+    if (is_indirect == 2) {
+        while (arg_count != 0) {
+            arg_count--;
+            act4c_emit_pop_r1();
+            act4c_emit_text("LOAD16  R0, _sys_a");
+            if (act4c_append_u16(arg_count) == 0) {
+                act4c_fail("output write failed");
+            }
+            act4c_emit_text("\r\nLD      (R0), R1\r\n");
+        }
+        act4c_emit_text("RCALL   _");
+        if (act4c_append_token_text(sym) == 0) {
+            act4c_fail("output write failed");
+        }
+        act4c_emit_text("\r\n");
+    } else if (is_indirect != 0) {
         act4c_uses_indirect_call = 1;
         while (arg_count != 0) {
             arg_count--;
@@ -4925,6 +4998,15 @@ u16 act4c_build_output(void) {
         || act4c_append_char(ACT4C_CH_DQUOTE) == 0
         || act4c_append_text("\r\n") == 0) {
         return 0;
+    }
+    if (act4c_use_sys != 0) {
+        if (act4c_append_text(".include ") == 0
+            || act4c_append_char(ACT4C_CH_DQUOTE) == 0
+            || act4c_append_text("M4R_SYS.asm") == 0
+            || act4c_append_char(ACT4C_CH_DQUOTE) == 0
+            || act4c_append_text("\r\n") == 0) {
+            return 0;
+        }
     }
     if (act4c_append_text(".align\r\n_act4_bss_start:\r\n; Uninitialized global storage\r\n") == 0) {
         return 0;

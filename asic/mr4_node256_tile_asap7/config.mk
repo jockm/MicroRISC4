@@ -34,9 +34,10 @@ $(info [MR4_NODE256_TILE_ASAP7] LEF=$(FAKERAM7_LEF) LIB=$(FAKERAM7_LIB))
 export ADDITIONAL_LEFS += $(FAKERAM7_LEF)
 export ADDITIONAL_LIBS += $(FAKERAM7_LIB)
 
-# Compact 96 x 215 um tile (~0.0206 mm^2), routing capped at M5 so M6-M9 stay clear
+# Compact 96 x 215 um tile (~0.0206 mm^2), routing capped at M6 (matches mr4_mesh_tile_asap7;
+# M6 provides horizontal routing above M1-M4 FakeRAM7 blockage while M7-M9 stay clear for supertile/top PDN)
 export DIE_AREA              ?= 0 0 96 215
 export CORE_AREA             ?= 4 4 92 211
-export MAX_ROUTING_LAYER     ?= M5
-export MAX_CLK_ROUTING_LAYER ?= M5
+export MAX_ROUTING_LAYER     ?= M6
+export MAX_CLK_ROUTING_LAYER ?= M6
 export IO_CONSTRAINTS        ?= $(MR4_NODE256_TILE_DIR)/io_constraints.tcl

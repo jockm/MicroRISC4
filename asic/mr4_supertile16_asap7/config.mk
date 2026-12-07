@@ -15,7 +15,7 @@ export DESIGN_NAME     = mr4_supertile_4x4
 export PLATFORM        = asap7
 
 export VERILOG_FILES   = $(MR4_REPO_ROOT)/build/asic_node256_asap7/mr4_supertile_4x4.sv
-export SDC_FILE        = $(MR4_REPO_ROOT)/asic/mr4_fakeram/constraint.sdc
+export SDC_FILE        = $(MR4_ST16_DIR)/constraint.sdc
 
 MR4_TILE_OUT := $(abspath $(MR4_REPO_ROOT)/build/asic/orfs/results/asap7/mr4_node256_tile_asap7/base)
 MR4_TILE_LEF := $(MR4_TILE_OUT)/mr4_mesh_tile_256.lef

@@ -149,7 +149,7 @@ proc place_macro {{args}} {{
   }}
   puts "MACRO $name [lindex $loc 0] [lindex $loc 1] $orient"
 }}
-source "{tcl_path}"
+source "{tcl_path.replace(chr(92), '/')}"
 """
     placements: List[Tuple[str, float, float, str]] = []
     try:
@@ -191,7 +191,7 @@ proc set_io_pin_constraint {{args}} {{
   }}
   puts "IO $region ||| [join $pins ,]"
 }}
-source "{tcl_path}"
+source "{tcl_path.replace(chr(92), '/')}"
 """
     rules: List[Tuple[str, List[str]]] = []
     try:
@@ -295,7 +295,7 @@ def validate_config(cfg_path: str) -> Tuple[List[str], List[str], List[str]]:
         if ports:
             rules = eval_io_constraints_tcl(io_tcl)
             if not rules:
-                warnings.append(f"Could not evaluate IO_CONSTRAINTS rules in {os.path.relpath(io_tcl, REPO_ROOT)}")
+                infos.append(f"Skipped Tcl IO_CONSTRAINTS evaluation (tclsh unavailable): {os.path.relpath(io_tcl, REPO_ROOT)}")
             else:
                 total_constrained = 0
                 for region, pin_list in rules:

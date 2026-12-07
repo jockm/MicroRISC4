@@ -4468,8 +4468,14 @@ def test_os_resident_self_hosting_bootstrap(args):
             print(f"  [stage7] {cmd} ({sim.cycles - c0:,} cycles)", flush=True)
             return out
 
+        # Running ACT4CSH without --compile prints its explanation and usage banner
+        out = run_cmd("! ACT4CSH.PRG")
+        assert "ACT4CSH: Stage 7 self-hosting subset ACT4 compiler." in out, out
+        assert "Usage: ACT4CSH --compile <in.a4> <out.asm>" in out, out
+        assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
+
         # Gen-0 -> Gen-1: ACT4CSH.PRG compiles its own source SH.A4 -> SH1.ASM -> ASM.PRG -> SH1.PRG
-        out = run_cmd("! ACT4CSH.PRG SH.A4 SH1.ASM")
+        out = run_cmd("! ACT4CSH.PRG --compile SH.A4 SH1.ASM")
         assert "sh: ok" in out, out
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
         sh1_asm = read_fat32_file(sim.sd_card.image, "WORK/SH1.ASM")
@@ -4482,7 +4488,7 @@ def test_os_resident_self_hosting_bootstrap(args):
         print(f"  [stage7] ASM.PRG -> Gen-1 SH1.PRG: {len(sh1_prg)} bytes", flush=True)
 
         # Gen-1 -> Gen-2: Resident-compiled & resident-assembled SH1.PRG compiles SH.A4 -> SH2.ASM
-        out = run_cmd("! SH1.PRG SH.A4 SH2.ASM")
+        out = run_cmd("! SH1.PRG --compile SH.A4 SH2.ASM")
         assert "sh: ok" in out, out
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
 
@@ -4495,7 +4501,7 @@ def test_os_resident_self_hosting_bootstrap(args):
         assert len(sh1_prg) > 10000, f"Unexpected SH1.PRG size: {len(sh1_prg)}"
 
         # Gen-1 (fixed-point) compiler builds & executes a corpus app via resident ASM.PRG
-        out = run_cmd("! SH1.PRG CORPUS.A4 CORPUS.ASM")
+        out = run_cmd("! SH1.PRG --compile CORPUS.A4 CORPUS.ASM")
         assert "sh: ok" in out, out
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
 

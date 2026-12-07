@@ -6,7 +6,7 @@ const u16 MAX_SRC = 28672;
 const u16 MAX_TOK = 8192;
 const u16 MAX_SYM = 160;
 const u16 MAX_LOC = 128;
-const u16 MAX_STR = 128;
+const u16 MAX_STR = 144;
 const u16 OUT_CAP = 64;
 
 const u16 TK_EOF = 0;
@@ -58,7 +58,7 @@ u16 lc_f[128];
 u16 lc_t[128];
 u16 nloc = 0;
 
-u16 st_t[128];
+u16 st_t[144];
 u16 nstr = 0;
 
 u16 ar_op[8];
@@ -180,6 +180,28 @@ u16 s_write(u16 fd, u16 n) {
 void fail(u16 m) {
     s_puts(m);
     s_exit(1);
+}
+
+void usage(u16 code) {
+    s_puts("ACT4CSH: Stage 7 self-hosting subset ACT4 compiler.\r\n");
+    s_puts("Small enough (<28 KB source) to compile itself in 64K worker RAM.\r\n");
+    s_puts("For normal ACT4 programs, use ACT4C instead.\r\n");
+    s_puts("Usage: ACT4CSH --compile <in.a4> <out.asm>\r\n");
+    s_exit(code);
+}
+
+u16 streq(u16 a, u16 b) {
+    u16 i = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    while (1) {
+        ca = getbyte(a, i);
+        cb = getbyte(b, i);
+        if (ca != cb) { return 0; }
+        if (ca == 0) { return 1; }
+        i++;
+    }
+    return 0;
 }
 
 // --- Output & Token Helpers --------------------------------------------------
@@ -914,9 +936,9 @@ void main(void) {
           LD0 R0
           INC R0
           TRAP R0, 0x23 }
-    while (j < 2) {
+    while (j < 3) {
         while (is_sp(getbyte(args, i)) != 0) { i++; }
-        if (j == 0) { d = ipath; } else { d = opath; }
+        if (j == 2) { d = opath; } else { d = ipath; }
         n = 0;
         while (1) {
             c = getbyte(args, i);
@@ -926,8 +948,14 @@ void main(void) {
             n++; i++;
         }
         setbyte(d, n, 0);
+        if (j == 0) {
+            if (n == 0) { usage(0); }
+            if (streq(ipath, "--compile") == 0) { usage(1); }
+        }
         j++;
     }
+    if (getbyte(ipath, 0) == 0) { usage(1); }
+    if (getbyte(opath, 0) == 0) { usage(1); }
     if (s_open(ipath, 0) != 0) { fail("O\r\n"); }
     ifd = sr2;
     while (1) {

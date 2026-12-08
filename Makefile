@@ -1786,6 +1786,11 @@ tapeout-verify:
 tapeout-package:
 	@$(PYTHON) tapeout/scripts/package_release.py --target "$(TAPEOUT_TARGET)"
 
+# Phase 4 Track N.2: Automated Live-FPGA Soak Harness offline self-test (real MR4OS sim + mocks)
+.PHONY: hw-soak-selftest
+hw-soak-selftest:
+	@$(PYTHON) tools/hw_soak.py --selftest
+
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.
 # Examples:
 #   make asic-clean                                   # cleans nangate45 only

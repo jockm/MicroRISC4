@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (`619 MHz` 130 nm / `1.92 GHz` 45 nm / `5.29 GHz` 7 nm SLVT); Q.4 (256-core Node) deferred to end/overnight; ready for Track R (`FP4x4` / Vectors / Matrices)!
+> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); Q.4 (256-core Node) deferred to end/overnight; ready for Track R (`FP4x4` / Vectors / Matrices)!
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -63,7 +63,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - **IHP 130 nm hard SRAM (`8-stage, sramDiv=4, lat=2`):** `587.43 MHz` (`1.70 ns`, `154 mW`, `0.439 mm²`; `Q.1g` peak **`604.72 MHz`**; #1 path shifted to `ex2_dest_mask_q[2] → ex_fwd_r_q`).
   - [x] **Q.1i Move 8-Stage `exFastData` (Shift/Rot/Bitwise/Push8) from `EX1` → `EX2` (`0917a6f`):** Moved `exFastData` into `EX2` from pure FFs (`0` extra cycles). Closed ORFS (`ihp-sg13g2`: `591.75 MHz`, `asap7` RVT: `3.674 GHz`, `0` DRC, `6_final_lec` PASS) — **100% cleared EVERY datapath (`EX1`, `EX2`, `BTB`, `BootROM`, `L0`) on both nodes**, leaving only the fundamental 8-stage `ex2_dest_mask_q → exHold` stall floor (`~605 MHz` @ 130 nm, `~3.78 GHz` @ 7 nm RVT).
 - [x] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
-  - [x] **Q.2a IHP 130 nm (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`):** Closed at **`619.03 MHz`** (`1.62 ns`, `TNS -6.26`, `153 mW`, `0.436 mm²`, `0` DRC, `6_final_lec` PASS — **`+137.6 MHz` / `+28.6%`** over Phase 4's `481.46 MHz`!).
+  - [x] **Q.2a IHP 130 nm (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`):** Closed at **`648.17 MHz`** (`1.54 ns`, `WNS -0.09 ns`, `TNS -4.12`, `154 mW`, `0.020 mW` leak, `0.434 mm²`, `0` DRC, `6_final_lec` PASS — **`+166.7 MHz` / `+34.6%`** over Phase 4's `481.46 MHz` and **`3.25×`** over raw `199.7 MHz` SRAM, hitting our `~650 MHz` theoretical hard ceiling via `b031dac` one-hot `EX2` fast-ALU!).
   - [x] **Q.2b SkyWater 130 nm High-Speed (`sky130hs`, 1.8 V, OpenRAM `1RW+1R`):** Closed at **`316.47 MHz`** (`3.16 ns`, `WNS 0.00`, `TNS 0.00`, `+1.03 ns` positive slack, `57.0 mW`, `0.418 mm²`, `0` DRC, `6_final_lec` PASS — CPU logic outruns the OpenRAM macro!).
 - [x] **Q.3 45 nm (`1.92 GHz`) & 7 nm Multi-Vt (`3.78 / 4.55 / 5.29 GHz`) Push (`0` DRC, `6_final_lec` PASS)**
   - [x] **Q.3a Nangate 45 nm (`nangate45`, `2× fakeram45_1024x32`, `sramDiv=2` + 8-stage):** Closed at **`1,922.77 MHz`** (`1.923 GHz`, **`+357 MHz` / `+22.8%`** vs Phase 4's `1.566 GHz`, `78.2 mW`, `0.0596 mm²`, `0` DRC, `6_final_lec` PASS).

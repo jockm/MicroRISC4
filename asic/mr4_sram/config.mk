@@ -73,8 +73,8 @@ ifeq ($(PLATFORM),ihp-sg13g2)
   export DIE_AREA  ?= 0 0 900 900
   export CORE_AREA ?= 25 25 875 875
 
-else ifeq ($(PLATFORM),sky130hd)
-  # 15.0 ns = 66.7 MHz starting target on SkyWater 130 nm HD
+else ifneq ($(filter sky130hd sky130hs,$(PLATFORM)),)
+  # 15.0 ns = 66.7 MHz starting target on SkyWater 130 nm HD/HS (tighten via CLOCK_PERIOD=...)
   export CLOCK_PERIOD ?= 15.0
 
   SKY130_MACRO_DIR  := $(MR4_REPO_ROOT)/build/asic_sram/macros/sky130

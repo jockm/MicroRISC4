@@ -150,7 +150,7 @@ TINY_PLATFORM          ?= $(if $(filter command line,$(origin ASIC_PLATFORM)),$(
 ASIC_SRAM_BLD          := $(BUILD_DIR)/asic_sram
 ASIC_SRAM_SV           := $(ASIC_SRAM_BLD)/mr4_asic_top.sv
 ASIC_SRAM_PLATFORM     ?= $(if $(filter command line,$(origin ASIC_PLATFORM)),$(ASIC_PLATFORM),ihp-sg13g2)
-ifeq ($(ASIC_SRAM_PLATFORM),sky130hd)
+ifneq ($(filter sky130hd sky130hs,$(ASIC_SRAM_PLATFORM)),)
 ASIC_SRAM_MEM_TARGET   ?= sram
 ASIC_SRAM_MEM_WORDS    ?= 1024
 ASIC_SRAM_INTERLEAVED  ?= 0
@@ -1106,7 +1106,7 @@ sky130-sram-fetch:
 #   make asic-sram-flow ASIC_SRAM_PLATFORM=ihp-sg13g2
 #   make asic-sram-flow ASIC_SRAM_PLATFORM=sky130hd
 asic-sram-flow: generate-asic-sram
-	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ]; then \
+	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ] || [ "$(ASIC_SRAM_PLATFORM)" = "sky130hs" ]; then \
 		"$(MAKE)" sky130-sram-fetch; \
 	fi
 	@mkdir -p "$(ASIC_BLD)/orfs/logs/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \

@@ -68,6 +68,7 @@ enum SramPdk {
         return SramPdk.ihpSg13g2;
       case 'sky130':
       case 'sky130hd':
+      case 'sky130hs':
       case 'sky130_openram':
       case 'sky130-openram':
       case 'openram':

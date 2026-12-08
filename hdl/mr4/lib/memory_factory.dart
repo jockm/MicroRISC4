@@ -889,20 +889,59 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     final portARdataOut = addOutput('port_a_rdata', width: dataWidth);
     final portBRdataOut = addOutput('port_b_rdata', width: dataWidth);
 
+    final romEnd = bootRomBase + romWords.length;
     final baseConst = Const(bootRomBase, width: addrWidth);
-    final endConst = Const(bootRomBase + romWords.length, width: addrWidth);
+    final endConst = Const(romEnd, width: addrWidth);
+
+    // Phase 5 Q.1: When bootRomBase and romEnd share power-of-two page alignment
+    // (e.g., [0x0100, 0x0300) aligned to 256 words), decode ONLY the upper page
+    // bits (2-3 gates!) instead of two full 11..16-bit ripple comparators.
+    int alignBits = 0;
+    while (alignBits < addrWidth) {
+      final step = 1 << (alignBits + 1);
+      if ((bootRomBase & (step - 1)) == 0 && (romEnd & (step - 1)) == 0) {
+        alignBits++;
+      } else {
+        break;
+      }
+    }
+    final pageCount = (romEnd - bootRomBase) >> alignBits;
+    final useFastPageDecode =
+        alignBits > 0 && alignBits < addrWidth && pageCount > 0 && pageCount <= 4;
 
     Logic inRomRange(Logic addr) {
+      if (useFastPageDecode) {
+        final topW = addrWidth - alignBits;
+        final top = addr.slice(addrWidth - 1, alignBits);
+        final firstPage = bootRomBase >> alignBits;
+        Logic hit = top.eq(Const(firstPage, width: topW));
+        for (var p = 1; p < pageCount; p++) {
+          hit = hit | top.eq(Const(firstPage + p, width: topW));
+        }
+        return hit;
+      }
       final geBase = bootRomBase == 0 ? Const(1) : addr.gte(baseConst);
-      final ltEnd =
-          (bootRomBase + romWords.length >= depth) ? Const(1) : addr.lt(endConst);
+      final ltEnd = (romEnd >= depth) ? Const(1) : addr.lt(endConst);
       return geBase & ltEnd;
+    }
+
+    Logic romOffset(Logic addr) {
+      if (alignBits >= romAddrWidth) {
+        return addr.slice(romAddrWidth - 1, 0);
+      }
+      if (alignBits > 0) {
+        final hiW = romAddrWidth - alignBits;
+        final hi = addr.slice(romAddrWidth - 1, alignBits) -
+            Const((bootRomBase >> alignBits) & ((1 << hiW) - 1), width: hiW);
+        return [hi, addr.slice(alignBits - 1, 0)].swizzle();
+      }
+      return (addr - baseConst).slice(romAddrWidth - 1, 0);
     }
 
     final inRomA = inRomRange(portAAddr);
     final inRomB = inRomRange(portBAddr);
-    final romOffA = (portAAddr - baseConst).slice(romAddrWidth - 1, 0);
-    final romOffB = (portBAddr - baseConst).slice(romAddrWidth - 1, 0);
+    final romOffA = romOffset(portAAddr);
+    final romOffB = romOffset(portBAddr);
 
     final isCompactSram = this.sramDepth < depth;
     final sramEndConst = Const(this.sramDepth, width: addrWidth);

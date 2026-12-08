@@ -390,7 +390,20 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
 
     // =========================================================================
     // 4. Sequential State Machine & Pipeline Registers (Full core_clk)
+    //    Non-reset datapath FFs (l0Tag, aRdataQ1/Q2) are strictly gated by
+    //    reset-to-0 l0Valid / paV1Q / paV2Q flags.
     // =========================================================================
+    Sequential(clk, [
+      If(aGrant, then: [
+        aRdataQ1 < l0HitWord,
+      ]),
+      if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
+      for (var i = 0; i < l0Lines; i++)
+        If(l0RefillFire & refillL0Idx.eq(Const(i, width: l0LineAw)), then: [
+          l0Tag[i] < refillL0Tag,
+        ]),
+    ]);
+
     Sequential(clk, reset: reset, resetValues: {
       phaseQ: Const(0, width: 2),
       sramClkQ: Const(0, width: 1),
@@ -401,11 +414,8 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       sramWdataQ: Const(0, width: dataWidth),
       sramWeQ: Const(0, width: 1),
       sramEnQ: Const(0, width: 1),
-      aRdataQ1: Const(0, width: dataWidth),
-      if (aRdataQ2 != null) aRdataQ2: Const(0, width: dataWidth),
       bRdataQ: Const(0, width: dataWidth),
       for (final v in l0Valid) v: Const(0, width: 1),
-      for (final t in l0Tag) t: Const(0, width: l0TagW),
     }, [
       // Synchronous clock divider
       phaseQ < nextPhase,
@@ -414,20 +424,13 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       // Default clear 1-cycle Port B completion pulse
       bDoneQ < 0,
 
-      // Fast L0 Port A output pipeline
-      If(aGrant, then: [
-        aRdataQ1 < l0HitWord,
-      ]),
-      if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
-
-      // Coherent L0 valid/tag maintenance (Port B write invalidation wins!)
+      // Coherent L0 valid maintenance (Port B write invalidation wins!)
       for (var i = 0; i < l0Lines; i++)
         If(bWriteSram & bL0Idx.eq(Const(i, width: l0LineAw)), then: [
           l0Valid[i] < 0,
         ], orElse: [
           If(l0RefillFire & refillL0Idx.eq(Const(i, width: l0LineAw)), then: [
             l0Valid[i] < 1,
-            l0Tag[i] < refillL0Tag,
           ]),
         ]),
 

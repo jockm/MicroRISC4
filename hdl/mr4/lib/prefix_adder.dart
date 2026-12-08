@@ -34,26 +34,23 @@ class KoggeStoneAdder16 extends Module {
     final outCout = addOutput('cout');
 
     // Stage 0: Fast OR-propagate (pCarry) for the carry tree (1 gate vs 3-gate XOR!),
-    // Generate (g0), and XOR-propagate (pSum) computed in parallel for final sum.
+    // Generate (g0), and both XOR (pSum) + XNOR (pSumInv) computed in parallel.
+    // Late-cin Kogge-Stone (Phase 5 Q.1): keep bit 0 uniform with bits 1..15 in
+    // Stage 0 and fold `inCin` cleanly at the final carry select, cutting 2 gate
+    // levels off the critical `b[0] -> sum[14..15]` path and eliminating any
+    // trailing inverter on `sum_inv`!
     final pSum = List<Logic>.generate(16, (i) => inA[i] ^ inB[i]);
+    final pSumInv = List<Logic>.generate(16, (i) => ~(inA[i] ^ inB[i]));
     final pCarry = List<Logic>.generate(16, (i) => inA[i] | inB[i]);
     final g0 = List<Logic>.generate(16, (i) => inA[i] & inB[i]);
 
-    // Effective stage-0 prefix vectors (bit 0 folds cin directly into G_0).
-    var gCur = List<Logic>.generate(
-      16,
-      (i) => i == 0 ? (g0[0] | (pCarry[0] & inCin)) : g0[i],
-    );
-    var pCur = List<Logic>.generate(
-      16,
-      (i) => i == 0 ? Const(0) : pCarry[i],
-    );
+    var gCur = List<Logic>.from(g0);
+    var pCur = List<Logic>.from(pCarry);
 
     // Stages 1..4: Kogge-Stone prefix doubling (d = 1, 2, 4, 8).
-    // Dead p-terms for bits i < 2*d (and all of stage 4) are omitted.
+    // Preserve full prefix P so `inCin` folds cleanly at the final carry mux.
     for (var stage = 0; stage < 4; stage++) {
       final d = 1 << stage;
-      final nextD = d << 1;
       final gNext = List<Logic>.filled(16, Const(0));
       final pNext = List<Logic>.filled(16, Const(0));
 
@@ -63,9 +60,7 @@ class KoggeStoneAdder16 extends Module {
           pNext[i] = pCur[i];
         } else {
           gNext[i] = gCur[i] | (pCur[i] & gCur[i - d]);
-          if (stage < 3 && i >= nextD) {
-            pNext[i] = pCur[i] & pCur[i - d];
-          }
+          pNext[i] = pCur[i] & pCur[i - d];
         }
       }
 
@@ -73,19 +68,22 @@ class KoggeStoneAdder16 extends Module {
       pCur = pNext;
     }
 
-    // Final sum & inverted sum in parallel (1 XOR/XNOR level after G_4).
+    // Final carry (folding `inCin` in parallel) + sum / ~sum in parallel.
+    final cFinal = List<Logic>.generate(
+      16,
+      (i) => gCur[i] | (pCur[i] & inCin),
+    );
     final sumBits = <Logic>[];
     final sumInvBits = <Logic>[];
     for (var i = 15; i >= 0; i--) {
-      final cInBit = i == 0 ? inCin : gCur[i - 1];
-      final sBit = pSum[i] ^ cInBit;
-      sumBits.add(sBit);
-      sumInvBits.add(~sBit);
+      final cInBit = i == 0 ? inCin : cFinal[i - 1];
+      sumBits.add(pSum[i] ^ cInBit);
+      sumInvBits.add(pSumInv[i] ^ cInBit);
     }
 
     outSum <= sumBits.swizzle();
     outSumInv <= sumInvBits.swizzle();
-    outCout <= gCur[15];
+    outCout <= cFinal[15];
   }
 }
 

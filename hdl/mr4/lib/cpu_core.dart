@@ -1454,14 +1454,71 @@ class CpuCore extends Module {
     }
 
     // =========================================================================
-    // Unconditional Non-Reset Datapath Latches (Track I.2b & I.3c)
-    // Removes sync-reset gates from if2BtbTargetQ, mDataQ/mDataInvQ, and
-    // wbDataQ/wbDataInvQ (all consumers are gated by reset-to-0 valid/fwd FFs).
+    // Unconditional Non-Reset Datapath Latches (Track I.2b, I.3c & Phase 5 Q.1)
+    // Removes sync-reset gates & cuts rst_n fanout across ~412 pure datapath
+    // FFs (all consumers are strictly gated by reset-to-0 valid/en/fwd FFs).
     // =========================================================================
+    exValRQ.put(0);
+    exValLQ.put(0);
+    if (config.enableShadowRegs) exShadowLQ.put(0);
+    exAddAQ.put(0);
+    exAddBQ.put(0);
+    exImm4Q.put(0);
+    exImm8Q.put(0);
+    if (useBtb) exPredTargetQ!.put(0);
+    exPcPlus1Q.put(0);
+    Sequential(clk, [
+      If(exHold, then: [
+        // Capture any active Stage-4->EX forwarded values while EX is stalled
+        // so retiring M/WB data is never lost across stall cycles!
+        exValRQ < effR,
+        exValLQ < effL,
+        if (config.enableShadowRegs) exShadowLQ < effShadowL,
+        exAddAQ < addA,
+        exAddBQ < addBInv,
+      ], orElse: [
+        exPcPlus1Q < (use7Stage ? rfPcPlus1Q! : idPcPlus1),
+        if (useBtb) exPredTargetQ! < (use7Stage ? rfPredTargetQ! : idPredTargetQ!),
+        exImm4Q < (use7Stage ? rfImm4Q! : idImm4),
+        exImm8Q < (use7Stage ? rfImm8Q! : idImm8),
+        exValRQ < rfRegR,
+        exValLQ < rfRegL,
+        if (config.enableShadowRegs) exShadowLQ < rfShadowL,
+        exAddAQ < rfAddA,
+        exAddBQ < rfAddB,
+      ]),
+    ]);
+
+    if (useFastAsicBtb) {
+      for (final t in btbTagRegs) {
+        t.put(0);
+      }
+      Sequential(clk, [
+        for (var k = 0; k < btbEntries; k++)
+          If(
+            btbUpdEn &
+                btbUpdIdx.eq(Const(k, width: btbAw)) &
+                btbUpdIsBranch &
+                btbUpdTaken &
+                ((~btbUpdPredTaken) | btbUpdTargetMismatch),
+            then: [btbTagRegs[k] < btbUpdTag],
+          ),
+      ]);
+    }
+
     if (use5Stage) {
       mDataQ!.put(0);
       mDataInvQ!.put(0);
       if (config.enableShadowRegs) mShadowDataQ!.put(0);
+      mEffRQ!.put(0);
+      mEffLQ!.put(0);
+      mBrTargetQ!.put(config.trapTableBase & 0xFFFF);
+      if (hasEpc) mPcPlus1Q!.put(0);
+      if (useBtb) {
+        mBtbUpdIdxQ!.put(0);
+        mBtbUpdTagQ!.put(0);
+        mBtbUpdTargetQ!.put(0);
+      }
       wbDataQ.put(0);
       if (config.enableShadowRegs) wbShadowDataQ.put(0);
       Sequential(clk, [
@@ -1470,6 +1527,15 @@ class CpuCore extends Module {
         mDataQ < nextWbData,
         mDataInvQ < nextWbDataInv,
         if (config.enableShadowRegs) mShadowDataQ! < effL,
+        mEffRQ < effR,
+        mEffLQ < effL,
+        mBrTargetQ < exRedirectTarget,
+        if (hasEpc) mPcPlus1Q! < exPcPlus1Q,
+        if (useBtb) ...[
+          mBtbUpdIdxQ! < exPcQ.slice(btbAw - 1, 0),
+          mBtbUpdTagQ! < exPcQ.slice(btbTagHi, btbAw),
+          mBtbUpdTargetQ! < exRegBranchTarget,
+        ],
       ]);
     } else {
       wbDataQ.put(0);
@@ -1513,8 +1579,6 @@ class CpuCore extends Module {
         for (final v in btbValid) v: Const(0, width: 1),
       if (useBtb)
         for (final c in btbCnt) c: Const(0, width: 2),
-      if (useFastAsicBtb)
-        for (final t in btbTagRegs) t: Const(0, width: btbTagWidth),
       iqWrPtrQ: Const(0, width: iqAw),
       iqRdPtrQ: Const(0, width: iqAw),
       iqThermQ: Const(0, width: iqDepth),
@@ -1559,23 +1623,14 @@ class CpuCore extends Module {
       if (use7Stage) rfWbEnQ!: Const(0, width: 1),
       if (use7Stage) rfWbIdxQ!: Const(0, width: 2),
       if (use7Stage) rfNeedsMemIdleQ!: Const(0, width: 1),
-      // ID/EX pipeline registers
+      // ID/EX pipeline registers (pure datapath regs live in non-reset Sequential above)
       exValidQ: Const(0, width: 1),
       exPcQ: trapTableBaseConst,
-      exPcPlus1Q: Const((config.trapTableBase + 1) & 0xFFFF, width: 16),
       exSlotQ: Const(0, width: 1),
       if (useBtb) exPredTakenQ!: Const(0, width: 1),
-      if (useBtb) exPredTargetQ!: Const(0, width: 16),
       exOpQ: Const(0, width: 4),
       exRrQ: Const(0, width: 2),
       exRlQ: Const(0, width: 2),
-      exImm4Q: Const(0, width: 4),
-      exImm8Q: Const(0, width: 8),
-      exValRQ: Const(0, width: 16),
-      exValLQ: Const(0, width: 16),
-      if (config.enableShadowRegs) exShadowLQ: Const(0, width: 16),
-      exAddAQ: Const(0, width: 16),
-      exAddBQ: Const(0, width: 16),
       exFwdRQ: Const(0, width: 1),
       exFwdLQ: Const(0, width: 1),
       if (config.enableShadowRegs) exFwdShadowLQ: Const(0, width: 1),
@@ -1614,23 +1669,16 @@ class CpuCore extends Module {
       if (use5Stage) mIsPushQ!: Const(0, width: 1),
       if (use5Stage) mLoadDestQ!: Const(0, width: 2),
       if (use5Stage) mLoadDestMaskQ!: Const(0, width: 4),
-      if (use5Stage) mEffRQ!: Const(0, width: 16),
-      if (use5Stage) mEffLQ!: Const(0, width: 16),
       if (use5Stage && useExtCache) mIsExtStoreQ!: Const(0, width: 1),
       if (use5Stage) mBrMispredictQ!: Const(0, width: 1),
-      if (use5Stage) mBrTargetQ!: trapTableBaseConst,
       if (use5Stage && useBtb) mBrSlotQ!: Const(0, width: 1),
       if (use5Stage && hasEpc) mIsTrapOrIllegalQ!: Const(0, width: 1),
-      if (use5Stage && hasEpc) mPcPlus1Q!: Const(0, width: 16),
       if (use5Stage && useBtb) mBtbUpdEnQ!: Const(0, width: 1),
       if (use5Stage && useBtb) mBtbUpdIsBranchQ!: Const(0, width: 1),
       if (use5Stage && useBtb) mBtbUpdTakenQ!: Const(0, width: 1),
       if (use5Stage && useBtb) mBtbUpdPredTakenQ!: Const(0, width: 1),
       if (use5Stage && useBtb) mBtbUpdTargetMismatchQ!: Const(0, width: 1),
-      if (use5Stage && useBtb) mBtbUpdIdxQ!: Const(0, width: btbAw),
-      if (use5Stage && useBtb) mBtbUpdTagQ!: Const(0, width: btbTagWidth),
       if (use5Stage && useBtb) mBtbUpdSlotQ!: Const(0, width: 1),
-      if (use5Stage && useBtb) mBtbUpdTargetQ!: Const(0, width: 16),
       // WB stage registers (wbDataQ / wbShadowDataQ are gated by wbValidQ/wbWbEnQ/exFwd*Q
       // which all reset to 0, avoiding a sync-reset LUT after the 16-bit adder!)
       wbValidQ: Const(0, width: 1),
@@ -1721,25 +1769,18 @@ class CpuCore extends Module {
               ].swizzle(),
               Const(0, width: 4),
             ),
-        mEffRQ! < effR,
-        mEffLQ! < effL,
         if (useExtCache) mIsExtStoreQ! < (exFire & exIsStoreQ & exIsExtStore),
         mBrMispredictQ! < (exFire & exMispredict),
-        mBrTargetQ! < exRedirectTarget,
         if (useBtb) mBrSlotQ! < exRedirectSlot,
         if (hasEpc)
           mIsTrapOrIllegalQ! < (exFire & (exIllegalSlot1Q | exIsTrapQ)),
-        if (hasEpc) mPcPlus1Q! < exPcPlus1Q,
         if (useBtb) ...[
           mBtbUpdEnQ! < (exFire & (exIsBtbBranch | exPredTakenQ!)),
           mBtbUpdIsBranchQ! < exIsBtbBranch,
           mBtbUpdTakenQ! < exActualTaken,
           mBtbUpdPredTakenQ! < exPredTakenQ!,
           mBtbUpdTargetMismatchQ! < exTargetMismatch,
-          mBtbUpdIdxQ! < exPcQ.slice(btbAw - 1, 0),
-          mBtbUpdTagQ! < exPcQ.slice(btbTagHi, btbAw),
           mBtbUpdSlotQ! < exSlotQ,
-          mBtbUpdTargetQ! < exRegBranchTarget,
         ],
       ] else ...[
         // 4-stage: Stage 3 (EX / MEM) -> Stage 4 (WB) control latch
@@ -1756,10 +1797,6 @@ class CpuCore extends Module {
             If(btbUpdIsBranch, then: [
               If(btbUpdTaken, then: [
                 btbValid[k] < 1,
-                if (useFastAsicBtb)
-                  If((~btbUpdPredTaken) | btbUpdTargetMismatch, then: [
-                    btbTagRegs[k] < btbUpdTag,
-                  ]),
                 btbCnt[k] <
                     mux(
                       btbUpdPredTaken,
@@ -2112,13 +2149,8 @@ class CpuCore extends Module {
       ]),
 
       If(exHold, then: [
-        // Capture any active Stage-4->EX forwarded values while EX is stalled
-        // so retiring M/WB data is never lost across stall cycles!
-        exValRQ < effR,
-        exValLQ < effL,
-        if (config.enableShadowRegs) exShadowLQ < effShadowL,
-        exAddAQ < addA,
-        exAddBQ < addBInv,
+        // Pure datapath capture (exValRQ/exValLQ/exAddAQ/exAddBQ) lives in the
+        // non-reset Sequential above; update forwarding flags here.
         exFwdRQ < (nextWbEn & nextWbIdx.eq(exRrQ)),
         exFwdLQ < (nextWbEn & nextWbIdx.eq(exRlQ)),
         if (config.enableShadowRegs)
@@ -2134,20 +2166,11 @@ class CpuCore extends Module {
         exFwdAddBNoneQ < (~((~exUseOneAsAddBQ) & nextWbEn & nextWbIdx.eq(exRlQ))),
       ], orElse: [
         exPcQ < (use7Stage ? rfPcQ! : idPcQ),
-        exPcPlus1Q < (use7Stage ? rfPcPlus1Q! : idPcPlus1),
         exSlotQ < (use7Stage ? rfSlotQ! : idSlotQ),
         if (useBtb) exPredTakenQ! < (use7Stage ? rfPredTakenQ! : idInstPredTaken),
-        if (useBtb) exPredTargetQ! < (use7Stage ? rfPredTargetQ! : idPredTargetQ!),
         exOpQ < (use7Stage ? rfOpQ! : idOp),
         exRrQ < (use7Stage ? rfRrQ! : idRr),
         exRlQ < (use7Stage ? rfRlQ! : idRl),
-        exImm4Q < (use7Stage ? rfImm4Q! : idImm4),
-        exImm8Q < (use7Stage ? rfImm8Q! : idImm8),
-        exValRQ < rfRegR,
-        exValLQ < rfRegL,
-        if (config.enableShadowRegs) exShadowLQ < rfShadowL,
-        exAddAQ < rfAddA,
-        exAddBQ < rfAddB,
         exFwdRQ < rfFwdR,
         exFwdLQ < rfFwdL,
         if (config.enableShadowRegs) exFwdShadowLQ < rfFwdShadowL,

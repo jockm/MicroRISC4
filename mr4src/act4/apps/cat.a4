@@ -6,9 +6,11 @@
 
 import "sys.a4";
 
+const u16 BUF_SIZE = 256;
+
 u16 arg_buf[32];
-u16 read_buf[257];
-u16 out_buf[256];
+u16 read_buf[BUF_SIZE + 1];
+u16 out_buf[BUF_SIZE];
 u16 out_len = 0;
 
 void cat_flush(void) {

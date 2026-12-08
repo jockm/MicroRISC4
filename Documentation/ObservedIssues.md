@@ -1,6 +1,6 @@
 # Observed Issues
 
-## Where do we go from here?
+## Where do we go from here? (Phase 5)
 
 We are approaching the theoretical limits of performance with MR4.  Phase 5 will be about getting as close to them as possible, while also enchaning the Mr4OS, New Floating/Vector types, Act4 Language, and generally making it ready for prime time.  Areas of focus are:
 
@@ -20,7 +20,7 @@ We need more unixy tools ala the Software Tools book.  These would include: more
 
 It would be nice to have a couple of games as well.  Maybe checkers, adventure (if possible), or the like.  Suggestions welcome.
 
-## New Floating Point Type and Vectors
+### New Floating Point Type and Vectors
 In addition to the existing FP16 type, I would like to introduce a new type FP4x4 which is a 16 bit word with 4 FP4s in it (See the Utility of FP4x4 conversation in Google Gemini's MiniRISC4 notebook).  A simple FP4 type can be implemented as a special case of FP4x4 with only the bottom 4 bits filled.  
 
 And the requisit modifications to the Act4 language, of course.
@@ -28,5 +28,7 @@ And the requisit modifications to the Act4 language, of course.
 Once that has been added we can add vectors of FP16 and FP4x4 as optional additional enhancements to the floating point system and Act4 language (we need to discuss what that means)
 
 
-## Act4 language
+### Act4 language
 I don't have a fixed goal here, but we should look for obvious missing features, build a standard library of useful features (and a way to only bring in just the used code), etc
+
+## Where do we go from here? (Phase 5)

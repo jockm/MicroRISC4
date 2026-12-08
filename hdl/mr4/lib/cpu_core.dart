@@ -9,6 +9,7 @@ import 'package:rohd/rohd.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
 import 'fpu16_accelerator.dart';
+import 'fp4x4_accelerator.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
 import 'prefix_adder.dart';
@@ -280,6 +281,24 @@ class CpuCore extends Module {
     final isFpuMatch =
         (config.enableFpu && fpuMatch != null) ? fpuMatch : Const(0);
 
+    // OCP MXFP4 (E2M1) 4-Lane SIMD & Fused Dot-Product Unit (0x0038-0x003C)
+    Logic? fp4Rdata;
+    Logic? fp4Match;
+    if (config.enableFp4) {
+      final fp4Unit = Fp4x4Accelerator(
+        clk: clk,
+        rstN: rstN,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+      );
+      fp4Rdata = fp4Unit.rdata;
+      fp4Match = fp4Unit.match;
+    }
+    final isFp4Match =
+        (config.enableFp4 && fp4Match != null) ? fp4Match : Const(0);
+
     // SPI Master Conditional Instantiation
     Logic? spiRdata;
     Logic? spiMatch;
@@ -319,6 +338,7 @@ class CpuCore extends Module {
         isMmioEpc |
         isMathMatch |
         isFpuMatch |
+        isFp4Match |
         isSpiMatch |
         isNocMatch;
 
@@ -358,6 +378,11 @@ class CpuCore extends Module {
         m = m |
             (off.gte(Const(MicroRISC4Constants.addrFpuA, width: 6)) &
                 off.lte(Const(MicroRISC4Constants.addrFpuFlags, width: 6)));
+      }
+      if (config.enableFp4) {
+        m = m |
+            (off.gte(Const(MicroRISC4Constants.addrFp4A, width: 6)) &
+                off.lte(Const(MicroRISC4Constants.addrFp4Acc, width: 6)));
       }
       return pg & m;
     }
@@ -476,12 +501,16 @@ class CpuCore extends Module {
                       isFpuMatch,
                       fpuRdata ?? Const(0, width: 16),
                       mux(
-                        isSpiMatch,
-                        spiRdata ?? Const(0, width: 16),
+                        isFp4Match,
+                        fp4Rdata ?? Const(0, width: 16),
                         mux(
-                          isNocMatch,
-                          nocRdataIn,
-                          Const(0, width: 16),
+                          isSpiMatch,
+                          spiRdata ?? Const(0, width: 16),
+                          mux(
+                            isNocMatch,
+                            nocRdataIn,
+                            Const(0, width: 16),
+                          ),
                         ),
                       ),
                     ),

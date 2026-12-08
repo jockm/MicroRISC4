@@ -34,6 +34,7 @@ abstract class MicroRISC4Constants {
   static const int capEpcEret      = 1 << 8;  // 0x0100: Hardware EPC (0x001E) + ERET (0x0F)
   static const int capSdramCache   = 1 << 9;  // 0x0200: External SDRAM I/D Cache subsystem
   static const int capPipelined    = 1 << 10; // 0x0400: 4-stage pipelined CpuCore
+  static const int capFp4          = 1 << 11; // 0x0800: OCP MXFP4 (E2M1) fp4x4 SIMD & dot-product unit @ 0x0038-0x003C
 
   // Lean Direct-Addressed NoC Ring & Doorbell MMIO Registers (0x0020-0x002A)
   static const int addrNocTxData    = 0x0020; // W: send 16-bit DATA word to dstCore
@@ -56,6 +57,13 @@ abstract class MicroRISC4Constants {
   static const int addrFpuCmdStat   = 0x0032; // W: cmd[3:0] (b15 clears flags); R: {flags[4:0], busy}
   static const int addrFpuRes       = 0x0033; // R:   16-bit result
   static const int addrFpuFlags     = 0x0034; // R/W: sticky flags {NV, DZ, OF, UF, NX}
+
+  // OCP MXFP4 (E2M1) 4-Lane SIMD & Fused Dot-Product Accelerator MMIO (0x0038-0x003C, CPU_CAPS.b11)
+  static const int addrFp4A         = 0x0038; // R/W: Packed fp4x4 operand A (or f16 for F16_TO_FP4/PACK)
+  static const int addrFp4B         = 0x0039; // R/W: Packed fp4x4 operand B (or lane idx [1:0])
+  static const int addrFp4CmdStat   = 0x003A; // W: {lane[1:0]@5:4, cmd[3:0]}; R: {15'b0, busy}
+  static const int addrFp4Res       = 0x003B; // R:   16-bit result (fp4x4, scalar fp4, or f16)
+  static const int addrFp4Acc       = 0x003C; // R/W: Running IEEE-754 f16 accumulator for DOT_ACC
 
   // Primary Opcodes (Bits [7:4])
   static const int opLdReg      = 0x0;

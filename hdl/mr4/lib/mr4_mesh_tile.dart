@@ -225,6 +225,7 @@ class Mr4MeshTile extends Module {
       enableShadowRegs: baseCfg.enableShadowRegs,
       enableMathAccel: baseCfg.enableMathAccel,
       enableFpu: baseCfg.enableFpu,
+      enableFp4: baseCfg.enableFp4,
       enableSpi: false,
       enableNoc: true,
       enableSdramCache: false,

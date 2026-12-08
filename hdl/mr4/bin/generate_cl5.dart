@@ -23,6 +23,7 @@ void main(List<String> args) async {
   int? resetHoldBits;
   var mathMode = 'none'; // none | core0 | all
   var enableFpu = false;
+  var enableFp4 = false;
   var enable5Stage = false;
   var pipelineDepth = 4;
   var btbEntries = 0;
@@ -55,6 +56,8 @@ void main(List<String> args) async {
       mathMode = args[++i].toLowerCase();
     } else if (args[i] == '--enable-fpu') {
       enableFpu = true;
+    } else if (args[i] == '--enable-fp4') {
+      enableFp4 = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
       if (pipelineDepth < 5) pipelineDepth = 5;
@@ -81,6 +84,7 @@ void main(List<String> args) async {
     '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
     '${enableCore0Math ? ', math=$mathMode' : ''}'
     '${enableFpu ? ', fpu=fp16' : ''}'
+    '${enableFp4 ? ', fp4=e2m1' : ''}'
     '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''})...',
   );
@@ -95,6 +99,7 @@ void main(List<String> args) async {
     enableCrossTraps: nocCores >= 2,
     enableMathAccel: enableCore0Math,
     enableFpu: enableFpu,
+    enableFp4: enableFp4,
     enableSpi: false,
     enableNoc: nocCores >= 2,
     enableSdramCache: false,

@@ -22,6 +22,7 @@ void main(List<String> args) async {
   var enableSpi = false;
   var enableMath = false;
   var enableFpu = false;
+  var enableFp4 = false;
   var enable5Stage = false;
   var pipelineDepth = 4;
   var btbEntries = 0;
@@ -56,6 +57,8 @@ void main(List<String> args) async {
       enableMath = true;
     } else if (args[i] == '--enable-fpu') {
       enableFpu = true;
+    } else if (args[i] == '--enable-fp4') {
+      enableFp4 = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
       if (pipelineDepth < 5) pipelineDepth = 5;
@@ -113,6 +116,7 @@ void main(List<String> args) async {
     '${enableSpi ? ', spi=on' : ''}'
     '${enableMath ? ', math=on' : ''}'
     '${enableFpu ? ', fpu=fp16' : ''}'
+    '${enableFp4 ? ', fp4=e2m1' : ''}'
     '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''}'
     '${uartDivisor != null ? ', uartDiv=$uartDivisor' : ''})...',
@@ -131,6 +135,7 @@ void main(List<String> args) async {
       enableCrossTraps: false,
       enableMathAccel: enableMath,
       enableFpu: enableFpu,
+      enableFp4: enableFp4,
       enableSpi: enableSpi,
       enableNoc: false,
       enableSdramCache: false,

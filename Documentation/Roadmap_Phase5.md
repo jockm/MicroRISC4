@@ -157,7 +157,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Evaluate and add the highest-leverage missing features while preserving 16-bit simplicity and full `act4c.py` ↔ `ACT4C.PRG` compatibility:
     - `for (init; cond; step)` loops (lowering cleanly onto existing `while` IR),
     - `switch (expr) { case K: ... break; default: ... }`,
-    - `enum` and `typedef`,
+    - `enum` and `typedef` (implemented as `type typename = valuetype`),
     - `const` array / lookup-table placement in code/ROM space (eliminating BSS bloat for font/trig/game tables!),
     - Short-circuit `&&` / `||` guarantees and sharper type/arity diagnostics.
 

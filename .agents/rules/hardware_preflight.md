@@ -28,4 +28,5 @@ Before pushing any HDL, FPGA, ASIC/ORFS, or toolchain change, enforce these less
 4. **Windows/Docker & Git Hygiene:**
    - Never use bare `$(shell find ...)` in `Makefile` (Windows Git Bash hits `C:\Windows\System32\find.exe`). Use Python `os.walk` or GNU Make `$(wildcard ...)`.
    - Pre-create `build/asic/orfs/{logs,objects,reports,results}/<platform>/<design>/base` and stop stale `openroad/orfs` containers in Docker targets so aborted Windows runs don't collide on files.
+   - If a Windows Docker command fails with `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine`, remind the user they can start Docker Desktop directly from the command line with `docker desktop start`.
    - Never modify or stage the user's uncommitted WIP files; always run `dot_clean .` and commit explicitly with `git commit --no-verify --only <paths>`.

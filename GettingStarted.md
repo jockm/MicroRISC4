@@ -189,6 +189,15 @@ not need to clone or compile OpenROAD natively.
    > After saving `%USERPROFILE%\.wslconfig`, run `wsl --shutdown` in
    > PowerShell and restart **Docker Desktop** so the new memory limit takes
    > effect (`docker info` or `docker stats` will reflect the updated cap).
+   >
+   > **Starting Docker Desktop from the CLI (including over SSH):** If a
+   > `docker` command fails with `failed to connect to the docker API at
+   > npipe:////./pipe/dockerDesktopLinuxEngine` (for example after a Windows
+   > reboot), start the engine directly from the terminal with:
+   >
+   > ```sh
+   > docker desktop start
+   > ```
 
 ### macOS
 

@@ -176,6 +176,7 @@ void main() {
         (div: 2, interleaved: false, lat: 2),
         (div: 3, interleaved: true, lat: 1),
         (div: 4, interleaved: true, lat: 1),
+        (div: 4, interleaved: true, lat: 2),
         (div: 3, interleaved: false, lat: 2),
       ];
 

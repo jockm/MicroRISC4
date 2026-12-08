@@ -989,6 +989,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     Logic? reset,
     required Logic portAAddr,
     required Logic portAEn,
+    Logic? portAFlush,
     required Logic portBAddr,
     required Logic portBWdata,
     required Logic portBWe,
@@ -1025,6 +1026,8 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
     final Logic? resetIn = reset != null ? addInput('reset', reset) : null;
     portAAddr = addInput('port_a_addr', portAAddr, width: addrWidth);
     portAEn = addInput('port_a_en', portAEn);
+    final Logic? portAFlushIn =
+        portAFlush != null ? addInput('port_a_flush', portAFlush) : null;
     portBAddr = addInput('port_b_addr', portBAddr, width: addrWidth);
     portBWdata = addInput('port_b_wdata', portBWdata, width: dataWidth);
     portBWe = addInput('port_b_we', portBWe);
@@ -1146,6 +1149,7 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
         reset: resetIn!,
         portAAddr: sramAddrA,
         portAEn: portAEn & (~inRomA) & inSramA,
+        portAFlush: portAFlushIn,
         portBAddr: sramAddrB,
         portBWdata: portBWdata,
         portBWe: portBWe & (~inRomB) & inSramB,
@@ -2143,6 +2147,7 @@ class MemoryFactory {
     Logic? reset,
     required Logic portAAddr,
     required Logic portAEn,
+    Logic? portAFlush,
     required Logic portBAddr,
     required Logic portBWdata,
     required Logic portBWe,
@@ -2199,6 +2204,7 @@ class MemoryFactory {
         reset: reset,
         portAAddr: portAAddr,
         portAEn: portAEn,
+        portAFlush: portAFlush,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
         portBWe: portBWe,
@@ -2229,6 +2235,7 @@ class MemoryFactory {
         reset: reset!,
         portAAddr: portAAddr,
         portAEn: portAEn,
+        portAFlush: portAFlush,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
         portBWe: portBWe,

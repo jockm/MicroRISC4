@@ -381,6 +381,9 @@ class CpuCore extends Module {
     final resetActive = ~rstN;
     final portACancelSig =
         config.sramDiv > 1 ? Logic(name: 'port_a_cancel') : null;
+    final portAFlushSig = (config.memReadLatency == 2 && config.sramDiv > 1)
+        ? Logic(name: 'port_a_flush')
+        : null;
 
     // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
@@ -390,6 +393,7 @@ class CpuCore extends Module {
       portAAddr: portAAddr.slice(addrHigh, 0),
       portAEn:
           portACancelSig != null ? (portAEn & (~portACancelSig)) : portAEn,
+      portAFlush: portAFlushSig,
       portBAddr: portBAddr.slice(addrHigh, 0),
       portBWdata: portBWdata,
       portBWe: ramBWe,
@@ -1298,14 +1302,21 @@ class CpuCore extends Module {
     if (portACancelSig != null) {
       portACancelSig <= (flush | if2BtbHitEff);
     }
+    if (portAFlushSig != null) {
+      portAFlushSig <= flush;
+    }
 
     // Note: If(flush, ...) directly clears iqCntQ/iqWrPtrQ/iqRdPtrQ/idValidQ,
     // so paRespValid/icRespPush/idAdvance/iqPop do NOT need ~flush in their cones!
-    // Under pipelined L0 miss replay (Phase 5 Q.1c), ramPortAReplay squashes the
-    // bogus missed fetch in paV1Q without discarding a valid older word in paV2Q!
+    // Under pipelined L0 miss replay (Phase 5 Q.1c / Q.1h):
+    //   - readLatency == 1: ramPortAReplay squashes the 1 missed fetch in paV1Q.
+    //   - readLatency == 2 (2-stage L0 tag check): ramPortAReplay fires at Cycle T+2,
+    //     squashing the missed fetch at paV2Q AND the younger fetch at paV1Q!
     final paV1Valid =
         ramPortAReplay != null ? (paV1Q & (~ramPortAReplay)) : paV1Q;
-    final paRespValid = config.memReadLatency == 2 ? paV2Q : paV1Valid;
+    final paRespValid = config.memReadLatency == 2
+        ? (ramPortAReplay != null ? (paV2Q & (~ramPortAReplay)) : paV2Q)
+        : paV1Valid;
     final paRespPred = useBtb
         ? (config.memReadLatency == 2
             ? paPred2Q!

@@ -148,7 +148,8 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - `TAIL.PRG` (`-n N`, default 10 lines, streaming ring buffer),
     - `DIFF.PRG` (line-by-line file comparison with line numbers),
     - `FIND.PRG` (recursive directory tree walk with wildcard name matching),
-    - `GREP.PRG` (substring / simple glob line filter for pipelines).
+    - `GREP.PRG` (substring / simple glob line filter for pipelines),
+    - `REBOOT.PRG` (cleanly kills all programs running on other cores, flushes/quiesces I/O, and reboots MR4OS via kernel syscall / soft-reset jump).
 - [ ] **U.2 Resident `MBUILD.PRG` & `ROFF.PRG` / `MAN.PRG` In-OS Help System**
   - **`MBUILD.PRG`:** Native MR4OS build tool written in ACT4 — reads a simple `MBUILD` recipe file, checks missing/stale targets, and invokes `ACT4C.PRG` + `ASM.PRG` (with clean incremental rebuilds and error propagation) so on-board development becomes a single `!MBUILD` command.
   - **`ROFF.PRG` + `MAN.PRG` + `/DOC/*.ROF`:** Classic *Software Tools* `runoff`-style text formatter (`.ce`, `.in`, `.sp`, `.bp`, `.fi`/`.nf`, bold/underline ANSI) paired with `MORE.PRG` into **`!MAN <topic>`** providing built-in on-board documentation for MR4OS commands, syscalls, tools, and ACT4 syntax.

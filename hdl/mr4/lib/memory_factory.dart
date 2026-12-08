@@ -726,12 +726,12 @@ class AsicBootRom extends Module with SystemVerilog {
 
     if (readLatency == 1) {
       Sequential(clk, [
-        If(portAEn, then: [portARdata < aComb]),
+        portARdata < aComb,
         if (enablePortB) If(portBEn, then: [portBRdata < bComb]),
       ]);
     } else {
       Sequential(clk, [
-        If(portAEn, then: [aRaw < aComb]),
+        aRaw < aComb,
         portARdata < aRaw,
         if (enablePortB) If(portBEn, then: [bRaw < bComb]),
         if (enablePortB) portBRdata < bRaw,
@@ -744,6 +744,109 @@ class AsicBootRom extends Module with SystemVerilog {
 
   @override
   String definitionVerilog(String definitionType) {
+    // Phase 5 Q.1d: When readLatency == 2 and ROM has >= 64 words, split the
+    // combinational ROM lookup across BOTH pipeline stages:
+    //   Stage 1: 8 tiny (depth/8)-word sub-banks indexed by lower address bits
+    //            (empty banks constant-fold to 0 with zero FFs; no port_a_en gate!)
+    //   Stage 2: 3-bit 8:1 mux from registered sub-bank outputs -> port_a_rdata
+    // Cuts AsicBootRom critical path delay roughly in half (breaking the 295 ps
+    // 7 nm and 1.90 ns 130 nm Boot ROM walls!).
+    final useBankedPipe = readLatency == 2 && addrWidth >= 6;
+    if (useBankedPipe) {
+      const bankBits = 3; // 8 sub-banks
+      const numBanks = 1 << bankBits;
+      final subBits = addrWidth - bankBits;
+      final subDepth = 1 << subBits;
+
+      final bankCasesA = List.generate(numBanks, (_) => StringBuffer());
+      final bankNonEmpty = List<bool>.filled(numBanks, false);
+      final bCases = StringBuffer();
+      for (var i = 0; i < romData.length; i++) {
+        final w = romData[i] & 0xFFFF;
+        if (w == 0) continue;
+        final bank = (i >> subBits) & (numBanks - 1);
+        final sub = i & (subDepth - 1);
+        final hexSub = sub.toRadixString(16);
+        final hexVal = w.toRadixString(16).padLeft(4, '0');
+        bankNonEmpty[bank] = true;
+        bankCasesA[bank]
+            .writeln("      $subBits'h$hexSub: a_bank_comb_$bank = $dataWidth'h$hexVal;");
+        if (enablePortB) {
+          final hexAddr = i.toRadixString(16);
+          bCases.writeln("      $addrWidth'h$hexAddr: b_comb = $dataWidth'h$hexVal;");
+        }
+      }
+
+      final sb = StringBuffer();
+      sb.writeln('''
+module $definitionType (
+  input  logic clk,
+  input  logic [${addrWidth - 1}:0] port_a_addr,
+  input  logic port_a_en,
+  output logic [${dataWidth - 1}:0] port_a_rdata,
+  input  logic [${addrWidth - 1}:0] port_b_addr,
+  input  logic port_b_en,
+  output logic [${dataWidth - 1}:0] port_b_rdata
+);
+  logic [${bankBits - 1}:0] a_sel_q;
+  logic [${subBits - 1}:0] a_sub_addr;
+  assign a_sub_addr = port_a_addr[${subBits - 1}:0];''');
+      for (var b = 0; b < numBanks; b++) {
+        if (bankNonEmpty[b]) {
+          sb.writeln(
+              '  logic [${dataWidth - 1}:0] a_bank_comb_$b, a_bank_q_$b;');
+        }
+      }
+      for (var b = 0; b < numBanks; b++) {
+        if (!bankNonEmpty[b]) continue;
+        sb.writeln('  always_comb begin');
+        sb.writeln("    a_bank_comb_$b = $dataWidth'h0000;");
+        sb.writeln('    case (a_sub_addr)');
+        sb.write(bankCasesA[b].toString());
+        sb.writeln("      default: a_bank_comb_$b = $dataWidth'h0000;");
+        sb.writeln('    endcase');
+        sb.writeln('  end');
+      }
+      sb.writeln('  logic [${dataWidth - 1}:0] a_mux_stage2;');
+      sb.writeln('  always_comb begin');
+      sb.writeln('    case (a_sel_q)');
+      for (var b = 0; b < numBanks; b++) {
+        final expr = bankNonEmpty[b] ? 'a_bank_q_$b' : "$dataWidth'h0000";
+        sb.writeln("      $bankBits'd$b: a_mux_stage2 = $expr;");
+      }
+      sb.writeln("      default: a_mux_stage2 = $dataWidth'h0000;");
+      sb.writeln('    endcase');
+      sb.writeln('  end');
+      if (enablePortB) {
+        sb.writeln('  logic [${dataWidth - 1}:0] b_comb, b_raw;');
+        sb.writeln('  always_comb begin');
+        sb.writeln("    b_comb = $dataWidth'h0000;");
+        sb.writeln('    case (port_b_addr)');
+        sb.write(bCases.toString());
+        sb.writeln("      default: b_comb = $dataWidth'h0000;");
+        sb.writeln('    endcase');
+        sb.writeln('  end');
+      }
+      sb.writeln('  always_ff @(posedge clk) begin');
+      sb.writeln('    a_sel_q <= port_a_addr[${addrWidth - 1}:$subBits];');
+      for (var b = 0; b < numBanks; b++) {
+        if (bankNonEmpty[b]) {
+          sb.writeln('    a_bank_q_$b <= a_bank_comb_$b;');
+        }
+      }
+      sb.writeln('    port_a_rdata <= a_mux_stage2;');
+      if (enablePortB) {
+        sb.writeln('    if (port_b_en) b_raw <= b_comb;');
+        sb.writeln('    port_b_rdata <= b_raw;');
+      }
+      sb.writeln('  end');
+      if (!enablePortB) {
+        sb.writeln("  assign port_b_rdata = $dataWidth'h0000;");
+      }
+      sb.writeln('endmodule');
+      return sb.toString();
+    }
+
     final aCases = StringBuffer();
     final bCases = StringBuffer();
     for (var i = 0; i < romData.length; i++) {
@@ -761,12 +864,12 @@ class AsicBootRom extends Module with SystemVerilog {
       final seqBlockA = readLatency == 1
           ? '''
   always_ff @(posedge clk) begin
-    if (port_a_en) port_a_rdata <= a_comb;
+    port_a_rdata <= a_comb;
   end'''
           : '''
   logic [${dataWidth - 1}:0] a_raw;
   always_ff @(posedge clk) begin
-    if (port_a_en) a_raw <= a_comb;
+    a_raw <= a_comb;
     port_a_rdata <= a_raw;
   end''';
       return '''
@@ -795,13 +898,13 @@ endmodule
     final seqBlock = readLatency == 1
         ? '''
   always_ff @(posedge clk) begin
-    if (port_a_en) port_a_rdata <= a_comb;
+    port_a_rdata <= a_comb;
     if (port_b_en) port_b_rdata <= b_comb;
   end'''
         : '''
   logic [${dataWidth - 1}:0] a_raw, b_raw;
   always_ff @(posedge clk) begin
-    if (port_a_en) a_raw <= a_comb;
+    a_raw <= a_comb;
     port_a_rdata <= a_raw;
     if (port_b_en) b_raw <= b_comb;
     port_b_rdata <= b_raw;

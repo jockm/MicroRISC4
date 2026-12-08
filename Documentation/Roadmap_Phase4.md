@@ -224,9 +224,10 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 - [x] **P.2 Hand-Optimized Assembly Burst NoC Transfers (`noc_send_block` / `noc_recv_block`)**
   - Replaced per-word `RCALL` / ACT4 NoC copy loops in `mr4src/asm/worker_stub.asm` (`_noc_rx_block` 4-word `NOC_STAT[15:8]` burst + `_noc_tx_block` `XCHG R1`), `mr4src/act4/os/os_proc.a4` (`noc_tx_block`/`noc_rx_block` + `proc_spawn_from_file`), `mr4src/act4/os/os_main.a4` (`SYS_BUF_WORDS = 256` = `512 B`), and `lib/sys.a4` (`sys_write` up to `512 B`).
   - Verified full `make test-os` (**25/25 PASS**, cutting total suite runtime from **`164.22 s` → `105.29 s` = 36% faster**, Gen-2 bit-exact self-hosting PASS).
-- [ ] **P.3 Sector-Aligned Bulk Syscalls (`512 B`) & Deeper NoC RX FIFOs (`64` Words)**
-  - Raise bulk `sys_read` / `sys_write` / `sys_puts` chunk size from `64 B` to `512 B` (1 full FAT32 sector per syscall → 8× fewer round-trips) and bump ULX3S-85F `nocFifoDepth` from `16 → 64` words to eliminate mid-burst FIFO stalls.
-  - Optimize Core 0 `uart_puts` (inline assembly / optional TX ring buffer + optional `921,600` baud ULX3S build flag for 8× wire speed) and benchmark before/after `xi` redraw latency & 32 KB `.PRG` load time.
+- [x] **P.3 Sector-Aligned Bulk Syscalls (`512 B`) & Deeper NoC RX FIFOs (`64` Words)**
+  - Completed `512 B` (`256`-word) sector-aligned bulk syscalls across `os_main.a4`, `os_proc.a4`, `lib/sys.a4`, `lib/M4R_SYS.asm`, `xi.a4`, `asm.a4`, and `cat.a4` (upgraded `cat.a4` to 512 B reads + coalesced `sys_puts` output), optimized Core 0 `uart_puts()` in `mr4src/act4/os/os_uart.a4` (2 bytes per 16-bit word load; ULX3S-85F already runs at 3,000,000 baud), and bumped `ULX3S_NOC_FIFO_DEPTH=64` on `ulx3s-mr4os` and `ulx3s-mesh16-mr4os`.
+  - Measured cycle-accurate latencies (@ 50 MHz): 33 KB `.PRG` load (`!ASM`) `171.7 ms`, `!CAT WORK/HI.A4` `17.6 ms`, `!XI WORK/HI.A4` load+open+redraw `100.8 ms`, `xi` mode switch `1.20 ms`, `xi` insert char + dirty-line redraw `1.60 ms`.
+  - Verified `make ulx3s-mr4os` ECP5-85F closure: `13,219` Yosys `LUT4` (`15,473 / 83,640` = `18%` post-pack), `5,458` `TRELLIS_FF`, `130` `DPR16X4`, `77 / 208` `DP16KD` (`37%`), `17 / 224` `IOLOGIC` (`7%`), **`110.31 MHz`** `nextpnr-ecp5` $F_{\max}$ (**PASS at 72.00 MHz**).
 
 ---
 

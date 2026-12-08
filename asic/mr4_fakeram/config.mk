@@ -27,6 +27,22 @@ export PLACE_DENSITY_LB_ADDON ?= 0.15
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
 ifeq ($(PLATFORM),asap7)
+  # Phase 5 Q.3b: Clean multi-Vt selector (space-free for Windows Git Bash!):
+  #   ASAP7_VT_MODE=rvt   (default low-leakage RVT)
+  #   ASAP7_VT_MODE=lvt   (Low-Vt)
+  #   ASAP7_VT_MODE=slvt  (Super-Low-Vt peak speed)
+  #   ASAP7_VT_MODE=mixed (RVT baseline + LVT/SLVT critical-path cells)
+  ASAP7_VT_MODE ?= rvt
+  ifeq ($(ASAP7_VT_MODE),mixed)
+    export ASAP7_USE_VT := RVT LVT SLVT
+  else ifeq ($(ASAP7_VT_MODE),slvt)
+    export ASAP7_USE_VT := SLVT
+  else ifeq ($(ASAP7_VT_MODE),lvt)
+    export ASAP7_USE_VT := LVT
+  else
+    export ASAP7_USE_VT := RVT
+  endif
+
   # ASAP7 uses picoseconds in ORFS: 350 ps = 2.86 GHz target
   export CLOCK_PERIOD        ?= 350
   export MACRO_PLACE_HALO    ?= 2 2

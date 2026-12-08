@@ -62,12 +62,12 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - **ASAP7 7 nm RVT (`8-stage, sramDiv=2, lat=2`):** **`3,780.47 MHz` (`3.78 GHz`!)** (`264.52 ps`, **`+434 MHz`!**, `TNS -13,009`, `35.7 mW`, `0.00542 mm²`) — **100% cleared `port_a_addr` / `AsicBootRom` / `L0` off BOTH nodes!**
     - **IHP 130 nm hard SRAM (`8-stage, sramDiv=4, lat=2`):** `587.43 MHz` (`1.70 ns`, `154 mW`, `0.439 mm²`; `Q.1g` peak **`604.72 MHz`**; #1 path shifted to `ex2_dest_mask_q[2] → ex_fwd_r_q`).
   - [x] **Q.1i Move 8-Stage `exFastData` (Shift/Rot/Bitwise/Push8) from `EX1` → `EX2` (`0917a6f`):** Moved `exFastData` into `EX2` from pure FFs (`0` extra cycles). Closed ORFS (`ihp-sg13g2`: `591.75 MHz`, `asap7` RVT: `3.674 GHz`, `0` DRC, `6_final_lec` PASS) — **100% cleared EVERY datapath (`EX1`, `EX2`, `BTB`, `BootROM`, `L0`) on both nodes**, leaving only the fundamental 8-stage `ex2_dest_mask_q → exHold` stall floor (`~605 MHz` @ 130 nm, `~3.78 GHz` @ 7 nm RVT).
-- [ ] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
+- [x] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
   - [x] **Q.2a IHP 130 nm (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`):** Closed at **`604.72 MHz`** (`1.65 ns`, `152 mW`, `0.439 mm²`, `0` DRC, `6_final_lec` PASS — **`+123.3 MHz` / `+25.6%`** over Phase 4's `481.46 MHz`!).
-  - [ ] **Q.2b SkyWater 130 nm High-Speed (`sky130hs`, 1.8 V):** Close `mr4_asic_sram` with `sky130hs` + OpenRAM `sky130_sram_2kbyte_1rw1r_32x512_8` to establish both open-130 nm speed walls.
+  - [x] **Q.2b SkyWater 130 nm High-Speed (`sky130hs`, 1.8 V, OpenRAM `1RW+1R`):** Closed at **`316.47 MHz`** (`3.16 ns`, `WNS 0.00`, `TNS 0.00`, `+1.03 ns` positive slack, `57.0 mW`, `0.418 mm²`, `0` DRC, `6_final_lec` PASS — CPU logic outruns the OpenRAM macro!).
 - [ ] **Q.3 45 nm (`2.1 – 2.6 GHz`) & 7 nm Mixed-Vt (`4.5 – 5.5+ GHz`) Push**
-  - [ ] **Q.3a Nangate 45 nm (`nangate45`, `2× fakeram45_1024x32`, `sramDiv=2` + 8-stage):** Push from Phase 4's `1.566 GHz` into **`2.1 – 2.6+ GHz`**.
-  - [ ] **Q.3b ASAP7 7 nm Mixed-Vt (`SLVT` / `LVT` + `RVT`):** Enable `asap7sc7p5t_*_SLVT` / `LVT` standard-cell libraries in `asic/mr4_fakeram/config.mk` to push single-core 7 nm silicon from **`3.78 GHz` (RVT)** into **`4.8 – 5.5+ GHz`** (and quantify leakage vs dynamic power trade-off).
+  - [ ] **Q.3a Nangate 45 nm (`nangate45`, `2× fakeram45_1024x32`, `sramDiv=2` + 8-stage):** Reached **`1,922.77 MHz`** (`1.923 GHz`, `+357 MHz` vs Phase 4's `1.566 GHz`, `78.2 mW`, `0.0596 mm²`, `0` DRC, `6_final_lec` PASS @ overconstrained `0.40 ns`); sweep `CLOCK_PERIOD=0.46` to clear **`2.0+ GHz`**.
+  - [ ] **Q.3b ASAP7 7 nm Mixed-Vt (`RVT LVT SLVT`) & Full `SLVT`:** Added `ASAP7_VT_MODE=rvt|lvt|slvt|mixed` in `asic/mr4_fakeram/config.mk` to push single-core 7 nm silicon from **`3.78 GHz` (RVT)** into **`4.8 – 5.5+ GHz`** (and quantify leakage vs dynamic power trade-off).
 - [ ] **Q.4 Multi-GHz 2D Mesh & 256-Core Node Timing Closure**
   - Apply Q.1–Q.3 improvements + pipelined inter-supertile boundary hops and balanced top-level CTS to close 7 nm `mr4_supertile_4x4` and `mr4_node256_top` at **`>= 2.5 – 3.5 GHz`** (targeting **`> 1.0 TIPS`** aggregate on a single 256-core MR4 Node!).
 

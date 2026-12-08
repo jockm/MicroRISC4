@@ -35,7 +35,7 @@ Tier 4: Giga Cluster 4,294,967,296 cores (256 Mega Cl.)    16–32 TB SRAM  + 51
 
 ### Scale & Extrapolated Silicon Projections (Anchored to Phase 3 7 nm ASAP7 Measurements)
 
-> *Baseline anchor:* Our verified Phase 3 7 nm ASAP7 `mr4_mesh16_top_asap7` (`4×4 = 16` tiles, `64 KB` SRAM) closed RTL-to-GDSII at **`0.52 mm²`**, **`911 MHz`** (`1.64 GHz` tile), and **`330 mW`** @ `0.77 V` (`20.5 mW`/tile). Under Phase 4 Track I (`1.5–2.0 GHz` pipelined router) or low-voltage DVFS (`0.55 V` efficiency mode, `~4–6 mW`/tile @ `800 MHz`):
+> *Baseline anchor:* Our verified Phase 4 7 nm ASAP7 256-core **`mr4_node256_top`** (`16×16 = 256` tiles, `1 MB` SRAM) closed 2-level hierarchical RTL-to-GDSII (`273 MB`, **`0` DRC**, **`0` antenna**, **`6_final_lec` PASS**) at **`9.15 mm²`**, **`2.48 GHz` tile / `962 MHz` chip** (`246.4 GIPS` @ **`2.45 W`** = **`100.6 GIPS/W`**, `0.27 W/mm²`; **`6.30 W`** @ `2.48 GHz` = `0.69 W/mm²`), building on Phase 3's 16-tile `0.52 mm²` `mr4_mesh16_top_asap7`. Under Phase 5 Track Q (`2.5–3.5 GHz` inter-supertile closure) or low-voltage DVFS (`0.55 V` efficiency mode):
 
 | Tier | Topology | Total Cores | On-Die L1 SRAM | Full 64K-Word Backing DRAM | Est. Silicon / Form Factor (7 nm) | Est. Peak Throughput (`1.0 GHz` / `0.55 V` eff.) | Est. Power (DVFS `0.55 V` eff.) |
 | :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
@@ -216,8 +216,8 @@ void main(void) {
 
 Each stage is independently verifiable in software/Verilator/FPGA long before taping out a single multi-chip board:
 
-- [ ] **Stage PS-1: 256-Core MR4 Node (`16×16`) — *Phase 4 Track M***
-  - Build 2-level hierarchical `mr4_supertile_4x4` → `mr4_node256_top`, hardware boot broadcast wave, Verilator 256-core simulation, and 7 nm ASAP7 physical closure (`~8.4 mm²`, `1 MB` SRAM).
+- [x] **Stage PS-1: 256-Core MR4 Node (`16×16`) — *Phase 4 Track M***
+  - Built 2-level hierarchical `mr4_mesh_tile_256` → `mr4_supertile_4x4` → `mr4_node256_top`, hardware boot broadcast wave (`30` cycles `(0,0)→(15,15)`), full-chip Verilator 256-core simulation (`PASS`, `160/320 GB/s` bisection), and 7 nm ASAP7 physical closure (`9.15 mm²`, `1 MB` SRAM, `273 MB` `6_final.gds`, **`0` DRC** across all 3 levels, `2.48 GHz` tile / `962 MHz` chip, `2.45 W` @ `962 MHz` = `100.6 GIPS/W` / `6.30 W` @ `2.48 GHz`).
 - [ ] **Stage PS-2: 16-Bit Hierarchical Cluster Addressing & Gateway Router RTL (`Mr4NodeGateway`)**
   - Extend `Mr4MeshRouter` + `NOC_DST_CORE[15:0]` with `{node_id[7:0], tile_id[7:0]}` matching, 2-VC credit-based edge concentrators (`N/S/E/W`), and a 4-Node (`2×2 × 4×4 = 64`-core) multi-node Verilator testbench proving seamless cross-node `send`/`recv`/Trap 14 and spanning-tree broadcast boot.
 - [ ] **Stage PS-3: Multi-FPGA Mini-Cluster Hardware Prototype (Live 4-Board LVDS/SPI-Link Mesh)**

@@ -181,9 +181,13 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
     - **16×16 Mirror-Bisection Bandwidth Benchmark (512 cycles, 100% theoretical ceiling):**
       - **16×16 2D Mesh:** **`32.00` flits/cycle** (`160.0 GB/s` @ `2.5 GHz`)
       - **16×16 2D Torus:** **`64.00` flits/cycle** (`320.0 GB/s` @ `2.5 GHz`, **exact `2.00×` Mesh**)
-- [ ] **M.3 Hierarchical 7 nm ASAP7 (`mr4_node256_asap7`) Physical Closure & Power/Area Model** *(ORFS configs & preflight COMPLETE; Docker GDSII run ready)*
-  - Created `asic/mr4_node256_tile_asap7/` (`96×215 µm`, `M5` cap, `348` pins), `asic/mr4_supertile16_asap7/` (`520×1000 µm`, `M7` cap, `1,392` pins, `16×` macro grid), and `asic/mr4_node256_asap7/` (`2200×4160 µm` = **`9.15 mm²`**, `M9→M8→M7` PDN, `16×` supertile grid) — **`make orfs-preflight`: 15/15 PASS, 0 errors, 0 warnings**.
-  - Docker ORFS closure commands ready: `make asap7-node256-tile-flow && make asap7-supertile16-flow && make asap7-node256-flow`. Projected from verified 7 nm `mr4_asic_fakeram` silicon (`28.7 mW` / `0.0053 mm²` @ `3.15 GHz` per core): `~7.3 W` peak @ `3.15 GHz` (~`640 GIPS` @ `2.5 GHz`) in `9.15 mm²`.
+- [x] **M.3 Hierarchical 7 nm ASAP7 (`mr4_node256_asap7`) Physical Closure & Power/Area Model** *(CLOSED RTL-to-GDSII — `0` DRC across all 3 levels, `0` antenna, `6_final_lec` PASS!)*
+  - **Level 0 (`mr4_node256_tile_asap7` — `mr4_mesh_tile_256`, `96×215 µm` = `0.0206 mm²`, `M6` cap, `348` pins):** **`2,478.92 MHz` (`2.48 GHz`)** (`403.40 ps`), `24.4 mW` (`19.8 mW` int + `4.48 mW` sw + `0.130 mW` leak), `0.22 mV` avg IR drop, **`0` DRC**.
+  - **Level 1 (`mr4_supertile16_asap7` — `mr4_supertile_4x4`, `520×1000 µm` = `0.520 mm²`, `M7` cap, `1,392` pins, `16×` tiles):** **`962.42 MHz`** (`1,039.04 ps`), `3.13 mW` glue/CTS, `0.055 mV` avg IR drop, **`0` DRC**.
+  - **Level 2 (`mr4_node256_asap7` — `mr4_node256_top`, `2200×4160 µm` = `9.152 mm²`, `16×` supertiles = `256` cores + `1 MB` SRAM, `M8/M9` via `CUGR` + `M9→M8→M7` PDN):** **`973.08 MHz`** (`1,027.67 ps`), `8.325 mm²` design area (`93%` util), `8.03 mW` top glue/CTS, `4.48 mV` (`0.58%`) avg VDD IR drop / `3.69 mV` (`0.48%`) VSS, **`0` DRC**, **`0` antenna**, **`6_final_lec` PASS**, **`273 MB` `6_final.gds`**.
+  - **Exact Hierarchical Full-Chip Power & Thermal Budget (`256×L0 + 16×L1 + L2` @ `0.77 V`, 20% toggle):**
+    - At closed `962.4 MHz` chip clock (`246.4 GIPS`): **`2.45 W`** (`0.27 W/mm²`, **`100.6 GIPS/W`**, `~10 pJ/inst`, fully passive cooling `$T_j \approx 45\ ^\circ\text{C}$`).
+    - At `2.48 GHz` tile speed (`634.6 GIPS`, Phase 5 Q.4 target): **`6.30 W`** (`33.3 mW` leakage = `0.53%`, `0.69 W/mm²`, `8.19 A @ 0.77 V`, compact heatsink).
 
 ---
 

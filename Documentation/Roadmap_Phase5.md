@@ -15,7 +15,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 | **IHP 130 nm** (`ihp-sg13g2`, 1.2 V) | **`481.46 MHz`** (`2× RM_IHPSG13` SRAM, `sramDiv=4`, `0.412 mm²`, `112 mW`) | **`550 – 620 MHz`** | **`~650 MHz`** | `EX` datapath FF sync-reset overhead + `130 nm` FO4 (`~45–55 ps`) |
 | **Nangate 45 nm** (`nangate45`, 1.1 V) | **`1.566 GHz`** (`FakeRAM45`, 7-stage + BTB-16, `0.054 mm²`, `71.5 mW`) | **`2.1 – 2.5 GHz`** | **`~2.6 – 3.0 GHz`** | Single-cycle `EX` ALU (`m_data_inv_q`) + `FakeRAM45` (`~0.55 ns`) |
 | **ASAP7 7 nm** (`asap7`, 0.77 V) | **`3.148 GHz`** (`FakeRAM7`, `sramDiv=2` RVT, `0.0053 mm²`, `28.7 mW`) | **`4.4 – 4.8 GHz`** (RVT) | **`5.2 – 5.8 GHz`** (`SLVT` + balanced 7/8-stage) | Clock skew/uncertainty (`~30 ps`) + FF `T_cq + T_setup` (`~45 ps`) + wire RC |
-| **ASAP7 7 nm 256-Core Node** (`9.15 mm²`) | 256-core Verilator PASS (`30`-cycle Boot Wave, `160/320 GB/s` bisection); Level-0/1 GDSII closed | **`2.5 – 4.0 GHz`** fabric (`> 1.0 TIPS` @ 256 cores) | **`~4.5+ GHz`** (`SLVT` tiles + pipelined boundary) | Inter-supertile boundary hops & upper-metal (`M8/M9`) clock/signal RC |
+| **ASAP7 7 nm 256-Core Node** (`9.15 mm²`) | **CLOSED GDSII (`273 MB`, `0` DRC, `LEC` PASS):** `2.48 GHz` tile / `962 MHz` chip (`246 GIPS`, `2.45 W` = `100.6 GIPS/W`; `6.30 W` @ `2.48 GHz`) | **`2.5 – 3.5 GHz`** fabric (`> 640–900 GIPS`) | **`~4.5+ GHz`** (`SLVT` tiles + pipelined boundary, `> 1.1 TIPS`) | Inter-supertile boundary hops & upper-metal (`M8/M9`) clock/signal RC |
 
 ### Verified FPGA & MR4OS Baselines
 - **Colorlight 5A-75B (`ECP5-25F`):** `7-stage + BTB-16` at **`126.89 MHz`** (`1,534 LUT4`); IEEE-754 `f16` FPU (`mandel_f16.a4`) at **`85.38 MHz`** (`2,105 LUT4`, `0` DSPs).

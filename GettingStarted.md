@@ -171,6 +171,24 @@ not need to clone or compile OpenROAD natively.
    > ```bat
    > python -c "import json, os; p=os.path.expanduser('~/.docker/config.json'); d=json.load(open(p)); d.pop('credsStore', None); d['credHelpers']={'https://index.docker.io/v1/': ''}; json.dump(d, open(p,'w'), indent=2)"
    > ```
+   >
+   > **Windows WSL2 memory note (`.wslconfig`) for large 7 nm ASIC runs:** By
+   > default WSL2 caps Docker Desktop at 50% of host RAM (typically 16 GB on a
+   > 32 GB workstation). Small single-core and 16-core runs fit easily, but
+   > full-chip 256-core 7 nm runs (`make asap7-node256-flow`, `9.15 mm²` /
+   > `613.7M` ASAP7 placement sites) peak around **27–28 GB** inside OpenROAD
+   > and will exit with `Error 247` (OOM) unless you raise the WSL2 memory and
+   > swap caps in `%USERPROFILE%\.wslconfig`:
+   >
+   > ```ini
+   > [wsl2]
+   > memory=28GB
+   > swap=16GB
+   > ```
+   >
+   > After saving `%USERPROFILE%\.wslconfig`, run `wsl --shutdown` in
+   > PowerShell and restart **Docker Desktop** so the new memory limit takes
+   > effect (`docker info` or `docker stats` will reflect the updated cap).
 
 ### macOS
 

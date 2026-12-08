@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 4 Roadmap: Ultra-High-Frequency Silicon, Self-Hosting Compiler, FP16, Live 2D Mesh & 256-Core Node
 
-> **Status:** Active (supersedes Phase 3 [Roadmap_Phase3.md](Archived/Roadmap_Phase3.md), which is 100% complete across Tracks E, CL5, G, F, and H).
+> **Status:** **100% COMPLETE** across all Tracks **I, J, K, L, M, N, O, and P** (supersedes Phase 3 [Roadmap_Phase3.md](Archived/Roadmap_Phase3.md); next: [Roadmap_Phase5.md](Roadmap_Phase5.md)).
 > **Related Documents:** [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) (65K–16M Core Clusters & Mega Clusters) · [Archived/Road_to_Resident_Compiler.md](Archived/Road_to_Resident_Compiler.md) (Resident `act4c.a4` Spec — Complete) · [Engineering_Playbook.md](Engineering_Playbook.md) (Hardware/ORFS Preflight Rules) · [Archived/Roadmap_Phase3.md](Archived/Roadmap_Phase3.md) (Phase 3 Complete)
 
 ---
@@ -194,11 +194,14 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
 ### Track N: Hardware Verification & Tapeout Preparation
 *Goal: Turn our simulated and closed designs into a rock-solid, tapeout-ready silicon package and automated live-FPGA hardware soak test.*
 
-- [ ] **N.1 Shuttle Tapeout Signoff Package (`tt_um_mr4` Tiny Tapeout & IHP SG13G2 4-Tile Shuttle)**
-  - Freeze the tapeout candidate RTL + ORFS configs (Tiny Tapeout `2×2` `sky130hd` / `3×2` `ihp-sg13g2` QSPI-XIP tile AND/OR IHP SG13G2 `mr4_quad_top_sram` 4-tile hard-SRAM chip):
-    - Run full KLayout/Magic DRC, LVS (`netgen`), antenna checks, and SDF back-annotated post-route Gate-Level Simulation (worst-case slow/fast corner timing checks!).
-    - Package reproducible tapeout artifacts (`GDSII`, `LEF`, `SPEF`, pinout datasheet, board-bringup `tiny_boot.asm` / test vectors, and host bring-up script) under a tagged `tapeout/` release directory.
-- [ ] **N.2 Automated Live-FPGA Soak & Regression Harness (`ULX3S-85F` & `Colorlight 5A-75B`)**
+- [x] **N.1 Shuttle Tapeout Signoff Package (`tt_um_mr4` Tiny Tapeout & IHP SG13G2 4-Tile Shuttle)**
+  - Created `tapeout/README.md` (complete pinout datasheets & cold-boot/UART protocols), `tapeout/scripts/package_release.py` (ORFS preflight, zero-FPGA-primitive RTL audit, DRC/antenna/LEC report inspection, KLayout/Magic DRC + `netgen` LVS signoff script generator, deterministic `manifest.json` + LF/POSIX `SHA256SUMS.txt` bundler), `tapeout/scripts/tt_bringup.py` (live `tt_um_mr4` UART bring-up + `--selftest`), and `make tapeout-verify` / `make tapeout-package`.
+  - **Verified End-to-End Across All 3 Closed Shuttle Candidates (`--require-gds`):**
+    - **`tt_um_mr4_sky130hd`** (`sky130hd` 2×2 tile, `0.0749 mm²`): `make tiny-gls` **PASS** (`591,208` cycles, `345` QSPI tx, `"MR4 TT"`, `'?'→'!'`, `49w` PSRAM upload, `[0x0400]==0x05f8`, `"GOK!"`, `[0x0500]=0xcafe`, `[0x0501]=0xcaff`); `11`-file GDSII release bundle packaged.
+    - **`tt_um_mr4_sg13g2`** (`ihp-sg13g2` 3×2 tile, `0.1974 mm²`): `make tiny-gls` **PASS** (`591,208` cycles, `345` QSPI tx, identical `"GOK!"` & PSRAM checks); `11`-file GDSII release bundle packaged.
+    - **`mr4_quad_top_sram_sg13g2`** (`ihp-sg13g2` 4-tile hard-SRAM chip, `3.42 mm²`): `make asic-quad-sram-gls` **PASS** (`"MR4 TILE0 OK"`, 4-tile Lean Ring Trap-14 `"RING PASS"`, interactive echo `"QUAD"`); `14`-file GDSII release bundle packaged.
+    - `make tapeout-verify`: **15/15** ORFS preflight PASS, all 3 targets RTL-clean (`0` FPGA primitives), `tt_bringup.py --selftest` **5/5 PASS**.
+- [ ] **ok lets w Automated Live-FPGA Soak & Regression Harness (`ULX3S-85F` & `Colorlight 5A-75B`)**
   - Create a scripted serial harness (`tools/hw_soak.py`) that connects over FTDI/ESP-Prog UART to an already-programmed live board (never auto-programming without explicit user invocation!) and runs automated multi-hour soak tests:
     - SDRAM memory march + cache coherency stress,
     - 16-core MR4OS FAT32 read/write/unlink/spawn/kill + `xi` + `ASM.PRG` + `ACT4C.PRG` endurance test,

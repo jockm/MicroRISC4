@@ -337,16 +337,23 @@ def package_target(target: TapeoutTarget, require_gds: bool) -> int:
 
     copied: list[Path] = []
 
-    def copy_into(src: Path, subdir: str) -> None:
+    def copy_into(src: Path, subdir: str, rel_subpath: str | None = None) -> None:
         if src.is_file():
-            dst = out_dir / subdir / src.name
+            dst = out_dir / subdir / (rel_subpath if rel_subpath else src.name)
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-            copied.append(dst)
+            if dst not in copied:
+                copied.append(dst)
 
-    copy_into(REPO_ROOT / target.config_mk, "config")
-    copy_into(REPO_ROOT / target.constraint_sdc, "config")
+    def copy_config(rel: str) -> None:
+        p = REPO_ROOT / rel
+        rel_cfg = rel[len("asic/"):] if rel.startswith("asic/") else p.name
+        copy_into(p, "config", rel_cfg)
+
+    copy_config(target.config_mk)
+    copy_config(target.constraint_sdc)
     for rel in target.extra_sources:
-        copy_into(REPO_ROOT / rel, "config")
+        copy_config(rel)
     for rel in target.rtl_files:
         copy_into(REPO_ROOT / rel, "rtl")
 
@@ -358,18 +365,15 @@ def package_target(target: TapeoutTarget, require_gds: bool) -> int:
         for p in sorted(res_dir.glob(pat)):
             copy_into(p, "artifacts")
 
-    # Write signoff command script inside bundle
+    # Write signoff command script inside bundle (always LF line endings)
     signoff_sh = out_dir / "run_signoff.sh"
-    signoff_sh.write_text(
-        "#!/usr/bin/env bash\nset -euo pipefail\n\n"
-        + "\n".join(format_signoff_commands(target))
-        + "\n",
-        encoding="utf-8",
-    )
+    with signoff_sh.open("w", encoding="utf-8", newline="\n") as f:
+        f.write("#!/usr/bin/env bash\nset -euo pipefail\n\n")
+        f.write("\n".join(format_signoff_commands(target)) + "\n")
     signoff_sh.chmod(0o755)
     copied.append(signoff_sh)
 
-    # Write manifest.json
+    # Write manifest.json (always LF + POSIX paths)
     manifest = {
         "target": target.name,
         "top_module": target.top_module,
@@ -380,7 +384,7 @@ def package_target(target: TapeoutTarget, require_gds: bool) -> int:
         "git": git_head_info(),
         "signoff_metrics": metrics,
         "files": {
-            str(p.relative_to(out_dir)): {
+            p.relative_to(out_dir).as_posix(): {
                 "size_bytes": p.stat().st_size,
                 "sha256": sha256_file(p),
             }
@@ -388,14 +392,16 @@ def package_target(target: TapeoutTarget, require_gds: bool) -> int:
         },
     }
     manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with manifest_path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(manifest, indent=2) + "\n")
 
-    # Write SHA256SUMS.txt
+    # Write SHA256SUMS.txt (always LF + POSIX forward slashes so sha256sum -c works on MINGW64/macOS/Linux)
     sums_lines = [
-        f"{sha256_file(p)}  {p.relative_to(out_dir)}"
+        f"{sha256_file(p)}  {p.relative_to(out_dir).as_posix()}"
         for p in sorted([*copied, manifest_path])
     ]
-    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    with (out_dir / "SHA256SUMS.txt").open("w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(sums_lines) + "\n")
 
     status = "COMPLETE (GDSII included)" if metrics["results_present"] else "STAGED (configs/RTL frozen; run ORFS flow to attach GDSII)"
     print(f"[PASS] Packaged {target.name} -> {out_dir.relative_to(REPO_ROOT)} [{status}]")

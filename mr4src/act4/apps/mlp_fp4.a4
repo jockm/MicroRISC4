@@ -1,0 +1,340 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/mlp_fp4.a4
+// Multi-Core 4-Bit Quantized Tiny MLP Inference (`16 -> 16 -> 4`, ReLU, argmax)
+// (Phase 5 Track R.2b Showcase: First-Class `fp4` / `fp4x4` + `f16` + CSP NoC)
+//
+// Network Topology (4-sample mini-batch = 1,280 MACs total, 320 MACs/sample):
+//   Input   : 4 samples x 16 features packed into 16 words (`fp4x4 x_batch[16]`)
+//   Layer 1 : 16x16 weights packed into 64 words (`fp4x4 w1[64]`, 4x smaller
+//             than f16!) + f16 bias + ReLU + E2M1 requantization -> `fp4x4 h_q[4]`
+//   Layer 2 : 4x16 weights packed into 16 words (`fp4x4 w2[16]`) + f16 bias
+//             -> 4 class logits (`f16 y[4]`) + argmax predicted class (0..3)
+//
+// Multi-Core Scaling:
+//   - Works on 1 core (standalone), 4 cores (ULX3S-85F), or 16 cores (4x4 Mesh).
+//   - Core 0 discovers `ncores = NOC_INFO[7:0]`, dispatches Layer-1 neuron slices
+//     `[start, count)` across workers 1..W (2 NoC words/worker!), workers compute
+//     all 4 mini-batch samples in parallel via `fp4x4_dot_acc`, and Core 0 runs
+//     Layer 2 + argmax for all 4 samples, printing:
+//       MLP_FP4 N=<cores> CLASSES=0,1,2,3 LOGITS2=<h0>,<h1>,<h2>,<h3>
+//
+// Compile & Run (16-core 4x4 Mesh with HW FP4x4):
+//   python3 tools/act4c.py --hw-fp4 -I lib mr4src/act4/apps/mlp_fp4.a4 -o build/mlp_fp4.asm
+//   python3 tools/mr4asm.py -I lib build/mlp_fp4.asm -o build/mlp_fp4.bin
+//   python3 tools/mr4sim.py --enable-fp4 --topology mesh --mesh-w 4 --mesh-h 4 build/mlp_fp4.bin
+// ==============================================================================
+
+u16 cpuid_reg @ 0x000D;
+u16 uart_tx   @ 0x000F;
+u16 noc_info  @ 0x002A;
+
+const u16 BATCH_SZ  = 4;   // 4-sample mini-batch (one signature per class 0..3)
+const u16 IN_WORDS  = 4;   // 16 features / 4 lanes per fp4x4 word
+const u16 HID_COUNT = 16;  // 16 hidden neurons
+const u16 OUT_COUNT = 4;   // 4 output classes
+
+// 4-sample mini-batch (4 x 16 features = 64 features packed into just 16 fp4x4 words!):
+//   Sample 0: strong energy in quadrant 0 -> expects Class 0
+//   Sample 1: strong energy in quadrant 1 -> expects Class 1
+//   Sample 2: strong energy in quadrant 2 -> expects Class 2
+//   Sample 3: strong energy in quadrant 3 -> expects Class 3
+fp4x4 x_batch[16] = {
+    fp4x4( 2.0,  3.0,  1.5,  2.0), fp4x4(-0.5,  0.5, -0.5,  0.0), fp4x4( 0.5, -0.5,  0.0,  0.5), fp4x4(-0.5,  0.5, -1.0,  0.5),
+    fp4x4(-0.5,  0.5,  0.0, -0.5), fp4x4( 2.0,  3.0,  2.0,  1.5), fp4x4(-1.0,  0.5, -0.5,  0.0), fp4x4( 0.5, -0.5,  0.0,  0.5),
+    fp4x4( 0.5, -0.5,  0.0,  0.5), fp4x4(-1.0,  0.5, -0.5,  0.0), fp4x4( 2.0,  3.0,  1.5,  2.0), fp4x4(-0.5,  0.5, -1.0,  0.5),
+    fp4x4( 0.0, -0.5,  0.5,  0.0), fp4x4(-0.5,  0.5, -0.5,  0.0), fp4x4(-0.5,  0.0, -0.5,  0.5), fp4x4( 2.0,  3.0,  2.0,  2.0)
+};
+
+// Layer 1 weights W1 (16 neurons x 4 fp4x4 words = 64 words total, 4x denser than f16).
+// Neurons 0..3 respond to quadrant 0, 4..7 to quadrant 1, 8..11 to quadrant 2, 12..15 to quadrant 3.
+fp4x4 w1[64] = {
+    fp4x4( 1.5,  1.0,  0.5,  1.0), fp4x4(-0.5,  0.0,  0.5, -0.5), fp4x4(-0.5, -0.5,  0.0, -0.5), fp4x4( 0.0,  0.5, -0.5,  0.0),
+    fp4x4( 1.0, -1.0,  1.0,  0.5), fp4x4( 0.5, -0.5,  0.0,  0.5), fp4x4(-0.5,  0.0, -0.5,  0.0), fp4x4( 0.5, -0.5,  0.5,  0.0),
+    fp4x4( 0.5,  1.5,  1.0, -0.5), fp4x4(-0.5,  0.5, -0.5,  0.0), fp4x4( 0.0, -0.5,  0.0, -0.5), fp4x4(-0.5,  0.0,  0.5,  0.5),
+    fp4x4( 2.0,  0.5, -0.5,  1.0), fp4x4( 0.0, -0.5,  0.5, -0.5), fp4x4(-0.5, -0.5, -0.5,  0.0), fp4x4( 0.5,  0.0,  0.0, -0.5),
+    fp4x4(-0.5,  0.5,  0.0, -0.5), fp4x4( 1.5,  1.0,  1.0,  0.5), fp4x4(-0.5,  0.0, -0.5,  0.0), fp4x4( 0.0, -0.5,  0.5,  0.0),
+    fp4x4( 0.0, -0.5,  0.5,  0.0), fp4x4(-1.0,  1.5, -1.0,  0.5), fp4x4( 0.0, -0.5,  0.0, -0.5), fp4x4( 0.5,  0.0, -0.5,  0.5),
+    fp4x4( 0.5,  0.0, -0.5,  0.5), fp4x4( 1.0,  0.5,  1.5, -0.5), fp4x4(-0.5, -0.5,  0.5,  0.0), fp4x4(-0.5,  0.5,  0.0, -0.5),
+    fp4x4(-0.5, -0.5,  0.5,  0.0), fp4x4( 0.5,  2.0,  0.5,  1.0), fp4x4( 0.0, -0.5, -0.5,  0.0), fp4x4( 0.5, -0.5,  0.0,  0.5),
+    fp4x4( 0.5,  0.0, -0.5,  0.0), fp4x4(-0.5,  0.5,  0.0, -0.5), fp4x4( 1.5,  1.0,  1.0,  0.5), fp4x4(-0.5,  0.0, -0.5,  0.5),
+    fp4x4( 0.0, -0.5,  0.0,  0.5), fp4x4( 0.5, -0.5,  0.5,  0.0), fp4x4( 1.0,  1.5,  0.5,  1.0), fp4x4( 0.0,  0.5, -0.5,  0.0),
+    fp4x4(-0.5,  0.5,  0.0,  0.0), fp4x4( 0.0, -0.5, -0.5,  0.5), fp4x4( 0.5,  1.0,  2.0,  1.0), fp4x4(-0.5, -0.5,  0.0,  0.5),
+    fp4x4( 0.5, -0.5,  0.5,  0.0), fp4x4(-0.5,  0.0,  0.5,  0.0), fp4x4( 1.0,  0.5,  1.5,  1.5), fp4x4( 0.0,  0.5, -0.5, -0.5),
+    fp4x4( 0.0, -0.5,  0.5,  0.0), fp4x4(-0.5,  0.0,  0.5, -0.5), fp4x4(-0.5,  0.0, -0.5,  0.0), fp4x4( 1.5,  1.0,  1.0,  0.5),
+    fp4x4( 0.5,  0.0, -0.5,  0.5), fp4x4( 0.0, -0.5,  0.0,  0.5), fp4x4( 0.0, -0.5,  0.0, -0.5), fp4x4(-1.0,  1.5, -1.0,  1.0),
+    fp4x4(-0.5,  0.5,  0.0, -0.5), fp4x4( 0.5,  0.0, -0.5,  0.0), fp4x4(-0.5, -0.5,  0.5,  0.0), fp4x4( 1.0,  0.5,  1.5,  1.0),
+    fp4x4( 0.0,  0.5, -0.5,  0.0), fp4x4(-0.5,  0.5,  0.0, -0.5), fp4x4( 0.0, -0.5, -0.5,  0.5), fp4x4( 0.5,  1.5,  0.5,  2.0)
+};
+
+// Layer 1 biases (f16)
+f16 b1[16] = {
+    -0.5,  0.0, -0.5,  0.5,
+     0.0, -0.5,  0.5, -0.5,
+    -1.0, -0.5, -1.0, -0.5,
+     0.5,  0.0, -0.5,  0.0
+};
+
+// Layer 2 weights W2 (4 classes x 4 fp4x4 words = 16 words total).
+// Each class pools its corresponding 4 hidden neurons positively and suppresses competing groups.
+fp4x4 w2[16] = {
+    fp4x4( 1.5,  1.0,  1.0,  1.5), fp4x4(-0.5, -0.5,  0.0, -0.5), fp4x4(-0.5,  0.0, -0.5, -0.5), fp4x4( 0.0, -0.5, -0.5,  0.0),
+    fp4x4(-0.5,  0.0, -0.5,  0.0), fp4x4( 1.5,  1.5,  1.0,  1.0), fp4x4(-0.5, -0.5,  0.0, -0.5), fp4x4(-0.5,  0.0, -0.5, -0.5),
+    fp4x4(-0.5, -0.5,  0.0, -0.5), fp4x4( 0.0, -0.5, -0.5,  0.0), fp4x4( 1.5,  1.5,  1.0,  1.5), fp4x4(-0.5,  0.0, -0.5, -0.5),
+    fp4x4( 0.0, -0.5, -0.5, -0.5), fp4x4(-0.5,  0.0, -0.5,  0.0), fp4x4(-0.5, -0.5,  0.0, -0.5), fp4x4( 1.5,  1.0,  1.5,  1.5)
+};
+
+f16 b2[4] = { 0.5, 0.0, 0.25, -0.25 };
+
+// Output observability block for automated verification
+u16 out_ncores @ 0x7E00;
+u16 out_cls0   @ 0x7E01;
+u16 out_cls1   @ 0x7E02;
+u16 out_cls2   @ 0x7E03;
+u16 out_cls3   @ 0x7E04;
+u16 out_y0     @ 0x7E05;
+u16 out_y1     @ 0x7E06;
+u16 out_y2     @ 0x7E07;
+u16 out_y3     @ 0x7E08;
+u16 out_done   @ 0x7FFF;
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void put_u16(u16 v) {
+    u16 buf[6];
+    u16 n = 0;
+    if (v == 0) {
+        putc(48);
+        return;
+    }
+    while (v > 0) {
+        buf[n] = 48 + (v % 10);
+        n++;
+        v = v / 10;
+    }
+    while (n > 0) {
+        n--;
+        putc(buf[n]);
+    }
+}
+
+void put_hex4(u16 v) {
+    u16 sh = 12;
+    u16 d = 0;
+    while (true) {
+        d = (v >> sh) & 0x000F;
+        if (d < 10) { putc(48 + d); } else { putc(55 + d); }
+        if (sh == 0) { return; }
+        sh -= 4;
+    }
+}
+
+// Compute a single Layer-1 neuron on sample `s` (0..3): ReLU(dot(W1[n], x) + b1[n]) -> fp4
+fp4 eval_hidden_neuron(u16 n, u16 s) {
+    u16 wbase = n << 2;
+    u16 xbase = s << 2;
+    f16 acc = b1[n];
+    acc = fp4x4_dot_acc(w1[wbase + 0], x_batch[xbase + 0], acc);
+    acc = fp4x4_dot_acc(w1[wbase + 1], x_batch[xbase + 1], acc);
+    acc = fp4x4_dot_acc(w1[wbase + 2], x_batch[xbase + 2], acc);
+    acc = fp4x4_dot_acc(w1[wbase + 3], x_batch[xbase + 3], acc);
+    if ((f16_bits(acc) & 0x8000) != 0) {
+        return fp4(0.0);
+    }
+    return f16_to_fp4(acc);
+}
+
+// Compute a single Layer-2 output logit: dot(W2[c], h_q) + b2[c] -> f16
+f16 eval_output_logit(u16 c, fp4x4 *hq) {
+    u16 base = c << 2;
+    f16 acc = b2[c];
+    acc = fp4x4_dot_acc(w2[base + 0], hq[0], acc);
+    acc = fp4x4_dot_acc(w2[base + 1], hq[1], acc);
+    acc = fp4x4_dot_acc(w2[base + 2], hq[2], acc);
+    acc = fp4x4_dot_acc(w2[base + 3], hq[3], acc);
+    return acc;
+}
+
+// Pure bitwise total-order comparison on finite f16 (returns 1 if a > b).
+u16 f16_gt_bits(f16 a, f16 b) {
+    u16 ua = f16_bits(a);
+    u16 ub = f16_bits(b);
+    u16 sa = (ua >> 15) & 1;
+    u16 sb = (ub >> 15) & 1;
+    if (sa != sb) {
+        if (sa == 0) { return 1; }
+        return 0;
+    }
+    if (sa == 0) {
+        if (ua > ub) { return 1; }
+        return 0;
+    }
+    if (ua < ub) { return 1; }
+    return 0;
+}
+
+void worker_loop(void) {
+    chan ch0 = chan(0);
+    u16 start = 0;
+    u16 count = 0;
+    u16 i = 0;
+    u16 n = 0;
+    u16 s = 0;
+    fp4 q = fp4(0.0);
+
+    // Receive 2-word slice descriptor (start, count)
+    start = recv(ch0);
+    count = recv(ch0);
+
+    // Evaluate each assigned neuron across all 4 samples and emit 1-word atomic
+    // self-identifying packets: {sample[1:0] @ [9:8], neuron[3:0] @ [7:4], fp4[3:0]}
+    i = 0;
+    while (i < count) {
+        n = start + i;
+        s = 0;
+        while (s < BATCH_SZ) {
+            q = eval_hidden_neuron(n, s);
+            send(ch0, (s << 8) | (n << 4) | fp4_bits(q));
+            s++;
+        }
+        i++;
+    }
+    while (true) {}
+}
+
+void main(void) {
+    u16 cid = cpuid_reg;
+    u16 ncores = noc_info & 0x00FF;
+    u16 workers = 0;
+    u16 w = 0;
+    u16 i = 0;
+    u16 s = 0;
+    u16 start = 0;
+    u16 count = 0;
+    u16 base_chunk = 0;
+    u16 rem = 0;
+    u16 idx = 0;
+    u16 pword = 0;
+    u16 best_c = 0;
+    chan dst = chan(0);
+    chan self_ch = chan(0);
+
+    // h_nibs[s*16 + n] holds quantized hidden activation for sample s, neuron n
+    fp4 h_nibs[64];
+    fp4x4 h_q[4];
+    f16 y[4];
+    u16 cls[4];
+    f16 y2_save[4];
+
+    if (cid != 0) {
+        worker_loop();
+    }
+
+    if (ncores <= 1) {
+        ncores = 1;
+        i = 0;
+        while (i < HID_COUNT) {
+            h_nibs[0  + i] = eval_hidden_neuron(i, 0);
+            h_nibs[16 + i] = eval_hidden_neuron(i, 1);
+            h_nibs[32 + i] = eval_hidden_neuron(i, 2);
+            h_nibs[48 + i] = eval_hidden_neuron(i, 3);
+            i++;
+        }
+    } else {
+        workers = ncores - 1;
+        if (workers > HID_COUNT) { workers = HID_COUNT; }
+        base_chunk = HID_COUNT / workers;
+        rem = HID_COUNT % workers;
+        start = 0;
+        w = 0;
+        while (w < workers) {
+            dst = chan(w + 1);
+            count = base_chunk;
+            if (w < rem) { count++; }
+            send(dst, start);
+            send(dst, count);
+            start += count;
+            w++;
+        }
+        // Gather all 64 atomic self-identifying packets (order-independent across mesh!)
+        i = 0;
+        while (i < 64) {
+            pword = recv(self_ch);
+            idx = (pword >> 4) & 0x003F;
+            h_nibs[idx] = fp4_from_bits(pword & 0x000F);
+            i++;
+        }
+    }
+
+    // Layer 2: run 4 output logits + argmax for each of the 4 mini-batch samples
+    s = 0;
+    while (s < BATCH_SZ) {
+        start = s << 4;
+        h_q[0] = fp4x4(h_nibs[start + 0],  h_nibs[start + 1],  h_nibs[start + 2],  h_nibs[start + 3]);
+        h_q[1] = fp4x4(h_nibs[start + 4],  h_nibs[start + 5],  h_nibs[start + 6],  h_nibs[start + 7]);
+        h_q[2] = fp4x4(h_nibs[start + 8],  h_nibs[start + 9],  h_nibs[start + 10], h_nibs[start + 11]);
+        h_q[3] = fp4x4(h_nibs[start + 12], h_nibs[start + 13], h_nibs[start + 14], h_nibs[start + 15]);
+
+        i = 0;
+        while (i < OUT_COUNT) {
+            y[i] = eval_output_logit(i, h_q);
+            i++;
+        }
+        best_c = 0;
+        i = 1;
+        while (i < OUT_COUNT) {
+            if (f16_gt_bits(y[i], y[best_c]) != 0) {
+                best_c = i;
+            }
+            i++;
+        }
+        cls[s] = best_c;
+        if (s == 2) {
+            y2_save[0] = y[0];
+            y2_save[1] = y[1];
+            y2_save[2] = y[2];
+            y2_save[3] = y[3];
+        }
+        s++;
+    }
+
+    out_ncores = ncores;
+    out_cls0   = cls[0];
+    out_cls1   = cls[1];
+    out_cls2   = cls[2];
+    out_cls3   = cls[3];
+    out_y0     = f16_bits(y2_save[0]);
+    out_y1     = f16_bits(y2_save[1]);
+    out_y2     = f16_bits(y2_save[2]);
+    out_y3     = f16_bits(y2_save[3]);
+
+    puts("MLP_FP4 N=");
+    put_u16(ncores);
+    puts(" CLASSES=");
+    put_u16(cls[0]); putc(44);
+    put_u16(cls[1]); putc(44);
+    put_u16(cls[2]); putc(44);
+    put_u16(cls[3]);
+    puts(" LOGITS2=");
+    put_hex4(out_y0); putc(44);
+    put_hex4(out_y1); putc(44);
+    put_hex4(out_y2); putc(44);
+    put_hex4(out_y3);
+    puts("\r\n");
+
+    out_done = 0xCAFE;
+    while (true) {}
+}

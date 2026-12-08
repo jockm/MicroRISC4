@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); **Track R.1 & R.2a COMPLETE** (first-class `fp4` & `fp4x4` types, literals, operators, intrinsics, `--hw-fp4` + `CPU_CAPS.b11` guard, `lib/fp4_soft.a4` auto-fallback, `ACT4C.PRG` type recognition, `6/6` `make test-fp4` PASS!); next: **Track R.2b** (multi-core 4-bit quantized tiny MLP / mat-vec demo)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
+> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); **Track R.1 & R.2 COMPLETE** (`Fp4x4Accelerator`, `lib/fp4*.a4`, Python/C99 `--enable-fp4`, first-class ACT4 `fp4`/`fp4x4` + `--hw-fp4`, and multi-core `16→16→4` quantized MLP `mlp_fp4.a4` at **`3.74×`** 1c / **`5.3×`** 16c vs `f16`, `7/7` `make test-fp4` PASS!); next: **Track R.3** (Vector extensions design gate)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -95,14 +95,15 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - Added `lib/fp4.a4` (HW MMIO helper library) and self-contained bit-exact `lib/fp4_soft.a4` (zero BSS, zero external deps).
     - Added `--enable-fp4` (`CPU_CAPS.b11`, MMIO `0x0038–0x003C`) to both `tools/mr4sim.py` and native C99 `tools/mr4sim_fast.c` (`tools/mr4sim_accel.py`).
     - Added `tools/test_fp4.py` + `make test-fp4` verifying 441-word exhaustive bit-exact parity across **Oracle == Python sim == C99 sim == `lib/fp4_soft.a4` == ROHD RTL** (`71,933` cyc HW vs `1,450,000` cyc SW = **`20.2×` HW speedup**).
-- [ ] **R.2 First-Class `fp4` & `fp4x4` Language Support in ACT4**
-  - [x] **R.2a Native `fp4` & `fp4x4` Types, Literals, Intrinsics & `--hw-fp4` in `tools/act4c.py` + `ACT4C.PRG` Type Support:**
+- [x] **R.2 First-Class `fp4` & `fp4x4` Language Support in ACT4**
+  - [x] **R.2a Native `fp4` & `fp4x4` Types, Literals, Intrinsics & `--hw-fp4` in `tools/act4c.py` + `ACT4C.PRG` Type Support (`fcb4e59`):**
     - Added first-class `fp4` and `fp4x4` primitive 16-bit types (`sizeof == 1`, pointers, arrays, structs, `const`, global array initializers) to `tools/act4c.py` (plus `f16`/`fp4`/`fp4x4` type keywords in resident `mr4src/act4/apps/act4c.a4`).
     - Added compile-time folded & runtime `fp4(x)` / `fp4x4(a, b, c, d)` / `fp4x4(splat)` constructors, `+ - *` & unary `-` & `+= -= *=` operators, and built-in intrinsics (`fp4x4_dot`, `fp4x4_dot_acc`, `fp4x4_min/max/abs/neg`, `fp4x4_lane/extract`, `fp4x4_pack`, `fp4x4_splat`, `f16_to_fp4`, `fp4_to_f16` 1- or 2-arg, `fp4*_bits`/`from_bits`).
     - Added `--hw-fp4` flag with `_act4_require_hw_fp4` (`CPU_CAPS.b11`) startup guard and automatic `lib/fp4_soft.a4` fallback when `--hw-fp4` is not set.
     - Verified `make test-fp4` (`6/6` PASS — 20/20 language torture bit-exact across HW `-O1` `2,646` cyc vs `-O0` `3,330` cyc vs SW `47,681` cyc = **`18.0×` HW speedup**, plus guard & missing-backend checks), `make test-act4c` (`6/6`), `make test-act4c-opt` (`2/2`), and `make apps`.
-  - [ ] **R.2b Multi-Core Quantized 4-Bit Tiny MLP / Mat-Vec Demo:**
-    - Build a live multi-core showcase demo (`mr4src/act4/apps/mlp_fp4.a4` or similar) running across 4–16 cores (comparing `fp4x4` vs `f16` cycles and throughput) + add regression check in `tools/test_fp4.py`.
+  - [x] **R.2b Multi-Core Quantized 4-Bit Tiny MLP Showcase Demo (`mr4src/act4/apps/mlp_fp4.a4`):**
+    - Built a 4-sample mini-batch **`16 → 16 → 4` 2-layer quantized MLP** (`1,280` MACs, ReLU, argmax, `80` words of `fp4x4` weights vs `320` words in `f16` = **`4.0×` weight compression!**) running seamlessly on 1 core, 4-core Ring, and 16-core `4×4` 2D Mesh via atomic self-identifying CSP packets (and zero-HW software fallback).
+    - Verified `make test-fp4` (`7/7` PASS): `CLASSES=[0, 1, 2, 3]` bit-exact across `1c`, `4c`, `16c`, and `lib/fp4_soft.a4`: **`102,042` cyc (1c `fp4x4`)** vs **`381,654` cyc (1c `f16`)** = **`3.74×` single-core speedup** (`14.8×` vs SW), scaling to **`77,900` cyc (4c)** and **`72,368` cyc (16c `4×4` Mesh)** = **`5.3×` faster than 1c `f16`** (`20.9×` vs SW).
 - [ ] **R.3 Optional Vector Extensions for `f16` & `fp4x4` *(Design Discussion Gate Before Coding)***
   - Hold a focused architecture review to decide what "vectors of `f16` and `fp4x4`" should mean on MicroRISC4's clean 16-bit ISA:
     - *Option A — Fixed-Width SIMD Co-Processor (`v4f16` / `v4fp4x4`):* small vector register file (`V0..V3`, 64 bits = `4× f16` or `16× fp4`) driven via MMIO/coprocessor ops.

@@ -603,6 +603,156 @@ void main(void) {
     print("[PASS] Test 5: --hw-fp4 CPU_CAPS.b11 startup guard & missing-backend diagnostic")
 
 
+def run_multicore_mlp(
+    bin_path: Path,
+    num_cores: int,
+    enable_fp4: bool,
+    enable_fpu: bool = False,
+    mesh_w: int = 0,
+    mesh_h: int = 0,
+    max_steps: int = 2_000_000,
+) -> tuple[list[int], int, str]:
+    import io
+
+    sim0 = mr4sim.MicroRISC4Sim(core_id=0)
+    sim0.enable_fp4 = enable_fp4
+    sim0.enable_fpu = enable_fpu
+    sim0.load_binary(str(bin_path))
+    sim0.pc = 0x0100
+
+    workers: list[mr4sim.MicroRISC4Sim] = []
+    if num_cores > 1:
+        for cid in range(1, num_cores):
+            ws = mr4sim.MicroRISC4Sim(core_id=cid)
+            ws.enable_fp4 = enable_fp4
+            ws.enable_fpu = enable_fpu
+            ws.load_binary(str(bin_path))
+            ws.pc = 0x0100
+            workers.append(ws)
+        mr4sim.connect_os_workers(sim0, workers, mesh_w=mesh_w, mesh_h=mesh_h)
+
+    sims = [sim0] + workers
+    buf = io.StringIO()
+    old_stdout = sys.stdout
+    sys.stdout = buf
+    try:
+        for _ in range(max_steps):
+            for s in sims:
+                s.step()
+            if sim0.mem[0x7FFF] == 0xCAFE:
+                break
+    finally:
+        sys.stdout = old_stdout
+    if sim0.mem[0x7FFF] != 0xCAFE:
+        raise RuntimeError(f"MLP sim (N={num_cores}) timed out at cycles={sim0.cycles}")
+    return sim0.mem, sim0.cycles, buf.getvalue().strip()
+
+
+def test_multicore_mlp_demo(tmpdir: Path) -> None:
+    """Runs mr4src/act4/apps/mlp_fp4.a4 across 1, 4, and 16 cores (4x4 Mesh) + SW + f16 comparison."""
+    mlp_src_path = ROOT / "mr4src" / "act4" / "apps" / "mlp_fp4.a4"
+    mlp_src = mlp_src_path.read_text(encoding="utf-8")
+
+    # 1. Compile HW (`--hw-fp4`) and SW (`import "fp4_soft.a4";`) binaries
+    bin_hw = compile_act4(mlp_src, tmpdir, "mlp_fp4_hw", extra_flags=["--hw-fp4"])
+    bin_sw = compile_act4('import "fp4_soft.a4";\n' + mlp_src, tmpdir, "mlp_fp4_sw")
+
+    # 2. Run on 1 core, 4 cores (Ring), 16 cores (4x4 2D Mesh), and 1-core pure SW
+    mem_1, cyc_1, txt_1 = run_multicore_mlp(bin_hw, num_cores=1, enable_fp4=True)
+    mem_4, cyc_4, txt_4 = run_multicore_mlp(bin_hw, num_cores=4, enable_fp4=True)
+    mem_16, cyc_16, txt_16 = run_multicore_mlp(
+        bin_hw, num_cores=16, enable_fp4=True, mesh_w=4, mesh_h=4
+    )
+    mem_sw, cyc_sw, txt_sw = run_multicore_mlp(bin_sw, num_cores=1, enable_fp4=False, max_steps=5_000_000)
+
+    def extract_mlp(mem: list[int]) -> tuple[list[int], list[int]]:
+        return [mem[0x7E01 + i] for i in range(4)], [mem[0x7E05 + i] for i in range(4)]
+
+    cls_1, log_1 = extract_mlp(mem_1)
+    cls_4, log_4 = extract_mlp(mem_4)
+    cls_16, log_16 = extract_mlp(mem_16)
+    cls_sw, log_sw = extract_mlp(mem_sw)
+
+    # All 4 quadrant signatures must classify cleanly as [0, 1, 2, 3]!
+    assert cls_1 == [0, 1, 2, 3], f"Expected CLASSES=[0,1,2,3], got {cls_1} ({txt_1})"
+    assert (cls_4, log_4) == (cls_1, log_1), f"4-core mismatch: {(cls_4, log_4)} vs {(cls_1, log_1)}"
+    assert (cls_16, log_16) == (cls_1, log_1), f"16-core mismatch: {(cls_16, log_16)} vs {(cls_1, log_1)}"
+    assert (cls_sw, log_sw) == (cls_1, log_1), f"SW mismatch: {(cls_sw, log_sw)} vs {(cls_1, log_1)}"
+    assert mem_1[0x7E00] == 1 and mem_4[0x7E00] == 4 and mem_16[0x7E00] == 16
+    assert "MLP_FP4 N=16 CLASSES=0,1,2,3 LOGITS2=" in txt_16, f"Unexpected UART output: {txt_16!r}"
+
+    # 3. Apples-to-apples 1-core f16 (`--hw-fpu`) baseline on the exact same 4-sample 16->16->4 MLP (1,280 MACs)
+    f16_bench_src = """
+f16 x_f16[64];
+f16 w1_f16[256];
+f16 b1_f16[16];
+f16 h_f16[16];
+f16 w2_f16[64];
+f16 b2_f16[4];
+f16 y_f16[4];
+u16 out_done @ 0x7FFF;
+
+void main(void) {
+    u16 s = 0;
+    u16 n = 0;
+    u16 j = 0;
+    u16 base = 0;
+    u16 xbase = 0;
+    f16 acc = 0.0;
+
+    while (s < 4) {
+        xbase = s << 4;
+        n = 0;
+        while (n < 16) {
+            acc = b1_f16[n];
+            base = n << 4;
+            j = 0;
+            while (j < 16) {
+                acc += w1_f16[base + j] * x_f16[xbase + j];
+                j++;
+            }
+            if ((f16_bits(acc) & 0x8000) != 0) {
+                h_f16[n] = 0.0;
+            } else {
+                h_f16[n] = acc;
+            }
+            n++;
+        }
+        n = 0;
+        while (n < 4) {
+            acc = b2_f16[n];
+            base = n << 4;
+            j = 0;
+            while (j < 16) {
+                acc += w2_f16[base + j] * h_f16[j];
+                j++;
+            }
+            y_f16[n] = acc;
+            n++;
+        }
+        s++;
+    }
+    out_done = 0xCAFE;
+    while (true) {}
+}
+"""
+    bin_f16 = compile_act4(f16_bench_src, tmpdir, "mlp_f16_bench", extra_flags=["--hw-fpu"])
+    _, cyc_f16, _ = run_multicore_mlp(bin_f16, num_cores=1, enable_fp4=False, enable_fpu=True)
+
+    sp_vs_f16 = cyc_f16 / cyc_1
+    sp_vs_sw = cyc_sw / cyc_1
+    sp_16c = cyc_1 / cyc_16
+    logits_f = [round(f16_to_float(h), 2) for h in log_1]
+    print(
+        f"[PASS] Test 6: Multi-core 4-sample 16->16->4 MLP (`mlp_fp4.a4`, 1,280 MACs, weights 80w vs 320w = 4.0x denser!)\n"
+        f"       CLASSES={cls_1} LOGITS2={logits_f} ({txt_16})\n"
+        f"       1-core fp4x4={cyc_1:,} cyc vs 1-core f16={cyc_f16:,} cyc ({sp_vs_f16:.2f}x faster!) "
+        f"vs SW={cyc_sw:,} cyc ({sp_vs_sw:.1f}x faster!)\n"
+        f"       Multi-core scaling: 1c={cyc_1:,} -> 4c={cyc_4:,} -> 16c(4x4 Mesh)={cyc_16:,} cyc "
+        f"({sp_16c:.2f}x parallel speedup, {cyc_f16 / cyc_16:.1f}x vs 1c f16!)"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MicroRISC4 FP4x4 Co-Sim Verification Suite")
     parser.add_argument("--skip-rohd", action="store_true", help="Skip Dart/ROHD hardware simulation test")
@@ -647,6 +797,7 @@ def main() -> int:
         test_mmio_gating(tmpdir)
         test_multicore_cli_flag(tmpdir)
         test_first_class_act4_language(tmpdir)
+        test_multicore_mlp_demo(tmpdir)
 
     if not args.skip_rohd:
         print("==> Running ROHD RTL verification (fp4x4_accelerator_test.dart)...")
@@ -656,7 +807,7 @@ def main() -> int:
         )
         if r.returncode != 0:
             raise RuntimeError("ROHD fp4x4_accelerator_test.dart failed!")
-        print("[PASS] Test 6: ROHD Fp4x4Accelerator + CpuCore(4-stage & 8-stage) RTL verified!")
+        print("[PASS] Test 7: ROHD Fp4x4Accelerator + CpuCore(4-stage & 8-stage) RTL verified!")
 
     print("ALL FP4x4 CO-SIM TESTS PASSED!")
     return 0

@@ -1774,6 +1774,18 @@ orfs-preflight:
 orfs-report:
 	@$(PYTHON) tools/check_orfs_config.py --report "$(ASIC_PLATFORM)" "$(if $(ASIC_DESIGN),$(ASIC_DESIGN),mr4_mesh16_top_asap7)"
 
+# Phase 4 Track N.1: Shuttle Tapeout Signoff Audit & Reproducible Release Packaging
+TAPEOUT_TARGET ?= tt_um_mr4_sky130hd
+
+.PHONY: tapeout-verify tapeout-package
+tapeout-verify:
+	@$(PYTHON) tools/check_orfs_config.py
+	@$(PYTHON) tapeout/scripts/package_release.py --verify-only
+	@$(PYTHON) tapeout/scripts/tt_bringup.py --selftest
+
+tapeout-package:
+	@$(PYTHON) tapeout/scripts/package_release.py --target "$(TAPEOUT_TARGET)"
+
 # Clean cached ORFS outputs so config.mk / PDN / routing-layer edits rebuild cleanly.
 # Examples:
 #   make asic-clean                                   # cleans nangate45 only

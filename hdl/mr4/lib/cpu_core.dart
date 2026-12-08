@@ -688,26 +688,30 @@ class CpuCore extends Module {
     final ex2EffLQ = use8Stage ? Logic(name: 'ex2_eff_l_q', width: 16) : null;
     final ex2IsExtStoreQ =
         (use8Stage && useExtCache) ? Logic(name: 'ex2_is_ext_store_q') : null;
-    final ex2MispredictQ = use8Stage ? Logic(name: 'ex2_mispredict_q') : null;
-    final ex2RedirectTargetQ =
-        use8Stage ? Logic(name: 'ex2_redir_target_q', width: 16) : null;
-    final ex2RedirectSlotQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_redir_slot_q') : null;
+    // Phase 5 Q.1e: Carry raw branch control + precomputed fallthrough/pred target
+    // into EX2 so branch zero-detect, target-mismatch, and redirect-target mux run
+    // from pure FFs (ex2_eff_l_q / ex2_eff_r_q) with zero forwarding-mux overhead!
+    final ex2IsJmpQ = use8Stage ? Logic(name: 'ex2_is_jmp_q') : null;
+    final ex2IsLinkQ = use8Stage ? Logic(name: 'ex2_is_link_q') : null;
+    final ex2IsJmpZQ = use8Stage ? Logic(name: 'ex2_is_jmpz_q') : null;
+    final ex2IsJmpMQ = use8Stage ? Logic(name: 'ex2_is_jmpm_q') : null;
+    final ex2IsEretQ =
+        (use8Stage && hasEpc) ? Logic(name: 'ex2_is_eret_q') : null;
     final ex2IllegalSlot1Q =
         use8Stage ? Logic(name: 'ex2_illegal_slot1_q') : null;
     final ex2IsTrapQ = use8Stage ? Logic(name: 'ex2_is_trap_q') : null;
     final ex2PcPlus1Q =
         (use8Stage && hasEpc) ? Logic(name: 'ex2_pc_plus1_q', width: 16) : null;
-    final ex2BtbUpdEnQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_en_q') : null;
-    final ex2BtbUpdIsBranchQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_is_br_q') : null;
-    final ex2BtbUpdTakenQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_taken_q') : null;
+    final ex2FallthroughSlotQ =
+        (use8Stage && useBtb) ? Logic(name: 'ex2_ft_slot_q') : null;
+    final ex2FallthroughTargetQ = (use8Stage && useBtb)
+        ? Logic(name: 'ex2_ft_target_q', width: 16)
+        : null;
+    final ex2PredTargetQ = (use8Stage && useBtb)
+        ? Logic(name: 'ex2_pred_target_q', width: 16)
+        : null;
     final ex2BtbUpdPredTakenQ =
         (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_pred_q') : null;
-    final ex2BtbUpdTargetMismatchQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_tmis_q') : null;
     final ex2BtbUpdIdxQ = (use8Stage && useBtb)
         ? Logic(name: 'ex2_btb_upd_idx_q', width: btbAw)
         : null;
@@ -716,8 +720,6 @@ class CpuCore extends Module {
         : null;
     final ex2BtbUpdSlotQ =
         (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_slot_q') : null;
-    final ex2BtbUpdTargetQ =
-        (use8Stage && useBtb) ? Logic(name: 'ex2_btb_upd_target_q', width: 16) : null;
 
     // Optional Stage 3 -> Stage 4 (EX -> BR/MEM Pipeline Registers, Track G.2)
     // Decouples 16-bit EX adder from Port B launch, Branch/Flush fanout, and RF commit!
@@ -1042,28 +1044,58 @@ class CpuCore extends Module {
             (~stageIllegalSlot1))
         : Const(0);
 
-    // Branch / Jump / Trap / ERET Resolution & BTB Misprediction Check in EX
-    final effLZero = effL.eq(Const(0, width: 16));
-    final exIsEretFire = hasEpc ? exIsEretQ : Const(0);
-    final exIsSpecialRedirect = exIllegalSlot1Q | exIsEretFire | exIsTrapQ;
-    final exIsBtbBranch = exIsJmpQ | exIsLinkQ | exIsJmpZQ | exIsJmpMQ;
-    final exActualTaken = exIsSpecialRedirect |
-        exIsJmpQ |
-        exIsLinkQ |
-        (exIsJmpZQ & effLZero) |
-        (exIsJmpMQ & effL[15]);
+    // Branch / Jump / Trap / ERET Resolution & BTB Misprediction Check
+    //   - 4/5/7-stage: evaluated in EX from forwarded effL / effR
+    //   - 8-stage (Phase 5 Q.1e): evaluated in EX2 from pure FFs (ex2EffLQ / ex2EffRQ),
+    //     removing 16-bit zero-detect, target-mismatch, and redirect-target MUX from EX1
+    //     with ZERO extra latency (still latches into M on the exact same cycle!).
+    final exFallthroughSlot = (~exSlotQ) & (~exIsPush8Q);
+    final exFallthroughTarget = mux(exFallthroughSlot, exPcQ, exPcPlus1Q);
 
-    final exTrapTarget = computeTrapTarget(effL.slice(3, 0));
+    final brEffL = use8Stage ? ex2EffLQ! : effL;
+    final brEffR = use8Stage ? ex2EffRQ! : effR;
+    final brIllegalSlot1 = use8Stage ? ex2IllegalSlot1Q! : exIllegalSlot1Q;
+    final brIsTrap = use8Stage ? ex2IsTrapQ! : exIsTrapQ;
+    final brIsEretFire = hasEpc
+        ? (use8Stage ? ex2IsEretQ! : exIsEretQ)
+        : Const(0);
+    final brIsJmp = use8Stage ? ex2IsJmpQ! : exIsJmpQ;
+    final brIsLink = use8Stage ? ex2IsLinkQ! : exIsLinkQ;
+    final brIsJmpZ = use8Stage ? ex2IsJmpZQ! : exIsJmpZQ;
+    final brIsJmpM = use8Stage ? ex2IsJmpMQ! : exIsJmpMQ;
+    final brPredTaken = useBtb
+        ? (use8Stage ? ex2BtbUpdPredTakenQ! : exPredTakenQ!)
+        : Const(0);
+    final brPredTarget = useBtb
+        ? (use8Stage ? ex2PredTargetQ! : exPredTargetQ!)
+        : Const(0, width: 16);
+    final brFallthroughSlot = useBtb
+        ? (use8Stage ? ex2FallthroughSlotQ! : exFallthroughSlot)
+        : Const(0);
+    final brFallthroughTarget = useBtb
+        ? (use8Stage ? ex2FallthroughTargetQ! : exFallthroughTarget)
+        : Const(0, width: 16);
+
+    final effLZero = brEffL.eq(Const(0, width: 16));
+    final exIsSpecialRedirect = brIllegalSlot1 | brIsEretFire | brIsTrap;
+    final exIsBtbBranch = brIsJmp | brIsLink | brIsJmpZ | brIsJmpM;
+    final exActualTaken = exIsSpecialRedirect |
+        brIsJmp |
+        brIsLink |
+        (brIsJmpZ & effLZero) |
+        (brIsJmpM & brEffL[15]);
+
+    final exTrapTarget = computeTrapTarget(brEffL.slice(3, 0));
     final crossTrapTarget = computeTrapTarget(crossTrapNum);
-    final exRegBranchTarget = mux(exIsJmpZQ | exIsJmpMQ, effR, effL);
+    final exRegBranchTarget = mux(brIsJmpZ | brIsJmpM, brEffR, brEffL);
     final exBranchTarget = mux(
-      exIllegalSlot1Q,
+      brIllegalSlot1,
       trapAlignFaultConst,
       mux(
-        exIsEretFire,
+        brIsEretFire,
         effEpc,
         mux(
-          exIsTrapQ,
+          brIsTrap,
           exTrapTarget,
           exRegBranchTarget,
         ),
@@ -1075,20 +1107,17 @@ class CpuCore extends Module {
     //   - pred=1, actual=0 at slot 1 or PUSH8  -> redirect to (exPcPlus1Q, slot 0)
     //   - pred=0, actual=1 (or target mismatch)-> redirect to (exBranchTarget, slot 0)
     final exTargetMismatch =
-        useBtb ? (~exRegBranchTarget.eq(exPredTargetQ!)) : Const(0);
+        useBtb ? (~exRegBranchTarget.eq(brPredTarget)) : Const(0);
     final exMispredict = useBtb
         ? (exIsSpecialRedirect |
-            (exActualTaken ^ exPredTakenQ!) |
-            (exActualTaken & exPredTakenQ & exTargetMismatch))
+            (exActualTaken ^ brPredTaken) |
+            (exActualTaken & brPredTaken & exTargetMismatch))
         : exActualTaken;
-    final exFallthroughSlot = (~exSlotQ) & (~exIsPush8Q);
-    final exFallthroughTarget =
-        mux(exFallthroughSlot, exPcQ, exPcPlus1Q);
     final exRedirectTarget = useBtb
-        ? mux(exActualTaken, exBranchTarget, exFallthroughTarget)
+        ? mux(exActualTaken, exBranchTarget, brFallthroughTarget)
         : exBranchTarget;
     final exRedirectSlot =
-        useBtb ? ((~exActualTaken) & exFallthroughSlot) : Const(0);
+        useBtb ? ((~exActualTaken) & brFallthroughSlot) : Const(0);
 
     // 4-stage resolves flush/redirect combinationally in EX;
     // 5-stage registers exMispredict/exRedirectTarget into pure FFs for Stage 4 (BR/MEM)!
@@ -1650,12 +1679,12 @@ class CpuCore extends Module {
       ex2FastDataQ!.put(0);
       ex2EffRQ!.put(0);
       ex2EffLQ!.put(0);
-      ex2RedirectTargetQ!.put(config.trapTableBase & 0xFFFF);
       if (hasEpc) ex2PcPlus1Q!.put(0);
       if (useBtb) {
+        ex2FallthroughTargetQ!.put(config.trapTableBase & 0xFFFF);
+        ex2PredTargetQ!.put(0);
         ex2BtbUpdIdxQ!.put(0);
         ex2BtbUpdTagQ!.put(0);
-        ex2BtbUpdTargetQ!.put(0);
       }
       Sequential(clk, [
         If(~ex2Hold, then: [
@@ -1666,12 +1695,12 @@ class CpuCore extends Module {
           ex2FastDataQ < exFastData,
           ex2EffRQ < effR,
           ex2EffLQ < effL,
-          ex2RedirectTargetQ < exRedirectTarget,
           if (hasEpc) ex2PcPlus1Q! < exPcPlus1Q,
           if (useBtb) ...[
+            ex2FallthroughTargetQ! < exFallthroughTarget,
+            ex2PredTargetQ! < exPredTargetQ!,
             ex2BtbUpdIdxQ! < exPcQ.slice(btbAw - 1, 0),
             ex2BtbUpdTagQ! < exPcQ.slice(btbTagHi, btbAw),
-            ex2BtbUpdTargetQ! < exRegBranchTarget,
           ],
         ]),
       ]);
@@ -1700,12 +1729,12 @@ class CpuCore extends Module {
         if (config.enableShadowRegs) mShadowDataQ! < (use8Stage ? ex2EffLQ! : effL),
         mEffRQ < (use8Stage ? ex2EffRQ! : effR),
         mEffLQ < (use8Stage ? ex2EffLQ! : effL),
-        mBrTargetQ < (use8Stage ? ex2RedirectTargetQ! : exRedirectTarget),
+        mBrTargetQ < exRedirectTarget,
         if (hasEpc) mPcPlus1Q! < (use8Stage ? ex2PcPlus1Q! : exPcPlus1Q),
         if (useBtb) ...[
           mBtbUpdIdxQ! < (use8Stage ? ex2BtbUpdIdxQ! : exPcQ.slice(btbAw - 1, 0)),
           mBtbUpdTagQ! < (use8Stage ? ex2BtbUpdTagQ! : exPcQ.slice(btbTagHi, btbAw)),
-          mBtbUpdTargetQ! < (use8Stage ? ex2BtbUpdTargetQ! : exRegBranchTarget),
+          mBtbUpdTargetQ! < exRegBranchTarget,
         ],
       ]);
     } else {
@@ -1842,15 +1871,15 @@ class CpuCore extends Module {
       if (use8Stage) ex2IsPushQ!: Const(0, width: 1),
       if (use8Stage) ex2RrQ!: Const(0, width: 2),
       if (use8Stage && useExtCache) ex2IsExtStoreQ!: Const(0, width: 1),
-      if (use8Stage) ex2MispredictQ!: Const(0, width: 1),
-      if (use8Stage && useBtb) ex2RedirectSlotQ!: Const(0, width: 1),
+      if (use8Stage) ex2IsJmpQ!: Const(0, width: 1),
+      if (use8Stage) ex2IsLinkQ!: Const(0, width: 1),
+      if (use8Stage) ex2IsJmpZQ!: Const(0, width: 1),
+      if (use8Stage) ex2IsJmpMQ!: Const(0, width: 1),
+      if (use8Stage && hasEpc) ex2IsEretQ!: Const(0, width: 1),
       if (use8Stage) ex2IllegalSlot1Q!: Const(0, width: 1),
       if (use8Stage) ex2IsTrapQ!: Const(0, width: 1),
-      if (use8Stage && useBtb) ex2BtbUpdEnQ!: Const(0, width: 1),
-      if (use8Stage && useBtb) ex2BtbUpdIsBranchQ!: Const(0, width: 1),
-      if (use8Stage && useBtb) ex2BtbUpdTakenQ!: Const(0, width: 1),
+      if (use8Stage && useBtb) ex2FallthroughSlotQ!: Const(0, width: 1),
       if (use8Stage && useBtb) ex2BtbUpdPredTakenQ!: Const(0, width: 1),
-      if (use8Stage && useBtb) ex2BtbUpdTargetMismatchQ!: Const(0, width: 1),
       if (use8Stage && useBtb) ex2BtbUpdSlotQ!: Const(0, width: 1),
       // Optional Stage 4 (BR/MEM) pipeline registers (mDataQ/mDataInvQ/mShadowDataQ
       // omit sync-reset just like wbDataQ to keep 1 single mux after the 16-bit adder!)
@@ -1948,8 +1977,6 @@ class CpuCore extends Module {
             ex2DestMaskQ! < 0,
             ex2IsLoadQ! < 0,
             ex2IsStoreQ! < 0,
-            ex2MispredictQ! < 0,
-            if (useBtb) ex2BtbUpdEnQ! < 0,
           ], orElse: [
             If(~ex2Hold, then: [
               ex2ValidQ! < exFire,
@@ -1974,16 +2001,16 @@ class CpuCore extends Module {
               ex2IsPushQ! < exIsPushQ,
               ex2RrQ! < exRrQ,
               if (useExtCache) ex2IsExtStoreQ! < (exFire & exIsStoreQ & exIsExtStore),
-              ex2MispredictQ! < (exFire & exMispredict),
-              if (useBtb) ex2RedirectSlotQ! < exRedirectSlot,
+              ex2IsJmpQ! < exIsJmpQ,
+              ex2IsLinkQ! < exIsLinkQ,
+              ex2IsJmpZQ! < exIsJmpZQ,
+              ex2IsJmpMQ! < exIsJmpMQ,
+              if (hasEpc) ex2IsEretQ! < exIsEretQ,
               ex2IllegalSlot1Q! < exIllegalSlot1Q,
               ex2IsTrapQ! < exIsTrapQ,
               if (useBtb) ...[
-                ex2BtbUpdEnQ! < (exFire & (exIsBtbBranch | exPredTakenQ!)),
-                ex2BtbUpdIsBranchQ! < exIsBtbBranch,
-                ex2BtbUpdTakenQ! < exActualTaken,
+                ex2FallthroughSlotQ! < exFallthroughSlot,
                 ex2BtbUpdPredTakenQ! < exPredTakenQ!,
-                ex2BtbUpdTargetMismatchQ! < exTargetMismatch,
                 ex2BtbUpdSlotQ! < exSlotQ,
               ],
             ]),
@@ -2017,25 +2044,16 @@ class CpuCore extends Module {
                   (use8Stage
                       ? ex2IsExtStoreQ!
                       : (exIsStoreQ & exIsExtStore))),
-        mBrMispredictQ! < (ex2Fire & (use8Stage ? ex2MispredictQ! : exMispredict)),
-        if (useBtb) mBrSlotQ! < (use8Stage ? ex2RedirectSlotQ! : exRedirectSlot),
+        mBrMispredictQ! < (ex2Fire & exMispredict),
+        if (useBtb) mBrSlotQ! < exRedirectSlot,
         if (hasEpc)
-          mIsTrapOrIllegalQ! <
-              (ex2Fire &
-                  (use8Stage
-                      ? (ex2IllegalSlot1Q! | ex2IsTrapQ!)
-                      : (exIllegalSlot1Q | exIsTrapQ))),
+          mIsTrapOrIllegalQ! < (ex2Fire & (brIllegalSlot1 | brIsTrap)),
         if (useBtb) ...[
-          mBtbUpdEnQ! <
-              (ex2Fire &
-                  (use8Stage
-                      ? ex2BtbUpdEnQ!
-                      : (exIsBtbBranch | exPredTakenQ!))),
-          mBtbUpdIsBranchQ! < (use8Stage ? ex2BtbUpdIsBranchQ! : exIsBtbBranch),
-          mBtbUpdTakenQ! < (use8Stage ? ex2BtbUpdTakenQ! : exActualTaken),
-          mBtbUpdPredTakenQ! < (use8Stage ? ex2BtbUpdPredTakenQ! : exPredTakenQ!),
-          mBtbUpdTargetMismatchQ! <
-              (use8Stage ? ex2BtbUpdTargetMismatchQ! : exTargetMismatch),
+          mBtbUpdEnQ! < (ex2Fire & (exIsBtbBranch | brPredTaken)),
+          mBtbUpdIsBranchQ! < exIsBtbBranch,
+          mBtbUpdTakenQ! < exActualTaken,
+          mBtbUpdPredTakenQ! < brPredTaken,
+          mBtbUpdTargetMismatchQ! < exTargetMismatch,
           mBtbUpdSlotQ! < (use8Stage ? ex2BtbUpdSlotQ! : exSlotQ),
         ],
       ] else ...[

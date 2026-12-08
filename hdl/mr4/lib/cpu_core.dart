@@ -682,6 +682,9 @@ class CpuCore extends Module {
         : null;
     final ex2IsLoadQ = use8Stage ? Logic(name: 'ex2_is_load_q') : null;
     final ex2IsStoreQ = use8Stage ? Logic(name: 'ex2_is_store_q') : null;
+    final ex2IsMemOpQ = (use8Stage && ramPortBStall != null)
+        ? Logic(name: 'ex2_is_mem_op_q')
+        : null;
     final ex2IsPushQ = use8Stage ? Logic(name: 'ex2_is_push_q') : null;
     final ex2RrQ = use8Stage ? Logic(name: 'ex2_rr_q', width: 2) : null;
     final ex2EffRQ = use8Stage ? Logic(name: 'ex2_eff_r_q', width: 16) : null;
@@ -736,6 +739,9 @@ class CpuCore extends Module {
         : null;
     final mIsLoadQ = use5Stage ? Logic(name: 'm_is_load_q') : null;
     final mIsStoreQ = use5Stage ? Logic(name: 'm_is_store_q') : null;
+    final mIsMemOpQ = (use5Stage && ramPortBStall != null)
+        ? Logic(name: 'm_is_mem_op_q')
+        : null;
     final mIsPushQ = use5Stage ? Logic(name: 'm_is_push_q') : null;
     final mLoadDestQ =
         use5Stage ? Logic(name: 'm_load_dest_q', width: 2) : null;
@@ -821,30 +827,34 @@ class CpuCore extends Module {
     final loadHaz23 = (exRegMaskQ[2] & activeLoadMask[2]) |
         (exRegMaskQ[3] & activeLoadMask[3]);
     final ex2PendingMemBlock = use8Stage
-        ? (ex2IsLoadQ! |
-            (ramPortBStall != null
-                ? ex2IsStoreQ!
-                : ((useExtCache ? ex2IsExtStoreQ! : Const(0)) |
-                    (ex2IsStoreQ! &
-                        ((hasEpc ? exIsEretQ : Const(0)) |
-                            exIsTrapQ |
-                            exIllegalSlot1Q)))))
+        ? (ramPortBStall != null
+            ? ex2IsMemOpQ!
+            : (ex2IsLoadQ! |
+                (useExtCache ? ex2IsExtStoreQ! : Const(0)) |
+                (ex2IsStoreQ! &
+                    ((hasEpc ? exIsEretQ : Const(0)) |
+                        exIsTrapQ |
+                        exIllegalSlot1Q))))
         : Const(0);
     final mPendingMemBlock = use5Stage
-        ? (mIsLoadQ! |
-            ex2PendingMemBlock |
-            (ramPortBStall != null
-                ? mIsStoreQ!
-                : ((useExtCache ? mIsExtStoreQ! : Const(0)) |
-                    (mIsStoreQ! &
-                        ((hasEpc ? exIsEretQ : Const(0)) |
-                            exIsTrapQ |
-                            exIllegalSlot1Q)))))
+        ? (ramPortBStall != null
+            ? (mIsMemOpQ! | ex2PendingMemBlock)
+            : (mIsLoadQ! |
+                ex2PendingMemBlock |
+                (useExtCache ? mIsExtStoreQ! : Const(0)) |
+                (mIsStoreQ! &
+                    ((hasEpc ? exIsEretQ : Const(0)) |
+                        exIsTrapQ |
+                        exIllegalSlot1Q))))
         : Const(0);
     final ex2Hold = use8Stage ? (ex2ValidQ! & memIsWb) : Const(0);
-    final memCtrlStall =
-        memIsWb | ex2Hold | ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ);
-    final exStall = loadHaz01 | loadHaz23 | memCtrlStall;
+    // Phase 5 Q.1f: exRegMaskQ and exNeedsMemIdleQ are pre-gated by exValidQ at
+    // latch time (zero when exValidQ==0), eliminating the trailing `& exValidQ`
+    // serial gate from exHold!
+    final exHold = loadHaz01 |
+        loadHaz23 |
+        (exValidQ & memIsWb) |
+        ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ);
 
     // In 5-stage mode, branch flush comes strictly from pure FF mBrMispredictQ!
     final mBrFlush = use5Stage ? mBrMispredictQ! : Const(0);
@@ -860,9 +870,7 @@ class CpuCore extends Module {
         : Const(0);
     extTrapAckOut <= crossTrapTake;
 
-    // exHold is strictly 2 LUT4 levels from pure FFs (ZERO crossTrap/flush!)
-    final exHold = exValidQ & exStall;
-    final exFire = exValidQ & (~exStall) & (~crossTrapTake) & (~mBrFlush);
+    final exFire = exValidQ & (~exHold) & (~crossTrapTake) & (~mBrFlush);
     final ex2Fire =
         use8Stage ? (ex2ValidQ! & (~memIsWb) & (~crossTrapTake) & (~mBrFlush)) : exFire;
     // When memBusy == 0 (_memIdle) in 4-stage mode, memIsWb == 0 and memDestMaskQ == 0,
@@ -1408,22 +1416,37 @@ class CpuCore extends Module {
     final idConsumesWord = useBtb
         ? (idSlotQ | idWordIsPush8Q | (idPredTakenQ! & (~idPredSlotQ!)))
         : (idSlotQ | idWordIsPush8Q);
-    final idWordDone = idAdvance & idConsumesWord;
-    final idNeedsRefill = (~idValidQ) | idWordDone;
+    // Phase 5 Q.1f: Factor exHold directly out of idNeedsRefill / iqPop so
+    // late exHold sits on ONE single 2:1 MUX right before iqThermQ & iqRdPtrQ
+    // (cuts m_is_mem_op_q -> iq_therm_q from 14 serial gates down to 4 gates!).
+    final idCanConsume = idValidQ & idConsumesWord;
+    final idRefillAlways = use7Stage
+        ? ((~idValidQ) | (idCanConsume & (~rfValidQ!)))
+        : (~idValidQ);
+    final idRefillIfNoExHold =
+        use7Stage ? (idCanConsume & rfValidQ!) : idCanConsume;
+    final idNeedsRefill = idRefillAlways | (idRefillIfNoExHold & (~exHold));
     final bypassDirect = (~idValidQ) & iqEmpty & ifPushValid;
-    final iqPop = iqNotEmpty & idNeedsRefill;
+    final iqPopAlways = iqNotEmpty & idRefillAlways;
+    final iqPopIfNoExHold = iqNotEmpty & idRefillIfNoExHold;
     final iqPush = ifPushValid & (~bypassDirect);
     iqPushSig <= iqPush;
 
-    // Pre-select thermometer shift direction on early iqPush (pure FF paV2Q) so
-    // late iqPop sees ONLY ONE 2:1 MUX directly into iqThermQ.D (ZERO adders!).
+    // Pre-select thermometer & rdPtr next values for exHold=1 vs exHold=0 from
+    // 100% pure FFs so late exHold passes through strictly ONE 2:1 MUX!
     final iqThermUp =
         [iqThermQ.slice(iqDepth - 2, 0), Const(1, width: 1)].swizzle();
     final iqThermDn =
         [Const(0, width: 1), iqThermQ.slice(iqDepth - 1, 1)].swizzle();
     final iqThermIfNoPop = mux(iqPush, iqThermUp, iqThermQ);
     final iqThermIfPop = mux(iqPush, iqThermQ, iqThermDn);
+    final iqThermIfExHold = mux(iqPopAlways, iqThermIfPop, iqThermIfNoPop);
+    final iqThermIfNoExHold =
+        mux(iqPopAlways | iqPopIfNoExHold, iqThermIfPop, iqThermIfNoPop);
     final iqRdPtrPlus1 = iqRdPtrQ + Const(1, width: iqAw);
+    final iqRdPtrIfExHold = mux(iqPopAlways, iqRdPtrPlus1, iqRdPtrQ);
+    final iqRdPtrIfNoExHold =
+        mux(iqPopAlways | iqPopIfNoExHold, iqRdPtrPlus1, iqRdPtrQ);
     final iqRamIsPush8 = iqRamRdata.slice(7, 2).eq(Const(0x3E, width: 6));
     final ifPushIsPush8 = ifPushData.slice(7, 2).eq(Const(0x3E, width: 6));
 
@@ -1868,6 +1891,7 @@ class CpuCore extends Module {
       if (use8Stage && config.enableShadowRegs) ex2IsXchgQ!: Const(0, width: 1),
       if (use8Stage) ex2IsLoadQ!: Const(0, width: 1),
       if (use8Stage) ex2IsStoreQ!: Const(0, width: 1),
+      if (use8Stage && ramPortBStall != null) ex2IsMemOpQ!: Const(0, width: 1),
       if (use8Stage) ex2IsPushQ!: Const(0, width: 1),
       if (use8Stage) ex2RrQ!: Const(0, width: 2),
       if (use8Stage && useExtCache) ex2IsExtStoreQ!: Const(0, width: 1),
@@ -1889,6 +1913,7 @@ class CpuCore extends Module {
       if (use5Stage && config.enableShadowRegs) mXchgQ!: Const(0, width: 1),
       if (use5Stage) mIsLoadQ!: Const(0, width: 1),
       if (use5Stage) mIsStoreQ!: Const(0, width: 1),
+      if (use5Stage && ramPortBStall != null) mIsMemOpQ!: Const(0, width: 1),
       if (use5Stage) mIsPushQ!: Const(0, width: 1),
       if (use5Stage) mLoadDestQ!: Const(0, width: 2),
       if (use5Stage) mLoadDestMaskQ!: Const(0, width: 4),
@@ -1977,6 +2002,7 @@ class CpuCore extends Module {
             ex2DestMaskQ! < 0,
             ex2IsLoadQ! < 0,
             ex2IsStoreQ! < 0,
+            if (ramPortBStall != null) ex2IsMemOpQ! < 0,
           ], orElse: [
             If(~ex2Hold, then: [
               ex2ValidQ! < exFire,
@@ -1998,6 +2024,8 @@ class CpuCore extends Module {
               if (config.enableShadowRegs) ex2IsXchgQ! < exIsXchgQ,
               ex2IsLoadQ! < (exFire & exIsLoadQ),
               ex2IsStoreQ! < (exFire & exIsStoreQ),
+              if (ramPortBStall != null)
+                ex2IsMemOpQ! < (exFire & (exIsLoadQ | exIsStoreQ)),
               ex2IsPushQ! < exIsPushQ,
               ex2RrQ! < exRrQ,
               if (useExtCache) ex2IsExtStoreQ! < (exFire & exIsStoreQ & exIsExtStore),
@@ -2025,6 +2053,10 @@ class CpuCore extends Module {
         // Port B & Branch control registered cleanly for Stage M (BR/MEM)
         mIsLoadQ! < (ex2Fire & (use8Stage ? ex2IsLoadQ! : exIsLoadQ)),
         mIsStoreQ! < (ex2Fire & (use8Stage ? ex2IsStoreQ! : exIsStoreQ)),
+        if (ramPortBStall != null)
+          mIsMemOpQ! <
+              (ex2Fire &
+                  (use8Stage ? ex2IsMemOpQ! : (exIsLoadQ | exIsStoreQ))),
         mIsPushQ! < (use8Stage ? ex2IsPushQ! : exIsPushQ),
         mLoadDestQ! < (use8Stage ? ex2RrQ! : exRrQ),
         mLoadDestMaskQ! <
@@ -2416,9 +2448,20 @@ class CpuCore extends Module {
       // =======================================================================
       If(flush, then: [
         exValidQ < 0,
+        exRegMaskQ < Const(0, width: 4),
+        exNeedsMemIdleQ < 0,
       ], orElse: [
         If(~exHold, then: [
           exValidQ < (use7Stage ? rfValidQ! : idValidQ),
+          exRegMaskQ <
+              mux(
+                use7Stage ? rfValidQ! : idValidQ,
+                use7Stage ? rfRegMaskQ! : idRegMask,
+                Const(0, width: 4),
+              ),
+          exNeedsMemIdleQ <
+              ((use7Stage ? rfValidQ! : idValidQ) &
+                  (use7Stage ? rfNeedsMemIdleQ! : idNeedsMemIdle)),
         ]),
       ]),
 
@@ -2469,10 +2512,8 @@ class CpuCore extends Module {
         exIsJmpZQ < (use7Stage ? rfIsJmpZQ! : idIsJmpZ),
         exIsJmpMQ < (use7Stage ? rfIsJmpMQ! : idIsJmpM),
         exIllegalSlot1Q < (use7Stage ? rfIllegalSlot1Q! : idIllegalSlot1),
-        exRegMaskQ < (use7Stage ? rfRegMaskQ! : idRegMask),
         exWbEnQ < (use7Stage ? rfWbEnQ! : idWbEn),
         exWbIdxQ < (use7Stage ? rfWbIdxQ! : idWbIdx),
-        exNeedsMemIdleQ < (use7Stage ? rfNeedsMemIdleQ! : idNeedsMemIdle),
       ]),
 
       // =======================================================================
@@ -2541,12 +2582,12 @@ class CpuCore extends Module {
           if (config.memReadLatency == 2) paPred2Q! < paPred1Q!,
         ],
 
-        // Prefetch Queue pointers & thermometer count (1 MUX2 after late iqPop!)
+        // Prefetch Queue pointers & thermometer count (1 MUX2 after late exHold!)
         If(iqPush, then: [
           iqWrPtrQ < iqWrPtrQ + Const(1, width: iqAw),
         ]),
-        iqRdPtrQ < mux(iqPop, iqRdPtrPlus1, iqRdPtrQ),
-        iqThermQ < mux(iqPop, iqThermIfPop, iqThermIfNoPop),
+        iqRdPtrQ < mux(exHold, iqRdPtrIfExHold, iqRdPtrIfNoExHold),
+        iqThermQ < mux(exHold, iqThermIfExHold, iqThermIfNoExHold),
 
         // Pure-FF FWFT Head Register Refill (idWordQ / idValidQ / idPred*Q)
         If(idNeedsRefill, then: [

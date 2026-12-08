@@ -153,17 +153,17 @@ def pack4(l0: int, l1: int, l2: int, l3: int) -> int:
     return (l0 & 0xF) | ((l1 & 0xF) << 4) | ((l2 & 0xF) << 8) | ((l3 & 0xF) << 12)
 
 
-def compile_act4(src_text: str, tmpdir: Path, name: str) -> Path:
+def compile_act4(src_text: str, tmpdir: Path, name: str, extra_flags: list[str] | None = None) -> Path:
     src = tmpdir / f"{name}.a4"
     asm = tmpdir / f"{name}.asm"
     bin_path = tmpdir / f"{name}.bin"
     src.write_text(src_text, encoding="utf-8")
 
-    c = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "act4c.py"), "-I", str(ROOT / "lib"), str(src), "-o", str(asm)],
-        capture_output=True,
-        text=True,
-    )
+    cmd = [sys.executable, str(ROOT / "tools" / "act4c.py"), "-I", str(ROOT / "lib")]
+    if extra_flags:
+        cmd.extend(extra_flags)
+    cmd.extend([str(src), "-o", str(asm)])
+    c = subprocess.run(cmd, capture_output=True, text=True)
     if c.returncode != 0:
         raise RuntimeError(f"act4c failed on {name}:\n{c.stderr}\n{c.stdout}")
 
@@ -464,6 +464,145 @@ void main(void) {
     print("[PASS] Test 3: mr4sim.py --enable-fp4 CLI flag")
 
 
+def test_first_class_act4_language(tmpdir: Path) -> None:
+    """Tests native fp4/fp4x4 types, literals, operators, intrinsics, --hw-fp4 vs fp4_soft.a4."""
+    base_body = """
+const fp4  C_HALF = fp4(0.5);
+const fp4  C_NEG3 = -3.0;
+const fp4x4 C_VA  = fp4x4(1.0, 1.5, 2.0, -3.0);
+const fp4x4 C_VB  = fp4x4(0.5, 2.0, -1.0, 1.5);
+
+fp4x4 g_weights[2] = {
+    fp4x4(1.0, -0.5, 2.0, -3.0),
+    fp4x4(0.5)
+};
+
+u16 out[20] @ 0x7E00;
+u16 done_flag @ 0x7FFF;
+
+fp4x4 add_vecs(fp4x4 x, fp4x4 y) {
+    return x + y;
+}
+
+void main(void) {
+    fp4x4 a = C_VA;
+    fp4x4 b = C_VB;
+    fp4x4 c = add_vecs(a, b);
+    fp4x4 d = a - b;
+    fp4x4 m = a * b;
+    fp4x4 t = a;
+    fp4 s1 = fp4(1.5);
+    fp4 s2 = C_NEG3;
+    fp4 s3 = s1 + C_HALF;
+    fp4 s4 = -s1;
+    f16 h0 = 4.0;
+    f16 h1 = -0.5;
+    f16 h2 = 1.5;
+    f16 h3 = -6.0;
+    fp4x4 pk_f16 = fp4x4(h0, h1, h2, h3);
+    fp4x4 pk_nib = fp4x4(s1, s2, s3, s4);
+    fp4x4 spl = fp4x4_splat(s1);
+    f16 dot_v = fp4x4_dot(a, b);
+    f16 acc_v = fp4x4_dot_acc(a, b, 10.0);
+    f16 acc2  = fp4x4_dot_acc(a, b, acc_v);
+    f16 lane3 = fp4_to_f16(a, 3);
+    f16 scal_h = fp4_to_f16(s1);
+    fp4 q_rt = fp4(-3.5);
+    fp4 q_f16 = f16_to_fp4(h3);
+
+    t += b;
+    out[0]  = sizeof(fp4) + (sizeof(fp4x4) << 8);  // 0x0101
+    out[1]  = fp4x4_bits(c);                       // 0xB263
+    out[2]  = fp4x4_bits(t);                       // 0xB263 (+= matches +)
+    out[3]  = fp4x4_bits(d);                       // 0xE591
+    out[4]  = fp4x4_bits(m);                       // 0xEC51
+    out[5]  = fp4x4_bits(-a);                      // 0x5CBA
+    out[6]  = fp4x4_bits(fp4x4_abs(a));            // 0x5432
+    out[7]  = fp4x4_bits(fp4x4_min(a, b));         // 0xDA31
+    out[8]  = fp4x4_bits(fp4x4_max(a, b));         // 0x3442
+    out[9]  = fp4_bits(s3);                        // 0x0004 (+2.0, upper 12b=0)
+    out[10] = fp4_bits(s4);                        // 0x000B (-1.5, upper 12b=0)
+    out[11] = fp4x4_bits(pk_f16);                  // 0xF396
+    out[12] = fp4x4_bits(pk_nib);                  // 0xB4D3
+    out[13] = fp4x4_bits(spl);                     // 0x3333
+    out[14] = f16_bits(dot_v);                     // 0xC200 (-3.0)
+    out[15] = f16_bits(acc2);                      // 0x4400 (+4.0)
+    out[16] = f16_bits(lane3);                     // 0xC200 (-3.0)
+    out[17] = f16_bits(scal_h);                    // 0x3E00 (+1.5)
+    out[18] = (fp4_bits(q_rt) << 8) | fp4_bits(q_f16); // 0x0E0F
+    out[19] = fp4x4_bits(g_weights[0]) ^ fp4x4_bits(g_weights[1]); // 0xD492 ^ 0x1111 = 0xC583
+    done_flag = 0xCAFE;
+    while (true) {}
+}
+"""
+    expected = [
+        0x0101, 0xB263, 0xB263, 0xE591, 0xEC51,
+        0x5CBA, 0x5432, 0xDA31, 0x3442, 0x0004,
+        0x000B, 0xF396, 0xB4D3, 0x3333, 0xC200,
+        0x4400, 0xC200, 0x3E00, 0x0E0F, 0xC583,
+    ]
+
+    bin_hw_o1 = compile_act4(base_body, tmpdir, "fp4_lang_hw_o1", extra_flags=["--hw-fp4"])
+    bin_hw_o0 = compile_act4(base_body, tmpdir, "fp4_lang_hw_o0", extra_flags=["--hw-fp4", "-O0"])
+    bin_sw = compile_act4('import "fp4_soft.a4";\n' + base_body, tmpdir, "fp4_lang_sw")
+
+    mem_py, cyc_py = run_python_sim(bin_hw_o1, True, 0x7FFF)
+    mem_c1, cyc_c1 = run_c99_sim(bin_hw_o1, True, 0x7FFF, exact_steps=cyc_py)
+    mem_c0, cyc_c0 = run_python_sim(bin_hw_o0, True, 0x7FFF)
+    mem_sw, cyc_sw = run_python_sim(bin_sw, False, 0x7FFF)
+
+    for label, mem in [
+        ("HW -O1 (Python)", mem_py),
+        ("HW -O1 (C99)", mem_c1),
+        ("HW -O0 (C99)", mem_c0),
+        ("SW fp4_soft.a4", mem_sw),
+    ]:
+        got = mem[0x7E00 : 0x7E00 + len(expected)]
+        for i, (g, e) in enumerate(zip(got, expected)):
+            assert g == e, f"{label} mismatch at out[{i}]: got 0x{g:04X}, expected 0x{e:04X}"
+
+    print(
+        f"[PASS] Test 4: First-class ACT4 fp4/fp4x4 language ({len(expected)}/{len(expected)} bit-exact, "
+        f"HW -O1 {cyc_c1} cyc vs -O0 {cyc_c0} cyc vs SW {cyc_sw} cyc)"
+    )
+
+    # Test 5: Startup CPU_CAPS.b11 guard + missing-backend compile error
+    # 5a. Running --hw-fp4 binary on CPU with enable_fp4=False must print error & halt before done_flag
+    sim = mr4sim.MicroRISC4Sim()
+    sim.enable_fp4 = False
+    sim.load_binary(str(bin_hw_o1))
+    sim.pc = 0x0100
+    import io
+    buf = io.StringIO()
+    old_stdout = sys.stdout
+    sys.stdout = buf
+    try:
+        for _ in range(5000):
+            sim.step()
+    finally:
+        sys.stdout = old_stdout
+    out_text = buf.getvalue()
+    assert "CPU lacks HW FP4x4 Accelerator" in out_text, f"Missing guard message: {out_text!r}"
+    assert sim.mem[0x7FFF] != 0xCAFE, "Guard failed to halt execution on CPU without CAP_FP4!"
+
+    # 5b. Compiling fp4x4 arithmetic without --hw-fp4 and without importing fp4_soft.a4 must error cleanly
+    bad_src = tmpdir / "fp4_missing_backend.a4"
+    bad_asm = tmpdir / "fp4_missing_backend.asm"
+    bad_src.write_text(
+        "void main(void) { fp4x4 a = fp4x4(1.0, 2.0, 3.0, 4.0); fp4x4 b = a + a; }\n",
+        encoding="utf-8",
+    )
+    bad = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "act4c.py"), str(bad_src), "-o", str(bad_asm)],
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode != 0 and "fp4_soft.a4" in (bad.stderr + bad.stdout), (
+        f"Expected clear missing-backend error, got rc={bad.returncode}: {bad.stderr}"
+    )
+    print("[PASS] Test 5: --hw-fp4 CPU_CAPS.b11 startup guard & missing-backend diagnostic")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MicroRISC4 FP4x4 Co-Sim Verification Suite")
     parser.add_argument("--skip-rohd", action="store_true", help="Skip Dart/ROHD hardware simulation test")
@@ -507,6 +646,7 @@ def main() -> int:
 
         test_mmio_gating(tmpdir)
         test_multicore_cli_flag(tmpdir)
+        test_first_class_act4_language(tmpdir)
 
     if not args.skip_rohd:
         print("==> Running ROHD RTL verification (fp4x4_accelerator_test.dart)...")
@@ -516,7 +656,7 @@ def main() -> int:
         )
         if r.returncode != 0:
             raise RuntimeError("ROHD fp4x4_accelerator_test.dart failed!")
-        print("[PASS] Test 4: ROHD Fp4x4Accelerator + CpuCore(4-stage & 8-stage) RTL verified!")
+        print("[PASS] Test 6: ROHD Fp4x4Accelerator + CpuCore(4-stage & 8-stage) RTL verified!")
 
     print("ALL FP4x4 CO-SIM TESTS PASSED!")
     return 0

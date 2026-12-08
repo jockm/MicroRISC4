@@ -587,6 +587,8 @@ u16 act4c_keyword(u16 start, u16 length) {
     }
     if (length == 3) {
         return act4c_source_equals(start, length, "u16")
+            || act4c_source_equals(start, length, "f16")
+            || act4c_source_equals(start, length, "fp4")
             || act4c_source_equals(start, length, "asm");
     }
     if (length == 4) {
@@ -607,6 +609,7 @@ u16 act4c_keyword(u16 start, u16 length) {
             || act4c_source_equals(start, length, "while")
             || act4c_source_equals(start, length, "break")
             || act4c_source_equals(start, length, "false")
+            || act4c_source_equals(start, length, "fp4x4")
             || act4c_source_equals(start, length, "spawn");
     }
     if (length == 6) {
@@ -1542,7 +1545,11 @@ void act4c_expect_text(u16 *text) {
 void act4c_parse_type_atom(void) {
     u16 symbol_id = 0;
     act4c_parse_type_symbol = ACT4C_NONE;
-    if (act4c_at_text("u16") != 0 || act4c_at_text("chan") != 0) {
+    if (act4c_at_text("u16") != 0
+        || act4c_at_text("f16") != 0
+        || act4c_at_text("fp4") != 0
+        || act4c_at_text("fp4x4") != 0
+        || act4c_at_text("chan") != 0) {
         act4c_parse_type_kind = ACT4C_TYPE_U16;
         act4c_parse_type_size = 1;
         act4c_parse_pos++;
@@ -2755,9 +2762,12 @@ u16 act4c_codegen_is_type_start(u16 token_id) {
         return 0;
     }
     if (act4c_token_equals(token_id, "u16") != 0
+        || act4c_token_equals(token_id, "f16") != 0
         || act4c_token_equals(token_id, "void") != 0
         || act4c_token_equals(token_id, "func") != 0
-        || (act4c_token_equals(token_id, "chan") != 0
+        || ((act4c_token_equals(token_id, "chan") != 0
+                || act4c_token_equals(token_id, "fp4") != 0
+                || act4c_token_equals(token_id, "fp4x4") != 0)
             && (token_id + 1 >= act4c_token_count
                 || act4c_token_equals(token_id + 1, "(") == 0))) {
         return 1;

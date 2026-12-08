@@ -42,6 +42,7 @@ export MAX_ROUTING_LAYER       = M9
 export MAX_CLK_ROUTING_LAYER   = M9
 export FASTROUTE_TCL           = $(MR4_NODE256_DIR)/fastroute_asap7.tcl
 export PRE_GLOBAL_ROUTE_TCL    = $(MR4_NODE256_DIR)/fastroute_asap7.tcl
+export GLOBAL_ROUTE_ARGS       = -allow_congestion
 export SKIP_INCREMENTAL_REPAIR = 1
 export PDN_TCL               ?= $(MR4_NODE256_DIR)/pdn_asap7.tcl
 export MACRO_PLACEMENT_TCL   ?= $(MR4_NODE256_DIR)/macro_placement.tcl

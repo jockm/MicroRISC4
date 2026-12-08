@@ -663,6 +663,11 @@ class CpuCore extends Module {
     final exWbEnQ = Logic(name: 'ex_wb_en_q');
     final exWbIdxQ = Logic(name: 'ex_wb_idx_q', width: 2);
     final exNeedsMemIdleQ = Logic(name: 'ex_needs_mem_idle_q');
+    // Phase 5 Q.3c: Pre-computed 1-bit registered RAW/load hazard flag for 8-stage mode!
+    // Moves the 3-way mask OR (ex2DestMaskQ | mLoadDestMaskQ | memDestMaskQ) +
+    // 4-bit AND-OR compare one cycle earlier into RF/EX1 so exHold is strictly
+    // 2-3 gates from pure FFs (0 extra cycles, 100% cycle-identical!).
+    final exLoadHazQ = use8Stage ? Logic(name: 'ex_load_haz_q') : null;
 
     // Optional Stage 5 -> Stage 6 (EX1 -> EX2 Pipeline Registers, Phase 5 Q.1, 8-stage mode)
     // Splits 16-bit Kogge-Stone EX stage into balanced ~8-9 FO4 EX1 (Fwd + KS0-1)
@@ -865,13 +870,17 @@ class CpuCore extends Module {
                         exIllegalSlot1Q))))
         : Const(0);
     final ex2Hold = use8Stage ? (ex2ValidQ! & memIsWb) : Const(0);
-    // Phase 5 Q.1f: exRegMaskQ and exNeedsMemIdleQ are pre-gated by exValidQ at
-    // latch time (zero when exValidQ==0), eliminating the trailing `& exValidQ`
-    // serial gate from exHold!
-    final exHold = loadHaz01 |
-        loadHaz23 |
-        (exValidQ & memIsWb) |
-        ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ);
+    // Phase 5 Q.1f / Q.3c: exRegMaskQ and exNeedsMemIdleQ are pre-gated by
+    // exValidQ at latch time (zero when exValidQ==0); in 8-stage mode,
+    // exLoadHazQ pre-computes |(exRegMaskQ & activeLoadMask) one cycle earlier!
+    final exHold = use8Stage
+        ? (exLoadHazQ! |
+            (exValidQ & memIsWb) |
+            ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ))
+        : (loadHaz01 |
+            loadHaz23 |
+            (exValidQ & memIsWb) |
+            ((memBusy | mPendingMemBlock) & exNeedsMemIdleQ));
 
     // In 5-stage mode, branch flush comes strictly from pure FF mBrMispredictQ!
     final mBrFlush = use5Stage ? mBrMispredictQ! : Const(0);
@@ -890,6 +899,52 @@ class CpuCore extends Module {
     final exFire = exValidQ & (~exHold) & (~crossTrapTake) & (~mBrFlush);
     final ex2Fire =
         use8Stage ? (ex2ValidQ! & (~memIsWb) & (~crossTrapTake) & (~mBrFlush)) : exFire;
+
+    // Pre-computed next-cycle load/EX2 RAW hazard (8-stage mode, Phase 5 Q.3c):
+    // Evaluates both exHold=0 (RF->EX1) and exHold=1 (EX1 holds) from pure FFs
+    // so late exHold sees strictly ONE 2:1 MUX into 1-bit FF exLoadHazQ!
+    Logic? exLoadHazIfGo;
+    Logic? exLoadHazIfHold;
+    if (use8Stage) {
+      final ex1DestIdx = mux(exIsLoadQ, exRrQ, exWbIdxQ);
+      final ex1DestMaskIfGo = mux(
+        exValidQ & (exWbEnQ | exIsLoadQ),
+        [
+          ex1DestIdx.eq(Const(3, width: 2)),
+          ex1DestIdx.eq(Const(2, width: 2)),
+          ex1DestIdx.eq(Const(1, width: 2)),
+          ex1DestIdx.eq(Const(0, width: 2)),
+        ].swizzle(),
+        Const(0, width: 4),
+      );
+      final nextEx2MaskIfGo = mux(ex2Hold, ex2DestMaskQ!, ex1DestMaskIfGo);
+      final nextEx2MaskIfHold =
+          mux(ex2Hold, ex2DestMaskQ, Const(0, width: 4));
+      final nextMLoadMask = mux(
+        ex2ValidQ! & (~memIsWb) & ex2IsLoadQ!,
+        [
+          ex2RrQ!.eq(Const(3, width: 2)),
+          ex2RrQ.eq(Const(2, width: 2)),
+          ex2RrQ.eq(Const(1, width: 2)),
+          ex2RrQ.eq(Const(0, width: 2)),
+        ].swizzle(),
+        Const(0, width: 4),
+      );
+      final nextMemMask = mux(
+        memIsWb,
+        Const(0, width: 4),
+        mux(
+          memBusy,
+          memDestMaskQ,
+          mux(mIsLoadQ!, mLoadDestMaskQ!, Const(0, width: 4)),
+        ),
+      );
+      final nextBaseMask = nextMLoadMask | nextMemMask;
+      final nextActiveIfGo = nextEx2MaskIfGo | nextBaseMask;
+      final nextActiveIfHold = nextEx2MaskIfHold | nextBaseMask;
+      exLoadHazIfGo = rfValidQ! & (rfRegMaskQ! & nextActiveIfGo).or();
+      exLoadHazIfHold = (exRegMaskQ & nextActiveIfHold).or();
+    }
     // When memBusy == 0 (_memIdle) in 4-stage mode, memIsWb == 0 and memDestMaskQ == 0,
     // so exStall is identically 0 -> bypasses exStall off _memIdle and exTakeBranch!
     final exFireIdle = exValidQ & (~crossTrapTake);
@@ -1960,6 +2015,7 @@ class CpuCore extends Module {
       exWbEnQ: Const(0, width: 1),
       exWbIdxQ: Const(0, width: 2),
       exNeedsMemIdleQ: Const(0, width: 1),
+      if (use8Stage) exLoadHazQ!: Const(0, width: 1),
       // Optional Stage 5 -> Stage 6 (EX1 -> EX2) control registers (8-stage mode)
       if (use8Stage) ex2ValidQ!: Const(0, width: 1),
       if (use8Stage) ex2IsArithQ!: Const(0, width: 1),
@@ -2529,7 +2585,9 @@ class CpuCore extends Module {
         exValidQ < 0,
         exRegMaskQ < Const(0, width: 4),
         exNeedsMemIdleQ < 0,
+        if (use8Stage) exLoadHazQ! < 0,
       ], orElse: [
+        if (use8Stage) exLoadHazQ! < mux(exHold, exLoadHazIfHold!, exLoadHazIfGo!),
         If(~exHold, then: [
           exValidQ < (use7Stage ? rfValidQ! : idValidQ),
           exRegMaskQ <

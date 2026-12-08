@@ -35,14 +35,6 @@ set sram_div [expr {[info exists ::env(SRAM_DIV)] ? int($::env(SRAM_DIV)) : 1}]
 if {$sram_div > 1} {
     set sram_clk_pins [get_pins -quiet {*u_sram/clk *u_sram/A_CLK}]
     if {[llength $sram_clk_pins] > 0} {
-        set sram_clk_nets [get_nets -quiet -of_objects $sram_clk_pins]
-        set sram_clk_drv  [get_pins -quiet -of_objects $sram_clk_nets -filter "direction == output"]
-        if {[llength $sram_clk_drv] == 0} {
-            set sram_clk_drv [get_pins -quiet -of_objects $sram_clk_nets -filter "direction == out"]
-        }
-        if {[llength $sram_clk_drv] == 0} {
-            set sram_clk_drv $sram_clk_pins
-        }
         if {$sram_div == 2} {
             set sram_edges {3 5 7}
         } elseif {$sram_div == 3} {
@@ -50,7 +42,10 @@ if {$sram_div > 1} {
         } else {
             set sram_edges {5 9 13}
         }
-        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_drv
+        # Attach generated clock directly to the immutable hard SRAM macro clock
+        # pin(s) so CTS & VT-swap/buffer-removal in repair_timing never hit
+        # CTS-0137 (dont_touch FF) or STA-0565 (deleted buffer pin in 4_cts.sdc)!
+        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_pins
         set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks sram_clk]
         set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks sram_clk]
         set_multicycle_path -setup $sram_div             -from [get_clocks sram_clk] -to [get_clocks core_clk]

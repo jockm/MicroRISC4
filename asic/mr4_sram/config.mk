@@ -35,6 +35,7 @@ export SYNTH_MEMORY_MAX_BITS ?= 4096
 # Explicit DIE_AREA / CORE_AREA are set per platform below (mutually exclusive
 # with CORE_UTILIZATION / CORE_ASPECT_RATIO / CORE_MARGIN in ORFS floorplan.tcl).
 export PLACE_DENSITY_LB_ADDON ?= 0.10
+export TNS_END_PERCENT        ?= 100
 export MACRO_PLACE_HALO       ?= 15 15
 export MACRO_PLACE_CHANNEL    ?= 30 30
 

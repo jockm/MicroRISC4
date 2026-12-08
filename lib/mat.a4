@@ -1,0 +1,213 @@
+// ==============================================================================
+// FILE: lib/mat.a4
+// MicroRISC4 Matrix & 4x4 Micro-Tensor-Core Tile Library (Phase 5 Track R.4)
+//
+// Hardware-accelerated via VectorEngine DMA (`lib/vec.a4`, MMIO 0x0040-0x0047,
+// CPU_CAPS.b12 = 0x1000). Supports both:
+//   - Packed OCP MXFP4 (E2M1) `fp4x4` matrices (4 columns per 16-bit word;
+//     an entire 4x4 tile fits in just 4 words!)
+//   - IEEE-754 `f16` matrices (1 element per 16-bit word, zero-copy strided
+//     column gather/transpose directly in hardware!)
+// ==============================================================================
+
+import "vec.a4";
+
+// ==============================================================================
+// 1. 4x4 Packed `fp4x4` Micro-Tensor-Core Tile Primitives (4 words / tile!)
+// ==============================================================================
+
+// Transpose a 4x4 packed fp4x4 tile (4 words -> 4 words) in pure bit ops.
+// Row r of `src` holds lanes {c0, c1, c2, c3}; row c of `dst` gets column c.
+void mat4_fp4_transpose(fp4x4 *dst, fp4x4 *src) {
+    u16 r0 = fp4x4_bits(src[0]);
+    u16 r1 = fp4x4_bits(src[1]);
+    u16 r2 = fp4x4_bits(src[2]);
+    u16 r3 = fp4x4_bits(src[3]);
+    u16 c = 0;
+    u16 sh = 0;
+    u16 col = 0;
+    while (c < 4) {
+        sh = c << 2;
+        col = ((r0 >> sh) & 0x000F)
+            | (((r1 >> sh) & 0x000F) << 4)
+            | (((r2 >> sh) & 0x000F) << 8)
+            | (((r3 >> sh) & 0x000F) << 12);
+        dst[c] = fp4x4_from_bits(col);
+        c++;
+    }
+}
+
+// 4x4x4 Micro-GEMM Accumulate: C[4x4] (f16) += A[4x4] (fp4x4) * B[4x4] (given as B^T)
+// Performs 64 MACs in 16 hardware 4-lane dot-accumulate ops (hoisted MMIO setup!).
+void mat4_fp4_mul_acc_f16(f16 *c, fp4x4 *a, fp4x4 *bt) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 idx = 0;
+    vec_reset_strides();
+    _vec_len = 1;
+    while (r < 4) {
+        _vec_src_a = &a[r];
+        j = 0;
+        while (j < 4) {
+            idx = (r << 2) + j;
+            _vec_acc = f16_bits(c[idx]);
+            _vec_src_b = &bt[j];
+            _vec_cmd_stat = VEC_CMD_FP4_DOT;
+            while ((_vec_cmd_stat & 1) != 0) {}
+            c[idx] = f16_from_bits(_vec_acc);
+            j++;
+        }
+        r++;
+    }
+}
+
+// 4x4x4 Micro-GEMM: C[4x4] (f16) = A[4x4] (fp4x4) * B[4x4] (given as B^T)
+void mat4_fp4_mul_f16(f16 *c, fp4x4 *a, fp4x4 *bt) {
+    u16 r = 0;
+    u16 j = 0;
+    vec_reset_strides();
+    _vec_len = 1;
+    while (r < 4) {
+        _vec_src_a = &a[r];
+        j = 0;
+        while (j < 4) {
+            _vec_src_b = &bt[j];
+            _vec_cmd_stat = VEC_CMD_CLR_ACC | VEC_CMD_FP4_DOT;
+            while ((_vec_cmd_stat & 1) != 0) {}
+            c[(r << 2) + j] = f16_from_bits(_vec_acc);
+            j++;
+        }
+        r++;
+    }
+}
+
+// 4x4x4 Quantized Micro-GEMM: C[4x4] (fp4x4, 4 words) = quant(A[4x4] * B[4x4])
+void mat4_fp4_mul_fp4(fp4x4 *c, fp4x4 *a, fp4x4 *bt) {
+    f16 tmp[16];
+    mat4_fp4_mul_f16(tmp, a, bt);
+    vec_reset_strides();
+    vec_f16_quant_fp4(c, tmp, 4);
+}
+
+// ==============================================================================
+// 2. General Packed `fp4x4` Matrix Operations
+// ==============================================================================
+
+// Matrix-Vector product: y[rows] (f16) = A[rows x (4*col_words)] * x[4*col_words]
+void mat_fp4_gemv(f16 *y, fp4x4 *a, fp4x4 *x, u16 rows, u16 col_words) {
+    u16 r = 0;
+    u16 off = 0;
+    vec_reset_strides();
+    while (r < rows) {
+        y[r] = vec_fp4_dot(&a[off], x, col_words);
+        off += col_words;
+        r++;
+    }
+}
+
+// General GEMM: C[m x n] (f16) = A[m x 4*k_words] * B[4*k_words x n]
+// `bt` is B transposed row-major as `n` rows of `k_words` fp4x4 words each.
+void mat_fp4_gemm(f16 *c, fp4x4 *a, fp4x4 *bt, u16 m, u16 n, u16 k_words) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 a_off = 0;
+    u16 b_off = 0;
+    u16 c_off = 0;
+    vec_reset_strides();
+    _vec_len = k_words;
+    while (r < m) {
+        _vec_src_a = &a[a_off];
+        b_off = 0;
+        j = 0;
+        while (j < n) {
+            _vec_src_b = &bt[b_off];
+            _vec_cmd_stat = VEC_CMD_CLR_ACC | VEC_CMD_FP4_DOT;
+            while ((_vec_cmd_stat & 1) != 0) {}
+            c[c_off + j] = f16_from_bits(_vec_acc);
+            b_off += k_words;
+            j++;
+        }
+        a_off += k_words;
+        c_off += n;
+        r++;
+    }
+}
+
+// Quantize f16 matrix [rows x 4*col_words] -> packed fp4x4 matrix [rows x col_words]
+void mat_f16_to_fp4x4(fp4x4 *dst, f16 *src, u16 rows, u16 col_words) {
+    vec_reset_strides();
+    vec_f16_quant_fp4(dst, src, rows * col_words);
+}
+
+// Dequantize packed fp4x4 matrix [rows x col_words] -> f16 matrix [rows x 4*col_words]
+void mat_fp4x4_to_f16(f16 *dst, fp4x4 *src, u16 rows, u16 col_words) {
+    vec_reset_strides();
+    vec_fp4_dequant_f16(dst, src, rows * col_words);
+}
+
+// ==============================================================================
+// 3. General IEEE-754 `f16` Matrix Operations (Zero-Copy Strided DMA!)
+// ==============================================================================
+
+void mat_f16_add(f16 *dst, f16 *a, f16 *b, u16 rows, u16 cols) {
+    vec_reset_strides();
+    vec_f16_add(dst, a, b, rows * cols);
+}
+
+void mat_f16_scale(f16 *dst, f16 *a, f16 scale, u16 rows, u16 cols) {
+    vec_reset_strides();
+    vec_f16_scale(dst, a, scale, rows * cols);
+}
+
+// Hardware strided transpose: dst[cols x rows] = src[rows x cols]^T
+// Reads column j with strideA=cols, writes row j with strideDst=1 (scale * 1.0)!
+void mat_f16_transpose(f16 *dst, f16 *src, u16 rows, u16 cols) {
+    u16 j = 0;
+    u16 dst_off = 0;
+    vec_set_strides(cols, 0, 1);
+    while (j < cols) {
+        vec_f16_scale(&dst[dst_off], &src[j], 1.0, rows);
+        dst_off += rows;
+        j++;
+    }
+    vec_reset_strides();
+}
+
+// Matrix-Vector product: y[rows] (f16) = A[rows x cols] * x[cols]
+void mat_f16_gemv(f16 *y, f16 *a, f16 *x, u16 rows, u16 cols) {
+    u16 r = 0;
+    u16 off = 0;
+    vec_reset_strides();
+    while (r < rows) {
+        y[r] = vec_f16_dot(&a[off], x, cols);
+        off += cols;
+        r++;
+    }
+}
+
+// General f16 GEMM WITHOUT transposing B!
+// Uses VectorEngine hardware strided column read (`strideA = 1, strideB = n`):
+//   C[m x n] = A[m x k] * B[k x n]
+void mat_f16_gemm(f16 *c, f16 *a, f16 *b, u16 m, u16 n, u16 k) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 a_off = 0;
+    u16 c_off = 0;
+    vec_set_strides(1, n, 1);
+    _vec_len = k;
+    while (r < m) {
+        _vec_src_a = &a[a_off];
+        j = 0;
+        while (j < n) {
+            _vec_src_b = &b[j];
+            _vec_cmd_stat = VEC_CMD_CLR_ACC | VEC_CMD_F16_DOT;
+            while ((_vec_cmd_stat & 1) != 0) {}
+            c[c_off + j] = f16_from_bits(_vec_acc);
+            j++;
+        }
+        a_off += k;
+        c_off += n;
+        r++;
+    }
+    vec_reset_strides();
+}

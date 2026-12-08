@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); **Track R.1, R.2 & R.3 COMPLETE** (`VectorEngine` SRAM-streaming DMA `0x0040–0x0047` + `lib/vec.a4` + `lib/vec_soft.a4` + Python/C99 `--enable-vec` + `make test-vec` `4/4` PASS: **`35.6×`** faster than `fp4x4` loop / **`797×`** faster than SW on 256-MAC dot!); next: **Track R.4** (Matrix support + 2D-Mesh Distributed GEMM)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
+> **Status:** Active — **Tracks Q.1–Q.3 & ALL OF TRACK R (R.1–R.4) COMPLETE!** (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt; `Fp4x4Accelerator` + native ACT4 `fp4`/`fp4x4` + `mlp_fp4.a4` + `VectorEngine` DMA + `lib/mat.a4` + 16-core `4×4` Mesh Cannon GEMM `gemm_fp4.a4` — ALL tests green!); next: **Track S** (`ThinServer` MR4OS Integration)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -113,10 +113,12 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - Added `--enable-vec` (`CAP_VEC = 0x1000`, MMIO `0x0040–0x0047`) to both `tools/mr4sim.py` and native C99 `tools/mr4sim_fast.c` (`tools/mr4sim_accel.py`).
     - Added `lib/vec.a4` (lean HW `VectorEngine` API + stride controls) and `lib/vec_soft.a4` (bit-exact software mirror for all 16 ops + arbitrary strides).
     - Verified `make test-vec` (`4/4` PASS): 57/57 words bit-exact across **Python == C99 == `lib/vec_soft.a4` == ROHD RTL**, and 256-MAC dot benchmark: **`~417` HW cyc** (`VectorEngine` DMA) vs **`14,849` cyc** (`Fp4x4` CPU loop = **`35.6×` faster!**) vs **`332,245` cyc** (pure SW = **`797×` faster!**).
-- [ ] **R.4 Matrix Support (`f16` & `fp4x4` Micro-Tensor-Core Tiles + Multi-Core GEMM)** *(Follows R.3 Vector Design)*
-  - **Why `fp4x4` + Matrix is a natural fit on MicroRISC4:** An entire **`4×4` `fp4` matrix** packs into just **4× 16-bit words (`4 × fp4x4`)** — matching MicroRISC4's 4-register width and enabling a 4×4×4 micro-GEMM (`64` MACs → `f16` accumulators or requantized `4 × fp4x4`) in just 16 `fp4x4_dot` ops!
-  - Design & add matrix primitives/library + optional ACT4 matrix syntax (`mat_mul`, `mat_vec`, `mat_transpose`, `mat_add`, `mat_scale`, `mat_quantize_f16_to_fp4x4`) for both `f16` and packed `fp4x4` tiles (hardware-accelerated via the R.1/R.3 dot/vector unit or optional small `4×4` systolic/GEMM co-processor block, with bit-exact software fallback).
-  - Build a **2D-Mesh Distributed GEMM Demo** (`gemm_fp4.a4` / `gemm_f16.a4`): systolic / Cannon-style tiled matrix multiply across a `4×4` (16-core ULX3S-85F) or `16×16` (256-core MR4 Node) mesh using `chan_east()`/`chan_south()`, benchmarking effective `GFLOP/s` (`f16`) and `TOPS` (`fp4x4`).
+- [x] **R.4 Matrix Support (`f16` & `fp4x4` Micro-Tensor-Core Tiles + Multi-Core 2D-Mesh GEMM)**
+  - Implemented `lib/mat.a4` (hardware `VectorEngine` DMA-accelerated with hoisted MMIO loops) and `lib/mat_soft.a4` (bit-exact software mirror):
+    - `4×4` packed `fp4x4` micro-tensor-core tiles (**4 words per `4×4` tile!**): `mat4_fp4_transpose`, `mat4_fp4_mul_f16`, `mat4_fp4_mul_acc_f16`, `mat4_fp4_mul_fp4`.
+    - General matrices: `mat_fp4_gemv`, `mat_fp4_gemm`, `mat_f16_to_fp4x4`, `mat_fp4x4_to_f16`, `mat_f16_add`, `mat_f16_scale`, zero-copy hardware-strided `mat_f16_transpose`, `mat_f16_gemv`, and zero-transpose hardware-strided `mat_f16_gemm`.
+  - Built live **16-Core `4×4` 2D-Mesh Distributed Cannon GEMM** (`mr4src/act4/apps/gemm_fp4.a4`, `16×16 × 16×16 = 4,096` MACs, 4-word `fp4x4` tiles shifting West & North across the mesh with hardware MBOX token-ring barrier).
+  - Verified `make test-mat` (`3/3` PASS): `60/60` matrix library words bit-exact (`Python == C99 == lib/mat_soft.a4`; `fp4x4` GEMM == strided `f16` GEMM; `25,055` cyc vs `542,000` cyc SW = `21.6×` speedup), **ALL `256/256` `f16` matrix outputs of 16-core Cannon GEMM bit-exact** (`Oracle == 1c == 16c Mesh`), projecting **`2.40 GOPS` (`fp4x4`) / `0.60 GFLOP/s` (`f16`)** on 16-core ULX3S-85F @ 75 MHz and **`1.54 TOPS` (`fp4x4`) / `384 GFLOP/s` (`f16`)** on a 256-core 7 nm MR4 Node @ 3.0 GHz!
 
 ---
 

@@ -1,0 +1,322 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/gemm_fp4.a4
+// 2D-Mesh Distributed Cannon's Algorithm Tiled GEMM (`16x16 x 16x16 = 4,096 MACs`)
+// (Phase 5 Track R.4 Showcase: 4x4 Micro-Tensor-Core Tiles + VectorEngine + Mesh)
+//
+// Each core (x, y) in a 4x4 (16-core) 2D Mesh holds:
+//   - A 4x4 `fp4x4` sub-tile of A  (just 4 16-bit words!)
+//   - A 4x4 `fp4x4` sub-tile of B^T (just 4 16-bit words!)
+//   - A 4x4 `f16` accumulator tile C_tile[16]
+//
+// In each of 4 Cannon rounds:
+//   1. All 16 cores simultaneously run a 4x4x4 micro-tensor GEMM (64 MACs/core
+//      = 1,024 MACs/round in parallel via VectorEngine `mat4_fp4_mul_acc_f16`!)
+//   2. Every core shifts its 4-word A-tile West and 4-word B^T-tile North over
+//      the 2D mesh (`chan_xy`) with a clean hardware MBOX token barrier.
+//   3. Core (0, 0) gathers all 256 `f16` outputs of C = A * B into 0x7A00..0x7AFF.
+//
+// Compile & Run (16-core 4x4 Mesh with HW VectorEngine):
+//   python3 tools/act4c.py -I lib mr4src/act4/apps/gemm_fp4.a4 -o build/gemm_fp4.asm
+//   python3 tools/mr4asm.py -I lib build/gemm_fp4.asm -o build/gemm_fp4.bin
+//   python3 tools/mr4sim.py --enable-vec --topology mesh --mesh-w 4 --mesh-h 4 build/gemm_fp4.bin
+// ==============================================================================
+
+import "csp.a4";
+import "mat.a4";
+
+u16 uart_tx @ 0x000F;
+
+// Full 16x16 A (row-major: 16 rows x 4 fp4x4 words = 64 words, 4x denser than f16!)
+// and 16x16 B^T (row-major: 16 columns of B x 4 fp4x4 words = 64 words).
+fp4x4 mat_a[64] = {
+    0x4321, 0xCBA9, 0x4321, 0xCBA9, 0x9432, 0x1CBA, 0x9432, 0x1CBA,
+    0xA943, 0x21CB, 0xA943, 0x21CB, 0xBA94, 0x321C, 0xBA94, 0x321C,
+    0xCBA9, 0x4321, 0xCBA9, 0x4321, 0x1CBA, 0x9432, 0x1CBA, 0x9432,
+    0x21CB, 0xA943, 0x21CB, 0xA943, 0x321C, 0xBA94, 0x321C, 0xBA94,
+    0x4321, 0xCBA9, 0x4321, 0xCBA9, 0x9432, 0x1CBA, 0x9432, 0x1CBA,
+    0xA943, 0x21CB, 0xA943, 0x21CB, 0xBA94, 0x321C, 0xBA94, 0x321C,
+    0xCBA9, 0x4321, 0xCBA9, 0x4321, 0x1CBA, 0x9432, 0x1CBA, 0x9432,
+    0x21CB, 0xA943, 0x21CB, 0xA943, 0x321C, 0xBA94, 0x321C, 0xBA94
+};
+fp4x4 mat_bt[64] = {
+    0xB2A4, 0xC3B9, 0x14CA, 0x291B, 0x14CA, 0x291B, 0x3A2C, 0x4B31,
+    0x3A2C, 0x4B31, 0x9C42, 0xA193, 0x9C42, 0xA193, 0xB2A4, 0xC3B9,
+    0xB2A4, 0xC3B9, 0x14CA, 0x291B, 0x14CA, 0x291B, 0x3A2C, 0x4B31,
+    0x3A2C, 0x4B31, 0x9C42, 0xA193, 0x9C42, 0xA193, 0xB2A4, 0xC3B9,
+    0xB2A4, 0xC3B9, 0x14CA, 0x291B, 0x14CA, 0x291B, 0x3A2C, 0x4B31,
+    0x3A2C, 0x4B31, 0x9C42, 0xA193, 0x9C42, 0xA193, 0xB2A4, 0xC3B9,
+    0xB2A4, 0xC3B9, 0x14CA, 0x291B, 0x14CA, 0x291B, 0x3A2C, 0x4B31,
+    0x3A2C, 0x4B31, 0x9C42, 0xA193, 0x9C42, 0xA193, 0xB2A4, 0xC3B9
+};
+
+// Core (0, 0) output matrix C[16x16] placed at 0x7A00..0x7AFF for verification!
+u16 out_c[256] @ 0x7A00;
+u16 out_ncores @ 0x7E00;
+u16 out_c00    @ 0x7E01;
+u16 out_c1515  @ 0x7E02;
+u16 out_trace  @ 0x7E03;
+u16 out_done   @ 0x7FFF;
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void put_hex4(u16 v) {
+    u16 sh = 12;
+    u16 d = 0;
+    while (true) {
+        d = (v >> sh) & 0x000F;
+        if (d < 10) { putc(48 + d); } else { putc(55 + d); }
+        if (sh == 0) { return; }
+        sh -= 4;
+    }
+}
+
+// Hardware MBOX token-ring barrier (never touches CHAN_RX data FIFOs!).
+// Guarantees ALL `n` cores reach this point before ANY core proceeds.
+void mesh_barrier(u16 id, u16 n) {
+    u16 tok = 0;
+    u16 i = 0;
+    if (n <= 1) { return; }
+    if (id == 0) {
+        send(mbox(1), 1);
+        select {
+            case tok = recv(CHAN_MBOX):
+                tok = 1;
+        }
+        i = 1;
+        while (i < n) {
+            send(mbox(i), 2);
+            i++;
+        }
+    } else {
+        select {
+            case tok = recv(CHAN_MBOX):
+                tok = 1;
+        }
+        if (id + 1 < n) {
+            send(mbox(id + 1), 1);
+        } else {
+            send(mbox(0), 1);
+        }
+        select {
+            case tok = recv(CHAN_MBOX):
+                tok = 2;
+        }
+    }
+}
+
+// Deterministic signed E2M1 nibble generator (avoids large magnitudes saturating f16):
+// codes from {+0.5(1), +1.0(2), +1.5(3), +2.0(4), -0.5(9), -1.0(A), -1.5(B), -2.0(C)}
+u16 gen_e2m1_nib(u16 v) {
+    u16 idx = v & 7;
+    if (idx < 4) {
+        return idx + 1;       // 1..4 (+0.5..+2.0)
+    }
+    return (idx - 4) + 9;     // 9..12 (-0.5..-2.0)
+}
+
+void init_matrices(void) {
+    u16 r = 0;
+    u16 kw = 0;
+    u16 w = 0;
+    u16 b0 = 0;
+    u16 b1 = 0;
+    u16 b2 = 0;
+    u16 b3 = 0;
+    u16 idx = 0;
+    while (r < 16) {
+        kw = 0;
+        while (kw < 4) {
+            idx = (r << 2) + kw;
+            b0 = gen_e2m1_nib(r + (kw << 2) + 0);
+            b1 = gen_e2m1_nib(r + (kw << 2) + 1);
+            b2 = gen_e2m1_nib(r + (kw << 2) + 2);
+            b3 = gen_e2m1_nib(r + (kw << 2) + 3);
+            w = b0 | (b1 << 4) | (b2 << 8) | (b3 << 12);
+            mat_a[idx] = fp4x4_from_bits(w);
+
+            b0 = gen_e2m1_nib((r << 1) + kw + 3);
+            b1 = gen_e2m1_nib((r << 1) + kw + 5);
+            b2 = gen_e2m1_nib((r << 1) + kw + 1);
+            b3 = gen_e2m1_nib((r << 1) + kw + 6);
+            w = b0 | (b1 << 4) | (b2 << 8) | (b3 << 12);
+            mat_bt[idx] = fp4x4_from_bits(w);
+            kw++;
+        }
+        r++;
+    }
+}
+
+void main(void) {
+    u16 id = csp_cpuid();
+    u16 n  = csp_num_cores();
+    u16 x  = mesh_x(id);
+    u16 y  = mesh_y(id);
+    u16 k0 = (x + y) & 3;
+
+    fp4x4 tile_a[4];
+    fp4x4 tile_bt[4];
+    fp4x4 next_buf[4];
+    f16   tile_c[16];
+
+    chan west_ch  = chan_xy((x + 3) & 3, y);
+    chan north_ch = chan_xy(x, (y + 3) & 3);
+    chan root_ch  = chan_xy(0, 0);
+
+    u16 i = 0;
+    u16 step = 0;
+    u16 cid = 0;
+    u16 cx = 0;
+    u16 cy = 0;
+    u16 r = 0;
+    u16 c = 0;
+    u16 tok = 0;
+    f16 trace = 0.0;
+    f16 diag[16];
+    f16 ones[16];
+
+    // 1-core fallback: run full 16x16 GEMM directly via mat_fp4_gemm
+    if (n <= 1) {
+        mat_fp4_gemm(out_c, mat_a, mat_bt, 16, 16, 4);
+        n = 1;
+    } else {
+        // Initial Cannon skew on 4x4 (16-core) 2D mesh:
+        // Core (x, y) loads A_tile(y, k0) and B^T_tile(x, k0) (4 words each!)
+        i = 0;
+        while (i < 4) {
+            tile_a[i]  = mat_a[(((y << 2) + i) << 2) + k0];
+            tile_bt[i] = mat_bt[(((x << 2) + i) << 2) + k0];
+            i++;
+        }
+        i = 0;
+        while (i < 16) {
+            tile_c[i] = 0.0;
+            i++;
+        }
+
+        // 4 Systolic Cannon Rounds (16 cores x 64 MACs = 1,024 MACs/round!)
+        step = 0;
+        while (step < 4) {
+            mat4_fp4_mul_acc_f16(tile_c, tile_a, tile_bt);
+
+            if (step < 3) {
+                // Phase A: shift 4-word A-tile West across mesh
+                mesh_barrier(id, n);
+                i = 0;
+                while (i < 4) {
+                    send(west_ch, fp4x4_bits(tile_a[i]));
+                    i++;
+                }
+                i = 0;
+                while (i < 4) {
+                    next_buf[i] = fp4x4_from_bits(recv(CHAN_RX));
+                    i++;
+                }
+                i = 0;
+                while (i < 4) {
+                    tile_a[i] = next_buf[i];
+                    i++;
+                }
+
+                // Phase B: shift 4-word B^T-tile North across mesh
+                mesh_barrier(id, n);
+                i = 0;
+                while (i < 4) {
+                    send(north_ch, fp4x4_bits(tile_bt[i]));
+                    i++;
+                }
+                i = 0;
+                while (i < 4) {
+                    next_buf[i] = fp4x4_from_bits(recv(CHAN_RX));
+                    i++;
+                }
+                i = 0;
+                while (i < 4) {
+                    tile_bt[i] = next_buf[i];
+                    i++;
+                }
+            }
+            step++;
+        }
+
+        // Final Gather: Core (0, 0) collects all 16 cores' 4x4 C_tiles (256 f16s)
+        mesh_barrier(id, n);
+        if (id == 0) {
+            r = 0;
+            while (r < 4) {
+                c = 0;
+                while (c < 4) {
+                    out_c[(r << 4) + c] = f16_bits(tile_c[(r << 2) + c]);
+                    c++;
+                }
+                r++;
+            }
+            cid = 1;
+            while (cid < n) {
+                send(mbox(cid), 3);
+                cx = mesh_x(cid);
+                cy = mesh_y(cid);
+                r = 0;
+                while (r < 4) {
+                    c = 0;
+                    while (c < 4) {
+                        out_c[(((cy << 2) + r) << 4) + (cx << 2) + c] = recv(CHAN_RX);
+                        c++;
+                    }
+                    r++;
+                }
+                cid++;
+            }
+        } else {
+            select {
+                case tok = recv(CHAN_MBOX):
+                    tok = 3;
+            }
+            i = 0;
+            while (i < 16) {
+                send(root_ch, f16_bits(tile_c[i]));
+                i++;
+            }
+            while (true) {}
+        }
+    }
+
+    // Core 0 computes matrix trace via VectorEngine strided dot (stride=17 on diagonal!)
+    i = 0;
+    while (i < 16) {
+        diag[i] = f16_from_bits(out_c[(i << 4) + i]);
+        ones[i] = 1.0;
+        i++;
+    }
+    vec_reset_strides();
+    trace = vec_f16_dot(diag, ones, 16);
+
+    out_ncores = n;
+    out_c00    = out_c[0];
+    out_c1515  = out_c[255];
+    out_trace  = f16_bits(trace);
+
+    puts("GEMM_FP4 16x16 MESH=4x4 MACS=4096 C00=");
+    put_hex4(out_c00);
+    puts(" C1515=");
+    put_hex4(out_c1515);
+    puts(" TRACE=");
+    put_hex4(out_trace);
+    puts("\r\n");
+
+    out_done = 0xCAFE;
+    while (true) {}
+}

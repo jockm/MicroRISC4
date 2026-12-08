@@ -1,0 +1,159 @@
+// ==============================================================================
+// FILE: lib/mat_soft.a4
+// Bit-Exact Software Fallback Mirror of lib/mat.a4 (Phase 5 Track R.4)
+//
+// Runs all 4x4 packed fp4x4 micro-tensor-core tile ops and general fp4x4/f16
+// matrix operations bit-for-bit identically on cores without VectorEngine DMA.
+// ==============================================================================
+
+import "vec_soft.a4";
+
+void mat_soft_4_fp4_transpose(fp4x4 *dst, fp4x4 *src) {
+    u16 r0 = fp4x4_bits(src[0]);
+    u16 r1 = fp4x4_bits(src[1]);
+    u16 r2 = fp4x4_bits(src[2]);
+    u16 r3 = fp4x4_bits(src[3]);
+    u16 c = 0;
+    u16 sh = 0;
+    u16 col = 0;
+    while (c < 4) {
+        sh = c << 2;
+        col = ((r0 >> sh) & 0x000F)
+            | (((r1 >> sh) & 0x000F) << 4)
+            | (((r2 >> sh) & 0x000F) << 8)
+            | (((r3 >> sh) & 0x000F) << 12);
+        dst[c] = fp4x4_from_bits(col);
+        c++;
+    }
+}
+
+void mat_soft_4_fp4_mul_acc_f16(f16 *c, fp4x4 *a, fp4x4 *bt) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 idx = 0;
+    vec_soft_reset_strides();
+    while (r < 4) {
+        j = 0;
+        while (j < 4) {
+            idx = (r << 2) + j;
+            c[idx] = vec_soft_fp4_dot_acc(&a[r], &bt[j], 1, c[idx]);
+            j++;
+        }
+        r++;
+    }
+}
+
+void mat_soft_4_fp4_mul_f16(f16 *c, fp4x4 *a, fp4x4 *bt) {
+    u16 r = 0;
+    u16 j = 0;
+    vec_soft_reset_strides();
+    while (r < 4) {
+        j = 0;
+        while (j < 4) {
+            c[(r << 2) + j] = vec_soft_fp4_dot(&a[r], &bt[j], 1);
+            j++;
+        }
+        r++;
+    }
+}
+
+void mat_soft_4_fp4_mul_fp4(fp4x4 *c, fp4x4 *a, fp4x4 *bt) {
+    f16 tmp[16];
+    mat_soft_4_fp4_mul_f16(tmp, a, bt);
+    vec_soft_reset_strides();
+    vec_soft_f16_quant_fp4(c, tmp, 4);
+}
+
+void mat_soft_fp4_gemv(f16 *y, fp4x4 *a, fp4x4 *x, u16 rows, u16 col_words) {
+    u16 r = 0;
+    u16 off = 0;
+    vec_soft_reset_strides();
+    while (r < rows) {
+        y[r] = vec_soft_fp4_dot(&a[off], x, col_words);
+        off += col_words;
+        r++;
+    }
+}
+
+void mat_soft_fp4_gemm(f16 *c, fp4x4 *a, fp4x4 *bt, u16 m, u16 n, u16 k_words) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 a_off = 0;
+    u16 b_off = 0;
+    u16 c_off = 0;
+    vec_soft_reset_strides();
+    while (r < m) {
+        b_off = 0;
+        j = 0;
+        while (j < n) {
+            c[c_off + j] = vec_soft_fp4_dot(&a[a_off], &bt[b_off], k_words);
+            b_off += k_words;
+            j++;
+        }
+        a_off += k_words;
+        c_off += n;
+        r++;
+    }
+}
+
+void mat_soft_f16_to_fp4x4(fp4x4 *dst, f16 *src, u16 rows, u16 col_words) {
+    vec_soft_reset_strides();
+    vec_soft_f16_quant_fp4(dst, src, rows * col_words);
+}
+
+void mat_soft_fp4x4_to_f16(f16 *dst, fp4x4 *src, u16 rows, u16 col_words) {
+    vec_soft_reset_strides();
+    vec_soft_fp4_dequant_f16(dst, src, rows * col_words);
+}
+
+void mat_soft_f16_add(f16 *dst, f16 *a, f16 *b, u16 rows, u16 cols) {
+    vec_soft_reset_strides();
+    vec_soft_f16_add(dst, a, b, rows * cols);
+}
+
+void mat_soft_f16_scale(f16 *dst, f16 *a, f16 scale, u16 rows, u16 cols) {
+    vec_soft_reset_strides();
+    vec_soft_f16_scale(dst, a, scale, rows * cols);
+}
+
+void mat_soft_f16_transpose(f16 *dst, f16 *src, u16 rows, u16 cols) {
+    u16 j = 0;
+    u16 dst_off = 0;
+    vec_soft_set_strides(cols, 0, 1);
+    while (j < cols) {
+        vec_soft_f16_scale(&dst[dst_off], &src[j], 1.0, rows);
+        dst_off += rows;
+        j++;
+    }
+    vec_soft_reset_strides();
+}
+
+void mat_soft_f16_gemv(f16 *y, f16 *a, f16 *x, u16 rows, u16 cols) {
+    u16 r = 0;
+    u16 off = 0;
+    vec_soft_reset_strides();
+    while (r < rows) {
+        y[r] = vec_soft_f16_dot(&a[off], x, cols);
+        off += cols;
+        r++;
+    }
+}
+
+void mat_soft_f16_gemm(f16 *c, f16 *a, f16 *b, u16 m, u16 n, u16 k) {
+    u16 r = 0;
+    u16 j = 0;
+    u16 a_off = 0;
+    u16 c_off = 0;
+    vec_soft_set_strides(1, n, 1);
+    while (r < m) {
+        j = 0;
+        while (j < n) {
+            c[c_off + j] = vec_soft_f16_dot(&a[a_off], &b[j], k);
+            j++;
+        }
+        a_off += k;
+        c_off += n;
+        r++;
+    }
+    vec_soft_reset_strides();
+}

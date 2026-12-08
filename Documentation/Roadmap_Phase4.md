@@ -194,12 +194,11 @@ Before diving into RTL changes, our Phase 3 STA logs tell us **exactly** why eac
   - Freeze the tapeout candidate RTL + ORFS configs (Tiny Tapeout `2×2` `sky130hd` / `3×2` `ihp-sg13g2` QSPI-XIP tile AND/OR IHP SG13G2 `mr4_quad_top_sram` 4-tile hard-SRAM chip):
     - Run full KLayout/Magic DRC, LVS (`netgen`), antenna checks, and SDF back-annotated post-route Gate-Level Simulation (worst-case slow/fast corner timing checks!).
     - Package reproducible tapeout artifacts (`GDSII`, `LEF`, `SPEF`, pinout datasheet, board-bringup `tiny_boot.asm` / test vectors, and host bring-up script) under a tagged `tapeout/` release directory.
-- [x] **N.2 Automated Live-FPGA Soak & Regression Harness (`ULX3S-85F` & `Colorlight 5A-75B`)**
-  - Created `tools/hw_soak.py` + `make hw-soak-selftest`: connects over FTDI/ESP-Prog UART to an already-programmed live board (never auto-programs!) and runs multi-hour scripted soak suites (`--suite mr4os`, `--suite sdram`, `--suite mesh`) with JSON summary + live fault trapping:
-    - `mr4os`: full FAT32 `mkdir`/`write`/`append`/`cp`/`rm`/`rmdir` + `!XI` edit & `:wq` + `!CAT` + `!ACT4C` + `!ASM` + execute compiled `.PRG` + `ps` endurance loop,
-    - `sdram`: SDRAM memory march + cache coherency stream monitor with immediate mismatch trapping,
-    - `mesh`: 48/56-core ring & 2D mesh packet integrity counter targeting `>= 10^8` zero-error packets.
-  - Verified `make hw-soak-selftest` (**4/4 PASS** via real accelerated C99 MR4OS simulator + SDRAM/mesh stream & fault-injection checks).
+- [ ] **N.2 Automated Live-FPGA Soak & Regression Harness (`ULX3S-85F` & `Colorlight 5A-75B`)**
+  - Create a scripted serial harness (`tools/hw_soak.py`) that connects over FTDI/ESP-Prog UART to an already-programmed live board (never auto-programming without explicit user invocation!) and runs automated multi-hour soak tests:
+    - SDRAM memory march + cache coherency stress,
+    - 16-core MR4OS FAT32 read/write/unlink/spawn/kill + `xi` + `ASM.PRG` + `ACT4C.PRG` endurance test,
+    - 48/56-core ring & 2D mesh packet integrity counter (targeting `> 10^8` zero-error packets).
 
 ---
 

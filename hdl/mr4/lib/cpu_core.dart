@@ -675,8 +675,21 @@ class CpuCore extends Module {
     final ex2PSumQ = use8Stage ? Logic(name: 'ex2_p_sum_q', width: 16) : null;
     final ex2PSumInvQ =
         use8Stage ? Logic(name: 'ex2_p_sum_inv_q', width: 16) : null;
-    final ex2FastDataQ =
-        use8Stage ? Logic(name: 'ex2_fast_data_q', width: 16) : null;
+    // Phase 5 Q.1i: Carry zero-effL/effR constant/imm word + decoded fast-ALU
+    // selects into EX2 so shift/rot/bitwise/push8 execute from pure FFs
+    // (ex2_eff_r_q / ex2_eff_l_q) with zero ex_fwd_r_q/ex_fwd_l_q fanout in EX1!
+    final ex2ConstOrImmQ =
+        use8Stage ? Logic(name: 'ex2_const_imm_q', width: 16) : null;
+    final ex2ShadowLQ = (use8Stage && config.enableShadowRegs)
+        ? Logic(name: 'ex2_shadow_l_q', width: 16)
+        : null;
+    final ex2IsShiftQ = use8Stage ? Logic(name: 'ex2_is_shift_q') : null;
+    final ex2IsRotQ = use8Stage ? Logic(name: 'ex2_is_rot_q') : null;
+    final ex2IsBitwiseQ = use8Stage ? Logic(name: 'ex2_is_bitwise_q') : null;
+    final ex2IsPush8Q = use8Stage ? Logic(name: 'ex2_is_push8_q') : null;
+    final ex2IsLdRegQ = use8Stage ? Logic(name: 'ex2_is_ld_reg_q') : null;
+    final ex2BitwiseOpQ =
+        use8Stage ? Logic(name: 'ex2_bitwise_op_q', width: 2) : null;
     final ex2WbEnQ = use8Stage ? Logic(name: 'ex2_wb_en_q') : null;
     final ex2WbIdxQ = use8Stage ? Logic(name: 'ex2_wb_idx_q', width: 2) : null;
     final ex2DestMaskQ =
@@ -969,6 +982,9 @@ class CpuCore extends Module {
     }
 
     // Fast (non-adder) EX results computed in parallel with 16-bit adder
+    //   - 4/5/7-stage: evaluated in EX from forwarded effL / effR
+    //   - 8-stage (Phase 5 Q.1i): evaluated in EX2 from pure FFs (ex2EffLQ / ex2EffRQ),
+    //     removing shift/rot/bitwise/mux depth from EX1 (0 extra cycles!).
     final isExLdReg = exOpQ.eq(Const(MicroRISC4Constants.opLdReg, width: 4));
     final isExLdImm4 = exOpQ.eq(Const(MicroRISC4Constants.opLdImm4, width: 4));
     final isExOr = exOpQ.eq(Const(MicroRISC4Constants.opOr, width: 4));
@@ -978,51 +994,89 @@ class CpuCore extends Module {
     final isExRotIncDec =
         exOpQ.eq(Const(MicroRISC4Constants.opRotIncDec, width: 4));
 
-    final shiftRes = mux(
-      exRrQ[1],
+    final exConstOrImm = mux(
+      exIsPush8Q & (~exIllegalSlot1Q),
+      [Const(0, width: 8), exImm8Q].swizzle(),
       mux(
-        exRrQ[0],
-        config.enableShadowRegs ? effShadowL : effL,
-        asr1(effL),
-      ),
-      mux(
-        exRrQ[0],
-        [Const(0, width: 1), effL.slice(15, 1)].swizzle(),
-        [effL.slice(14, 0), Const(0, width: 1)].swizzle(),
-      ),
-    );
-    final rotRes = mux(exRrQ[0], rotr1(effL), rotl1(effL));
-    final bitwiseRes = mux(
-      exOpQ[1],
-      effR & effL,
-      mux(exOpQ[0], effR ^ effL, effR | effL),
-    );
-    final immOrPushOrLink = mux(
-      isExLdImm4,
-      [Const(0, width: 12), exImm4Q].swizzle(),
-      mux(
-        exIsPush8Q,
-        [effL.slice(7, 0), exImm8Q].swizzle(),
-        mux(isExLdReg, effL, exPcPlus1Q),
-      ),
-    );
-    final exFastData = mux(
-      exIllegalSlot1Q,
-      exPcPlus1Q,
-      mux(
-        isExShift,
-        shiftRes,
-        mux(
-          isExRotIncDec,
-          rotRes,
-          mux(isExOr | isExXor | isExAnd, bitwiseRes, immOrPushOrLink),
-        ),
+        isExLdImm4 & (~exIllegalSlot1Q),
+        [Const(0, width: 12), exImm4Q].swizzle(),
+        exPcPlus1Q,
       ),
     );
 
+    final fastEffL = use8Stage ? ex2EffLQ! : effL;
+    final fastEffR = use8Stage ? ex2EffRQ! : effR;
+    final fastShadowL = config.enableShadowRegs
+        ? (use8Stage ? ex2ShadowLQ! : effShadowL)
+        : fastEffL;
+    final fastRr = use8Stage ? ex2RrQ! : exRrQ;
+    final fastBitwiseOp = use8Stage ? ex2BitwiseOpQ! : exOpQ.slice(1, 0);
+
+    final shiftRes = mux(
+      fastRr[1],
+      mux(
+        fastRr[0],
+        fastShadowL,
+        asr1(fastEffL),
+      ),
+      mux(
+        fastRr[0],
+        [Const(0, width: 1), fastEffL.slice(15, 1)].swizzle(),
+        [fastEffL.slice(14, 0), Const(0, width: 1)].swizzle(),
+      ),
+    );
+    final rotRes = mux(fastRr[0], rotr1(fastEffL), rotl1(fastEffL));
+    final bitwiseRes = mux(
+      fastBitwiseOp[1],
+      fastEffR & fastEffL,
+      mux(fastBitwiseOp[0], fastEffR ^ fastEffL, fastEffR | fastEffL),
+    );
+    final stageFastData = use8Stage
+        ? mux(
+            ex2IsShiftQ!,
+            shiftRes,
+            mux(
+              ex2IsRotQ!,
+              rotRes,
+              mux(
+                ex2IsBitwiseQ!,
+                bitwiseRes,
+                mux(
+                  ex2IsPush8Q!,
+                  [fastEffL.slice(7, 0), ex2ConstOrImmQ!.slice(7, 0)].swizzle(),
+                  mux(ex2IsLdRegQ!, fastEffL, ex2ConstOrImmQ),
+                ),
+              ),
+            ),
+          )
+        : mux(
+            exIllegalSlot1Q,
+            exPcPlus1Q,
+            mux(
+              isExShift,
+              shiftRes,
+              mux(
+                isExRotIncDec,
+                rotRes,
+                mux(
+                  isExOr | isExXor | isExAnd,
+                  bitwiseRes,
+                  mux(
+                    isExLdImm4,
+                    [Const(0, width: 12), exImm4Q].swizzle(),
+                    mux(
+                      exIsPush8Q,
+                      [fastEffL.slice(7, 0), exImm8Q].swizzle(),
+                      mux(isExLdReg, fastEffL, exPcPlus1Q),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
     // Late-select Stage-4 (M) result: arithRes passes through strictly ONE 2:1 mux!
     final crossTrapClobbersR0 = hasEpc ? Const(0) : crossTrapTake;
-    final stageFastData = use8Stage ? ex2FastDataQ! : exFastData;
     final stageIsArith = use8Stage ? ex2IsArithQ! : exIsArithQ;
     final stageWbEn = use8Stage ? ex2WbEnQ! : exWbEnQ;
     final stageWbIdx = use8Stage ? ex2WbIdxQ! : exWbIdxQ;
@@ -1710,7 +1764,14 @@ class CpuCore extends Module {
       ex2P1Q!.put(0);
       ex2PSumQ!.put(0);
       ex2PSumInvQ!.put(0);
-      ex2FastDataQ!.put(0);
+      ex2ConstOrImmQ!.put(0);
+      if (config.enableShadowRegs) ex2ShadowLQ!.put(0);
+      ex2IsShiftQ!.put(0);
+      ex2IsRotQ!.put(0);
+      ex2IsBitwiseQ!.put(0);
+      ex2IsPush8Q!.put(0);
+      ex2IsLdRegQ!.put(0);
+      ex2BitwiseOpQ!.put(0);
       ex2EffRQ!.put(0);
       ex2EffLQ!.put(0);
       if (hasEpc) ex2PcPlus1Q!.put(0);
@@ -1726,7 +1787,14 @@ class CpuCore extends Module {
           ex2P1Q < ksHalf1.p1,
           ex2PSumQ < ksHalf1.pSum,
           ex2PSumInvQ < ksHalf1.pSumInv,
-          ex2FastDataQ < exFastData,
+          ex2ConstOrImmQ < exConstOrImm,
+          if (config.enableShadowRegs) ex2ShadowLQ! < effShadowL,
+          ex2IsShiftQ < ((~exIllegalSlot1Q) & isExShift),
+          ex2IsRotQ < ((~exIllegalSlot1Q) & isExRotIncDec),
+          ex2IsBitwiseQ < ((~exIllegalSlot1Q) & (isExOr | isExXor | isExAnd)),
+          ex2IsPush8Q < ((~exIllegalSlot1Q) & exIsPush8Q),
+          ex2IsLdRegQ < ((~exIllegalSlot1Q) & isExLdReg),
+          ex2BitwiseOpQ < exOpQ.slice(1, 0),
           ex2EffRQ < effR,
           ex2EffLQ < effL,
           if (hasEpc) ex2PcPlus1Q! < exPcPlus1Q,

@@ -373,11 +373,12 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     }
 
     final bWriteSram = portBEn & portBWe;
-    final l0EntryHits = [
-      for (var i = 0; i < l0Lines; i++)
-        l0Valid[i] & l0Tag[i].eq(aL0Tag),
-    ];
-    final aL0HitRaw = _muxTree(aL0Idx, l0EntryHits);
+    // Phase 5 Q.1: Select the single indexed L0 valid + tag first so
+    // `port_a_addr[10:4]` drives strictly ONE 7-bit comparator (instead of
+    // 16 parallel comparators, slashing port_a_addr fanout on 7 nm!).
+    final selL0Valid = _muxTree(aL0Idx, l0Valid);
+    final selL0Tag = _muxTree(aL0Idx, l0Tag);
+    final aL0HitRaw = selL0Valid & selL0Tag.eq(aL0Tag);
     // Suppress L0 hit on any SRAM write cycle (zero bL0Idx==aL0Idx compare on port_a_stall!)
     final aL0HitSafe = aL0HitRaw & (~bWriteSram);
 

@@ -762,7 +762,7 @@ generate-asic: setup | $(ASIC_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -839,7 +839,7 @@ generate-asic-tile: setup | $(ASIC_TILE_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -1056,7 +1056,7 @@ generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
@@ -1193,7 +1193,7 @@ generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
 		$(if $(filter 1,$(ASIC_ENABLE_MATH)),--enable-math,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
@@ -1336,7 +1336,7 @@ generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
@@ -1401,7 +1401,7 @@ generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		--num-tiles 4 \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
@@ -1502,7 +1502,7 @@ generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
 		$(if $(filter 1,$(ASIC_MESH_PIPELINE_ROUTER)),--pipeline-router,) \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
-		$(if $(filter 5 7,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_MESH_TOP)"

@@ -95,7 +95,8 @@ class CpuConfig {
   bool get hasPrefixAdder =>
       usePrefixAdder ?? (memoryTarget != MemoryTarget.fpgaEcp5);
   bool get use5Stage => enable5Stage || pipelineDepth >= 5;
-  bool get use7Stage => pipelineDepth == 7;
+  bool get use7Stage => pipelineDepth >= 7;
+  bool get use8Stage => pipelineDepth == 8;
 
   /// Read-only CPU_VER (0x001B): {major[7:0], minor[7:0]}.
   int get cpuVersionWord =>

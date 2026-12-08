@@ -35,6 +35,7 @@ abstract class MicroRISC4Constants {
   static const int capSdramCache   = 1 << 9;  // 0x0200: External SDRAM I/D Cache subsystem
   static const int capPipelined    = 1 << 10; // 0x0400: 4-stage pipelined CpuCore
   static const int capFp4          = 1 << 11; // 0x0800: OCP MXFP4 (E2M1) fp4x4 SIMD & dot-product unit @ 0x0038-0x003C
+  static const int capVec          = 1 << 12; // 0x1000: SRAM-Streaming Vector Engine (fp4x4 & f16 DMA) @ 0x0040-0x0047
 
   // Lean Direct-Addressed NoC Ring & Doorbell MMIO Registers (0x0020-0x002A)
   static const int addrNocTxData    = 0x0020; // W: send 16-bit DATA word to dstCore
@@ -64,6 +65,16 @@ abstract class MicroRISC4Constants {
   static const int addrFp4CmdStat   = 0x003A; // W: {lane[1:0]@5:4, cmd[3:0]}; R: {15'b0, busy}
   static const int addrFp4Res       = 0x003B; // R:   16-bit result (fp4x4, scalar fp4, or f16)
   static const int addrFp4Acc       = 0x003C; // R/W: Running IEEE-754 f16 accumulator for DOT_ACC
+
+  // SRAM-Streaming Vector Engine MMIO (0x0040-0x0047, CPU_CAPS.b12)
+  static const int addrVecDst       = 0x0040; // R/W: Destination SRAM word address
+  static const int addrVecSrcA      = 0x0041; // R/W: Source A SRAM word address
+  static const int addrVecSrcB      = 0x0042; // R/W: Source B SRAM word address (or scalar)
+  static const int addrVecLen       = 0x0043; // R/W: Vector length in words (0 = no-op)
+  static const int addrVecCmdStat   = 0x0044; // W: {clr_acc@15, cmd[3:0]}; R: {15'b0, busy}
+  static const int addrVecAcc       = 0x0045; // R/W: IEEE-754 f16 accumulator (DOT result/bias)
+  static const int addrVecStride    = 0x0046; // R/W: {stride_b[7:0], stride_a[7:0]} (reset 0x0101)
+  static const int addrVecDstStride = 0x0047; // R/W: Destination stride[7:0] (reset 0x0001)
 
   // Primary Opcodes (Bits [7:4])
   static const int opLdReg      = 0x0;

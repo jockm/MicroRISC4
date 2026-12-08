@@ -160,14 +160,14 @@ class Fp4x4Accelerator extends Module {
     for (var k = 0; k < 4; k++) {
       final a4 = lanesA[k];
       final b4 = lanesB[k];
-      addLanes.add(_fp4AddSubLane(a4, b4, sub: false));
-      subLanes.add(_fp4AddSubLane(a4, b4, sub: true));
-      mulLanes.add(_fp4MulLane(a4, b4));
-      minLanes.add(_fp4MinMaxLane(a4, b4, isMax: false));
-      maxLanes.add(_fp4MinMaxLane(a4, b4, isMax: true));
+      addLanes.add(fp4AddSubLane(a4, b4, sub: false));
+      subLanes.add(fp4AddSubLane(a4, b4, sub: true));
+      mulLanes.add(fp4MulLane(a4, b4));
+      minLanes.add(fp4MinMaxLane(a4, b4, isMax: false));
+      maxLanes.add(fp4MinMaxLane(a4, b4, isMax: true));
       absLanes.add([Const(0, width: 1), a4.slice(2, 0)].swizzle());
       negLanes.add([~a4[3], a4.slice(2, 0)].swizzle());
-      prodSigned.add(_fp4ProdSigned11(a4, b4));
+      prodSigned.add(fp4ProdSigned11(a4, b4));
     }
 
     final resAdd = [addLanes[3], addLanes[2], addLanes[1], addLanes[0]].swizzle();
@@ -182,10 +182,10 @@ class Fp4x4Accelerator extends Module {
     final sum01 = prodSigned[0] + prodSigned[1];
     final sum23 = prodSigned[2] + prodSigned[3];
     final dot4Signed = sum01 + sum23; // 11-bit two's complement in [-576, +576]
-    final resDotF16 = _dot4Signed11ToF16(dot4Signed);
+    final resDotF16 = dot4Signed11ToF16(dot4Signed);
 
     // Quantize f16(regA) -> 4-bit E2M1 (exact RNE, saturating)
-    final quantNib = _f16ToFp4(regA);
+    final quantNib = f16ToFp4(regA);
     final resF16ToFp4 = [Const(0, width: 12), quantNib].swizzle();
 
     // Dynamic lane extract from regA using regB[1:0]
@@ -195,7 +195,7 @@ class Fp4x4Accelerator extends Module {
       mux(regB[0], lanesA[1], lanesA[0]),
     );
     final resExtract = [Const(0, width: 12), selLaneNib].swizzle();
-    final resFp4ToF16 = _fp4ToF16(selLaneNib);
+    final resFp4ToF16 = fp4ToF16(selLaneNib);
 
     // Pack quantized f16(regA) into lane wdata[5:4] of regRes
     final packLane = wdata.slice(5, 4);
@@ -209,7 +209,7 @@ class Fp4x4Accelerator extends Module {
     // =========================================================================
     // 2. Stage-2 IEEE-754 Binary16 RNE Adder for `DOT_ACC` (regAcc + dotTmpQ)
     // =========================================================================
-    final accAddResult = _f16AddRne(regAcc, dotTmpQ);
+    final accAddResult = f16AddRne(regAcc, dotTmpQ);
 
     // =========================================================================
     // 3. Sequential State & MMIO Control
@@ -317,7 +317,7 @@ class Fp4x4Accelerator extends Module {
     return _lutTree(mag5, table, 3);
   }
 
-  static Logic _fp4AddSubLane(Logic a4, Logic b4, {required bool sub}) {
+  static Logic fp4AddSubLane(Logic a4, Logic b4, {required bool sub}) {
     final sa = a4[3];
     final sb = sub ? ~b4[3] : b4[3];
     final ma = _decodeE2m1Mag2(a4.slice(2, 0));
@@ -340,7 +340,7 @@ class Fp4x4Accelerator extends Module {
     return [resSign, _quantizeMag2Rne(resMag5)].swizzle();
   }
 
-  static Logic _fp4MulLane(Logic a4, Logic b4) {
+  static Logic fp4MulLane(Logic a4, Logic b4) {
     final resSign = a4[3] ^ b4[3];
     final idx6 = [a4.slice(2, 0), b4.slice(2, 0)].swizzle();
     final table = List<int>.generate(64, (idx) {
@@ -351,7 +351,7 @@ class Fp4x4Accelerator extends Module {
     return [resSign, _lutTree(idx6, table, 3)].swizzle();
   }
 
-  static Logic _fp4MinMaxLane(Logic a4, Logic b4, {required bool isMax}) {
+  static Logic fp4MinMaxLane(Logic a4, Logic b4, {required bool isMax}) {
     final sa = a4[3];
     final sb = b4[3];
     final ma = a4.slice(2, 0);
@@ -363,7 +363,7 @@ class Fp4x4Accelerator extends Module {
     return isMax ? mux(aLtB, b4, a4) : mux(aLtB, a4, b4);
   }
 
-  static Logic _fp4ProdSigned11(Logic a4, Logic b4) {
+  static Logic fp4ProdSigned11(Logic a4, Logic b4) {
     final prodSign = a4[3] ^ b4[3];
     final idx6 = [a4.slice(2, 0), b4.slice(2, 0)].swizzle();
     final magTable = List<int>.generate(64, (idx) {
@@ -377,12 +377,12 @@ class Fp4x4Accelerator extends Module {
     return mux(prodSign, neg11, pos11);
   }
 
-  static Logic _fp4ToF16(Logic a4) {
+  static Logic fp4ToF16(Logic a4) {
     final posF16 = _lutTree(a4.slice(2, 0), e2m1F16PosTable, 16);
     return [a4[3], posF16.slice(14, 0)].swizzle();
   }
 
-  static Logic _f16ToFp4(Logic f16) {
+  static Logic f16ToFp4(Logic f16) {
     final sign = f16[15];
     final abs15 = f16.slice(14, 0);
     final isNan = abs15.gt(Const(0x7C00, width: 15));
@@ -424,7 +424,7 @@ class Fp4x4Accelerator extends Module {
 
   /// Exact conversion of 11-bit signed quarter-integer (`[-576, +576]`) to
   /// IEEE-754 binary16 (100% lossless — zero rounding error!).
-  static Logic _dot4Signed11ToF16(Logic dot11) {
+  static Logic dot4Signed11ToF16(Logic dot11) {
     final sign = dot11[10];
     final neg11 = (~dot11) + Const(1, width: 11);
     final abs10 = mux(sign, neg11, dot11).slice(9, 0); // 0..576
@@ -453,7 +453,7 @@ class Fp4x4Accelerator extends Module {
   // ===========================================================================
   // Pure Combinational IEEE-754 Binary16 RNE Adder (Stage 2 of DOT_ACC)
   // ===========================================================================
-  static Logic _f16AddRne(Logic a, Logic b) {
+  static Logic f16AddRne(Logic a, Logic b) {
     final sa = a[15];
     final sb = b[15];
     final ea = a.slice(14, 10);

@@ -130,6 +130,7 @@ class Mr4Tile extends Module {
       enableMathAccel: baseCfg.enableMathAccel,
       enableFpu: baseCfg.enableFpu,
       enableFp4: baseCfg.enableFp4,
+      enableVec: baseCfg.enableVec,
       enableSpi: false,
       enableNoc: true,
       enableSdramCache: false,

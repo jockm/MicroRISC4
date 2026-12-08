@@ -17,6 +17,7 @@ class CpuConfig {
   final bool enableMathAccel;
   final bool enableFpu;
   final bool enableFp4;
+  final bool enableVec;
   final bool enableSpi;
   final bool enableNoc;
   final bool enableSdramCache;
@@ -59,6 +60,7 @@ class CpuConfig {
     this.enableMathAccel = false,
     this.enableFpu = false,
     this.enableFp4 = false,
+    this.enableVec = false,
     this.enableSpi = false,
     this.enableNoc = false,
     this.enableSdramCache = false,
@@ -117,7 +119,8 @@ class CpuConfig {
       (hasEpc ? MicroRISC4Constants.capEpcEret : 0) |
       (enableSdramCache ? MicroRISC4Constants.capSdramCache : 0) |
       (isPipelined ? MicroRISC4Constants.capPipelined : 0) |
-      (enableFp4 ? MicroRISC4Constants.capFp4 : 0);
+      (enableFp4 ? MicroRISC4Constants.capFp4 : 0) |
+      (enableVec ? MicroRISC4Constants.capVec : 0);
 
   /// Read-only CPU_CAPS2 (0x001D): expansion capability word (reserved).
   int get cpuCaps2Word => cpuCaps2 & 0xFFFF;

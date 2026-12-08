@@ -119,6 +119,7 @@ class Mr4TinyTop extends Module {
       enableMathAccel: false,
       enableFpu: false,
       enableFp4: false,
+      enableVec: false,
       enableSpi: false,
       enableNoc: false,
       enableSdramCache: true, // Routes all addresses >= 0x0200 to QSPI

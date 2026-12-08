@@ -10,6 +10,7 @@ import 'constants.dart';
 import 'cpu_config.dart';
 import 'fpu16_accelerator.dart';
 import 'fp4x4_accelerator.dart';
+import 'vector_engine.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
 import 'prefix_adder.dart';
@@ -299,6 +300,36 @@ class CpuCore extends Module {
     final isFp4Match =
         (config.enableFp4 && fp4Match != null) ? fp4Match : Const(0);
 
+    // SRAM-Streaming Vector Engine Conditional Instantiation (0x0040-0x0047)
+    Logic? vecRdata;
+    Logic? vecMatch;
+    Logic? vecDmaEn;
+    Logic? vecDmaWe;
+    Logic? vecDmaAddr;
+    Logic? vecDmaWdata;
+    final vecDmaGrantSig = config.enableVec ? Logic(name: 'vec_dma_grant') : null;
+    if (config.enableVec) {
+      final vecUnit = VectorEngine(
+        clk: clk,
+        rstN: rstN,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+        dmaGrant: vecDmaGrantSig!,
+        dmaRdata: portBRdata,
+        memReadLatency: config.memReadLatency,
+      );
+      vecRdata = vecUnit.rdata;
+      vecMatch = vecUnit.match;
+      vecDmaEn = vecUnit.dmaEn;
+      vecDmaWe = vecUnit.dmaWe;
+      vecDmaAddr = vecUnit.dmaAddr;
+      vecDmaWdata = vecUnit.dmaWdata;
+    }
+    final isVecMatch =
+        (config.enableVec && vecMatch != null) ? vecMatch : Const(0);
+
     // SPI Master Conditional Instantiation
     Logic? spiRdata;
     Logic? spiMatch;
@@ -339,6 +370,7 @@ class CpuCore extends Module {
         isMathMatch |
         isFpuMatch |
         isFp4Match |
+        isVecMatch |
         isSpiMatch |
         isNocMatch;
 
@@ -384,7 +416,13 @@ class CpuCore extends Module {
             (off.gte(Const(MicroRISC4Constants.addrFp4A, width: 6)) &
                 off.lte(Const(MicroRISC4Constants.addrFp4Acc, width: 6)));
       }
-      return pg & m;
+      final baseMmio = pg & m;
+      if (config.enableVec) {
+        return baseMmio |
+            addr.slice(15, 3).eq(
+                Const((MicroRISC4Constants.addrVecDst >> 3) & 0x1FFF, width: 13));
+      }
+      return baseMmio;
     }
 
     final portBIsMmioQ = use5Stage ? Logic(name: 'port_b_is_mmio_q') : null;
@@ -410,6 +448,14 @@ class CpuCore extends Module {
         ? Logic(name: 'port_a_flush')
         : null;
 
+    final effRamBAddr =
+        config.enableVec ? mux(vecDmaEn!, vecDmaAddr!, portBAddr) : portBAddr;
+    final effRamBWdata =
+        config.enableVec ? mux(vecDmaEn!, vecDmaWdata!, portBWdata) : portBWdata;
+    final effRamBWe =
+        config.enableVec ? mux(vecDmaEn!, vecDmaWe!, ramBWe) : ramBWe;
+    final effRamBEn = config.enableVec ? (ramBEn | vecDmaEn!) : ramBEn;
+
     // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
       target: config.memoryTarget,
@@ -419,10 +465,10 @@ class CpuCore extends Module {
       portAEn:
           portACancelSig != null ? (portAEn & (~portACancelSig)) : portAEn,
       portAFlush: portAFlushSig,
-      portBAddr: portBAddr.slice(addrHigh, 0),
-      portBWdata: portBWdata,
-      portBWe: ramBWe,
-      portBEn: ramBEn,
+      portBAddr: effRamBAddr.slice(addrHigh, 0),
+      portBWdata: effRamBWdata,
+      portBWe: effRamBWe,
+      portBEn: effRamBEn,
       depth: config.memWords,
       dataWidth: 16,
       readLatency: config.memReadLatency,
@@ -504,12 +550,16 @@ class CpuCore extends Module {
                         isFp4Match,
                         fp4Rdata ?? Const(0, width: 16),
                         mux(
-                          isSpiMatch,
-                          spiRdata ?? Const(0, width: 16),
+                          isVecMatch,
+                          vecRdata ?? Const(0, width: 16),
                           mux(
-                            isNocMatch,
-                            nocRdataIn,
-                            Const(0, width: 16),
+                            isSpiMatch,
+                            spiRdata ?? Const(0, width: 16),
+                            mux(
+                              isNocMatch,
+                              nocRdataIn,
+                              Const(0, width: 16),
+                            ),
                           ),
                         ),
                       ),
@@ -861,6 +911,13 @@ class CpuCore extends Module {
     // Parallel Memory / Hazard / Stall Logic (2 LUT4 levels from pure FFs!)
     // =========================================================================
     final memBusy = memBusyQ;
+    if (config.enableVec) {
+      final cpuRamRdBusy = memBusy & (~ramIsMmio);
+      final baseGrant = (~ramBEn) & (~cpuRamRdBusy);
+      vecDmaGrantSig! <= (ramPortBStall != null
+          ? (baseGrant & (~ramPortBStall))
+          : baseGrant);
+    }
     final memIsWait1 = memStQ.eq(Const(_memWait1, width: 2));
     final memIsWait2 = memStQ.eq(Const(_memWait2, width: 2));
     final memIsWb = memIsWbQ;

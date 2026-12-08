@@ -94,6 +94,7 @@ class AsicTop extends Module {
       enableMathAccel: baseCfg.enableMathAccel,
       enableFpu: baseCfg.enableFpu,
       enableFp4: baseCfg.enableFp4,
+      enableVec: baseCfg.enableVec,
       enableSpi: baseCfg.enableSpi,
       enableNoc: false,
       enableSdramCache: false,

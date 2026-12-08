@@ -158,9 +158,51 @@ A `16×16` MR4 Node has `16` mesh links exiting each of its 4 edges (`64` perime
 
 ---
 
-## 6. System Mechanics at 65,536+ Cores
+## 6. Physical Packaging, Pinout, Board Layout & Vertical Power Delivery
 
-### 6.1 Hardware Spanning-Tree Boot Broadcast
+With the 256-core 7 nm ASAP7 `mr4_node256_top` die physically closed at **`9.152 mm²`** (`2.20 × 4.16 mm`, `0.77 V`, `2.45 W` @ `962 MHz` / `6.30 W` @ `2.48 GHz`) and single-core 7 nm `SLVT` silicon closed past **`5.14 GHz`**, we can size a real cluster-ready packaged chip, its PCB footprint, and its power-delivery network directly from measured post-route silicon numbers.
+
+### 6.1 Cluster-Ready 256-Core Node Pinout (`FBGA-256`)
+While the Stage PS-1 standalone test die (`mr4_node256_top`) exposes only **20 signal pins** (`clk`, `rst_n`, `uart_rxd`, `uart_txd`, `debug_pc[15:0]`), a full Stage PS-2 cluster Node with N/S/E/W perimeter SerDes gateways and private backing DRAM fits cleanly in a thumbnail-sized **`FBGA-256` (`16×16` ball grid, `0.65–0.8 mm` pitch = `11×11 mm` to `14×14 mm`)**:
+
+| Ball Group | Ball Count | Placement & Engineering Basis |
+| :--- | :---: | :--- |
+| **N/S/E/W Node-to-Node Interconnects** | **`32 – 64`** | 2–4 TX + 2–4 RX high-speed differential SerDes/LVDS pairs per edge (`4–10 Gbps/lane`, embedded 8b/10b or 64b/66b clock, credit-based flow control = `~8–32 GB/s` aggregate per Node). Placed strictly on matching N/S/E/W perimeter edges so adjacent BGAs connect **East→West and South→North straight across with zero trace crossings**. |
+| **Private Backing DRAM (`32 MB+`)** | **`26 – 38`** | Either 2× Octal HyperRAM/PSRAM channels (`26` pins, `~2 GB/s`) or 1× 16-bit LPDDR4X/LPDDR5 channel (`34–38` pins, `6.4–12.8 GB/s`) backing `128 KB` private RAM per core. |
+| **System, Boot & Debug** | **`16 – 22`** | `CLK_IN±` (2, diff ref clock to on-die PLL), `RST_N` (1), `BOOT_MODE[1:0]` (2), `UART_TX/RX` (2), `QSPI` boot flash (6), `JTAG` (`TCK/TMS/TDI/TDO`, 4), optional `NODE_ID` strap or mesh auto-enumeration (0–4). |
+| **`VDD_CORE` (`0.77 V`)** | **`40 – 60`** | Checkerboard center grid directly beneath the `9.15 mm²` die (flip-chip C4 bumps feed directly into the `M9` PDN grid; budgeted at `~0.20–0.25 A` per `VDD`/`VSS` pair for `< 2%` `L·di/dt` droop). |
+| **`VSS` (Ground)** | **`60 – 85`** | Interleaved in the center core array plus `~1` ground-shield ball per SerDes/DRAM differential pair (`GSSG` / `GSG` return paths). |
+| **`VDD_IO` (`1.8 V`) & `VDD_SERDES/PLL`** | **`14 – 20`** | Perimeter I/O rail (`8–12`) plus quiet analog islands (`6–8`) for PLL and SerDes transceivers. |
+| **Total Package** | **`~196 – 256` balls** | **`FBGA-256`** (`11×11 mm` to `14×14 mm` — roughly half power/ground, half perimeter signals). |
+
+### 6.2 Packaging & Chip-to-Chip Spacing Options (`16 × 16` = 65,536-Core Cluster)
+
+| Assembly Approach | Die / Package Size | Inter-Chip Gap (Pitch) | `16 × 16` Cluster Footprint (`65,536` Cores) | Key Trade-Offs |
+| :--- | :---: | :---: | :---: | :--- |
+| **Tight PCB (`FBGA-256` + backside DRAM & PoL)** | `14 × 14 mm` BGA | **`3 – 4 mm`** (`17–18 mm` pitch) | **`~280 × 280 mm`** (`~11" × 11"`, square motherboard) | Shortest SerDes traces; 0201 decoupling caps, backing DRAM (or PoP stacked), and 48 V→0.77 V VRM modules mount directly on the **backside of the PCB**. Meets ≥ 3 mm BGA hot-air rework clearance. |
+| **Serviceable PCB (`FBGA-256`, top-side parts)** | `14 × 14 mm` BGA | **`6 – 8 mm`** (`20–22 mm` pitch) | **`~320 × 350 mm`** (`~12.5" × 14"`, 1U blade / E-ATX) | Leaves routing streets for top-side DRAM/inductors, easier probing, and heavy power busbars. |
+| **Silicon Interposer / Chiplet (UCIe / BoW)** | `2.2 × 4.16 mm` bare die | **`0.3 – 0.5 mm`** micro-bump gap | **`~42 × 74 mm`** (**smaller than a credit card!**; `4×4` = 4K cores is **`~11 × 19 mm`**!) | True *pocket* supercomputer density (`~160–256` micro-bumps/die, `< 5 ns` chiplet hops, `> 100 GB/s` per edge); higher NRE/packaging cost. |
+
+### 6.3 Cluster Power Scaling & Delivering `4,000 – 5,000 A` at `0.77 V` Without Melting
+Scaling our exact OpenROAD `0.77 V` Node measurements (`2.45 W` / `3.2 A` @ `962 MHz`, `6.30 W` / `8.2 A` @ `2.48 GHz`, and `~12.3–15.4 W` / `16–20 A` @ `4–5 GHz SLVT` turbo) across all **`256` Nodes (`65,536` cores)** highlights both the raw current challenge at `0.77 V` and the dramatic `P ∝ C·V²·f` operating envelope of the exact same board:
+
+| Cluster Operating Mode (`256` Nodes = `65,536` Cores) | Per-Node Power / Current (`0.77 V`) | Cluster Core Current (`@ 0.77 V`) | `48 V` Board Input Current | Total Cluster Power | Aggregate Compute | Cooling & Supply Class |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`1.0 GHz` RVT** *(efficiency mode)* | `2.45 W` / `3.2 A` | **`~815 A`** | **`~13 A`** | **`~627 W`** | **`65 TIPS`** | Standard air-cooled gaming PC PSU (`~0.8 W/cm²` on `28×28 cm` board) |
+| **`2.5 GHz` RVT** *(balanced)* | `6.30 W` / `8.2 A` | **`~2,100 A`** | **`~34 A`** | **`~1.61 kW`** | **`164 TIPS`** | Single 120 V / 15 A wall outlet + flat cold plate (`~2.0 W/cm²`) |
+| **`5.0 GHz` SLVT Turbo** *(peak)* | `~15.4 W` / `20 A` | **`~5,120 A`** | **`~82 A`** | **`~3.94 kW`** | **`~327 TIPS`** | 240 V / 20 A feed + liquid cold plate (1U AI server tray, `~5.0 W/cm²`) |
+
+**How real hardware delivers `5,000 A` at `0.77 V` cleanly (same architecture as NVIDIA Blackwell, Google TPU & Cerebras):**
+1. **Never route `0.77 V` laterally across the motherboard:** At `5,000 A`, even `0.1 mΩ` of copper plane resistance would drop `0.5 V` and burn `2.5 kW` in the PCB!
+2. **Distribute power across the board at `48 V` DC:** Even at full `3.94 kW` turbo, the board input is only **`~82 A` at `48 V`** (two routine 6 AWG cables, minimal `I²R` plane loss).
+3. **Vertical Point-of-Load (`48 V → 0.77 V`) conversion directly under the chips:** Compact multi-phase PoL VRM modules mount on the **backside of the PCB** directly beneath each `2×2` or `4×4` group of Nodes. Each high-current `0.77 V` loop travels only **`~2 mm` straight up** through dense stitched PCB power/ground vias directly into the `VDD_CORE`/`VSS` BGA balls above it — eliminating lateral IR drop and inductance.
+4. **Uniform low heat flux:** Because power is spread across `256` tiny dies over `~780–1,100 cm²`, even `3.94 kW` turbo is only **`~3.6–5.0 W/cm²`** board-average (far gentler than a `100+ W/cm²` monolithic GPU hotspot), making a single flat vapor-chamber or direct-to-chip liquid cold plate across the array straightforward.
+
+---
+
+## 7. System Mechanics at 65,536+ Cores
+
+### 7.1 Hardware Spanning-Tree Boot Broadcast
 Loading a `4 KB` kernel into `65,536` cores sequentially over a single host UART/PCIe link would take `256 MB` of serial traffic.
 - **Hardware Multicast Wave (`MCAST` flag):**
   - When a Gateway or Tile receives a packet tagged `BOOT_MCAST`:
@@ -170,14 +212,14 @@ Loading a `4 KB` kernel into `65,536` cores sequentially over a single host UART
   - **Result:** All **65,536 cores** receive an identical `4 KB` SPMD kernel in **`~2,048` payload cycles + `~60` wave-propagation hops = `< 50 µs` @ 100 MHz**!
   - Individual per-core data shards (`scatter`) follow via parallel hierarchical trees.
 
-### 6.2 Hardware Barrier & Collective Reduction Tree
+### 7.2 Hardware Barrier & Collective Reduction Tree
 Software point-to-point barriers (`65,535` messages to Core 0) create massive hot-spot congestion.
 - **Recursive-Doubling / Tree Collectives:**
   - Each Node elects its local coordinator `(0, 0)` which aggregates all 256 local tiles via an 8-step binary tree inside the Node (`~24` cycles), then participates in an 8-step inter-Node binary tree across the 256-Node Cluster (`~200` cycles).
   - Optional **1-bit Hardware Wired-AND / Tree Barrier Pin** per Node edge completes a full **65,536-core global barrier in `< 100 ns`**!
   - Hardware/firmware collectives exposed in `lib/csp_cluster.a4`: `csp_barrier()`, `csp_bcast(root, val)`, `csp_allreduce_sum(val)`, `csp_allreduce_max(val)`.
 
-### 6.3 Yield, Fault Tolerance & Self-Healing Routing
+### 7.3 Yield, Fault Tolerance & Self-Healing Routing
 At `65,536` cores across `256` dies, manufacturing defects and soft errors are inevitable.
 1. **Die-Level Spare Column (`17×16` → `16×16` logical):** Adding 1 spare column (+6% area) with eFuse/configuration bypass fuses lets a Node with up to 16 faulty tiles remap cleanly to a perfect logical `16×16` grid — boosting wafer yield dramatically.
 2. **Cluster-Level Health Map & Bypass Routing:** During boot, each Node runs a 1 ms self-test (SRAM march + ALU + local mesh loopback) and reports a 16-word health bitmap upstream. Dead Nodes are marked in neighbors' 256-bit bypass tables, and Gateway routers deflect packets around dead Nodes via turn-model adaptive routing.
@@ -185,7 +227,7 @@ At `65,536` cores across `256` dies, manufacturing defects and soft errors are i
 
 ---
 
-## 7. Programming Model: Hierarchical CSP & SPMD ACT4
+## 8. Programming Model: Hierarchical CSP & SPMD ACT4
 
 Writing software for `65,536` cores must feel as joyful as writing a 4-core ACT4 program on ULX3S:
 
@@ -212,7 +254,7 @@ void main(void) {
 
 ---
 
-## 8. Phased Implementation Roadmap (Post-Phase 4)
+## 9. Phased Implementation Roadmap (Post-Phase 4)
 
 Each stage is independently verifiable in software/Verilator/FPGA long before taping out a single multi-chip board:
 

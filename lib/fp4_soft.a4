@@ -1,0 +1,403 @@
+// ==============================================================================
+// FILE: lib/fp4_soft.a4
+// Bit-Exact Software OCP MXFP4 (E2M1) Fallback Library (Phase 5 Track R.1b)
+//
+// Drop-in bit-exact software mirror of hardware Fp4x4Accelerator (0x0038-0x003C)
+// for MicroRISC4 cores built without `--enable-fp4`. Self-contained (zero
+// external library dependencies, zero global BSS tables).
+//
+// Format (OCP MXFP4 E2M1, {s[3], e[2:1], m[0]}, finite saturating, no NaN/Inf):
+//   0x0=+0.0, 0x1=+0.5, 0x2=+1.0, 0x3=+1.5, 0x4=+2.0, 0x5=+3.0, 0x6=+4.0, 0x7=+6.0
+//   0x8=-0.0, 0x9=-0.5, 0xA=-1.0, 0xB=-1.5, 0xC=-2.0, 0xD=-3.0, 0xE=-4.0, 0xF=-6.0
+// Scalar `fp4` is lane 0 in bits [3:0] with upper bits [15:4] = 0.
+// ==============================================================================
+
+const u16 _FP4S_QNAN    = 0x7E00;
+const u16 _FP4S_EXP_OFF = 64;
+
+// Exact E2M1 magnitude x2 (0..12) for 3-bit code 0..7.
+u16 _fp4s_mag2(u16 m3) {
+    if (m3 <= 4) { return m3; }
+    if (m3 == 5) { return 6; }
+    if (m3 == 6) { return 8; }
+    return 12;
+}
+
+// Exact positive IEEE-754 binary16 bit pattern for 3-bit E2M1 code 0..7.
+u16 _fp4s_f16_pos(u16 m3) {
+    if (m3 == 0) { return 0x0000; }
+    if (m3 == 1) { return 0x3800; }
+    if (m3 == 2) { return 0x3C00; }
+    if (m3 == 3) { return 0x3E00; }
+    if (m3 == 4) { return 0x4000; }
+    if (m3 == 5) { return 0x4200; }
+    if (m3 == 6) { return 0x4400; }
+    return 0x4600;
+}
+
+// Exact RNE quantization from x4 magnitude (0..144) -> 3-bit E2M1 code (0..7).
+u16 _fp4s_quant_mag4(u16 m4) {
+    if (m4 <= 1)  { return 0; }
+    if (m4 <= 2)  { return 1; }
+    if (m4 <= 5)  { return 2; }
+    if (m4 <= 6)  { return 3; }
+    if (m4 <= 10) { return 4; }
+    if (m4 <= 13) { return 5; }
+    if (m4 <= 20) { return 6; }
+    return 7;
+}
+
+// Self-contained IEEE-754 binary16 RNE adder (exact mirror of Fp4x4Accelerator
+// Stage-2 DOT_ACC accumulator; no sticky flags).
+u16 _fp4s_f16_norm_round(u16 sgn, u16 exp_o, u16 sig) {
+    u16 unit = 0;
+    u16 frac = 0;
+    u16 g = 0;
+    u16 r = 0;
+    u16 s = 0;
+    u16 rnd_up = 0;
+    u16 sum12 = 0;
+    u16 carry = 0;
+    u16 exp_cand = 0;
+
+    if (sig == 0) {
+        return (sgn & 1) << 15;
+    }
+    while ((sig & 0x4000) != 0) {
+        sig = (sig >> 1) | (sig & 1);
+        exp_o++;
+    }
+    while ((sig & 0x2000) == 0 && exp_o > (_FP4S_EXP_OFF + 1)) {
+        sig = sig << 1;
+        exp_o--;
+    }
+
+    unit = (sig >> 13) & 1;
+    frac = (sig >> 3) & 0x03FF;
+    g = (sig >> 2) & 1;
+    r = (sig >> 1) & 1;
+    s = sig & 1;
+    rnd_up = g & (r | s | (frac & 1));
+    sum12 = ((unit << 10) | frac) + rnd_up;
+    carry = (sum12 >> 11) & 1;
+    exp_cand = exp_o + carry;
+
+    if (exp_cand >= (_FP4S_EXP_OFF + 31)) {
+        return ((sgn & 1) << 15) | 0x7C00;
+    }
+    if (carry == 0 && exp_o == (_FP4S_EXP_OFF + 1) && (sum12 & 0x0400) == 0) {
+        return ((sgn & 1) << 15) | (sum12 & 0x03FF);
+    }
+    if (carry != 0) {
+        frac = (sum12 >> 1) & 0x03FF;
+    } else {
+        frac = sum12 & 0x03FF;
+    }
+    return ((sgn & 1) << 15) | (((exp_cand - _FP4S_EXP_OFF) & 0x001F) << 10) | frac;
+}
+
+u16 _fp4s_f16_add_rne(u16 a, u16 b) {
+    u16 a_s = (a >> 15) & 1;
+    u16 a_e = (a >> 10) & 0x001F;
+    u16 a_f = a & 0x03FF;
+    u16 b_s = (b >> 15) & 1;
+    u16 b_e = (b >> 10) & 0x001F;
+    u16 b_f = b & 0x03FF;
+
+    u16 a_z = (a_e == 0 && a_f == 0);
+    u16 b_z = (b_e == 0 && b_f == 0);
+    u16 a_inf = (a_e == 31 && a_f == 0);
+    u16 b_inf = (b_e == 31 && b_f == 0);
+    u16 a_nan = (a_e == 31 && a_f != 0);
+    u16 b_nan = (b_e == 31 && b_f != 0);
+
+    u16 a_sig = a_f;
+    u16 b_sig = b_f;
+    u16 a_eb = a_e;
+    u16 b_eb = b_e;
+    u16 big_s = 0;
+    u16 big_e = 0;
+    u16 big_sig = 0;
+    u16 sml_e = 0;
+    u16 sml_sig = 0;
+    u16 diff = 0;
+    u16 big_ext = 0;
+    u16 sml_ext = 0;
+    u16 sml_al = 0;
+    u16 mask = 0;
+    u16 lost = 0;
+    u16 r_sig = 0;
+
+    if (a_nan != 0 || b_nan != 0) { return _FP4S_QNAN; }
+    if (a_inf != 0 && b_inf != 0) {
+        if (a_s != b_s) { return _FP4S_QNAN; }
+        return (a_s << 15) | 0x7C00;
+    }
+    if (a_inf != 0) { return (a_s << 15) | 0x7C00; }
+    if (b_inf != 0) { return (b_s << 15) | 0x7C00; }
+    if (a_z != 0 && b_z != 0) { return (a_s & b_s) << 15; }
+    if (a_z != 0) { return b; }
+    if (b_z != 0) { return a; }
+
+    if (a_e != 0) { a_sig |= 0x0400; } else { a_eb = 1; }
+    if (b_e != 0) { b_sig |= 0x0400; } else { b_eb = 1; }
+
+    if (a_eb > b_eb || (a_eb == b_eb && a_sig >= b_sig)) {
+        big_s = a_s; big_e = a_eb; big_sig = a_sig;
+        sml_e = b_eb; sml_sig = b_sig;
+    } else {
+        big_s = b_s; big_e = b_eb; big_sig = b_sig;
+        sml_e = a_eb; sml_sig = a_sig;
+    }
+
+    diff = big_e - sml_e;
+    big_ext = big_sig << 3;
+    sml_ext = sml_sig << 3;
+    if (diff >= 15) {
+        if (sml_sig != 0) { sml_al = 1; } else { sml_al = 0; }
+    } else {
+        if (diff > 0) {
+            mask = (1 << diff) - 1;
+            if ((sml_ext & mask) != 0) { lost = 1; }
+        }
+        sml_al = (sml_ext >> diff) | lost;
+    }
+
+    if (a_s != b_s) {
+        r_sig = big_ext - sml_al;
+        if (r_sig == 0) { return 0x0000; }
+        return _fp4s_f16_norm_round(big_s, big_e + _FP4S_EXP_OFF, r_sig);
+    }
+    return _fp4s_f16_norm_round(big_s, big_e + _FP4S_EXP_OFF, big_ext + sml_al);
+}
+
+// ==============================================================================
+// Single-Lane Operations (4-bit E2M1 nibble in [3:0], upper bits 0)
+// ==============================================================================
+
+u16 _fp4s_addsub_lane(u16 an, u16 bn, u16 sub_b) {
+    u16 sa = (an >> 3) & 1;
+    u16 sb = ((bn >> 3) & 1) ^ (sub_b & 1);
+    u16 vma = _fp4s_mag2(an & 7);
+    u16 vmb = _fp4s_mag2(bn & 7);
+    u16 rs = 0;
+    u16 rm2 = 0;
+
+    if (sa == sb) {
+        rs = sa;
+        rm2 = vma + vmb;
+    } else if (vma > vmb) {
+        rs = sa;
+        rm2 = vma - vmb;
+    } else if (vmb > vma) {
+        rs = sb;
+        rm2 = vmb - vma;
+    } else {
+        rs = 0;
+        rm2 = 0;
+    }
+    return (rs << 3) | _fp4s_quant_mag4(rm2 << 1);
+}
+
+u16 _fp4s_mul_lane(u16 an, u16 bn) {
+    u16 rs = ((an >> 3) ^ (bn >> 3)) & 1;
+    u16 prod = _fp4s_mag2(an & 7) * _fp4s_mag2(bn & 7);
+    return (rs << 3) | _fp4s_quant_mag4(prod);
+}
+
+u16 _fp4s_minmax_lane(u16 an, u16 bn, u16 is_max) {
+    u16 sa = (an >> 3) & 1;
+    u16 sb = (bn >> 3) & 1;
+    u16 ma = an & 7;
+    u16 mb = bn & 7;
+    u16 a_lt = 0;
+
+    if (sa != 0 && sb == 0) {
+        a_lt = 1;
+    } else if (sa == 0 && sb == 0 && ma < mb) {
+        a_lt = 1;
+    } else if (sa != 0 && sb != 0 && ma > mb) {
+        a_lt = 1;
+    }
+    if (is_max != 0) {
+        if (a_lt != 0) { return bn; }
+        return an;
+    }
+    if (a_lt != 0) { return an; }
+    return bn;
+}
+
+// ==============================================================================
+// Public 4-Lane SIMD `fp4x4` Software API (Bit-Exact Mirror of Fp4x4Accelerator)
+// ==============================================================================
+
+u16 fp4x4_soft_add(u16 a, u16 b) {
+    u16 out = 0;
+    u16 sh = 0;
+    while (sh < 16) {
+        out |= _fp4s_addsub_lane((a >> sh) & 0xF, (b >> sh) & 0xF, 0) << sh;
+        sh = sh + 4;
+    }
+    return out;
+}
+
+u16 fp4x4_soft_sub(u16 a, u16 b) {
+    u16 out = 0;
+    u16 sh = 0;
+    while (sh < 16) {
+        out |= _fp4s_addsub_lane((a >> sh) & 0xF, (b >> sh) & 0xF, 1) << sh;
+        sh = sh + 4;
+    }
+    return out;
+}
+
+u16 fp4x4_soft_mul(u16 a, u16 b) {
+    u16 out = 0;
+    u16 sh = 0;
+    while (sh < 16) {
+        out |= _fp4s_mul_lane((a >> sh) & 0xF, (b >> sh) & 0xF) << sh;
+        sh = sh + 4;
+    }
+    return out;
+}
+
+u16 fp4x4_soft_min(u16 a, u16 b) {
+    u16 out = 0;
+    u16 sh = 0;
+    while (sh < 16) {
+        out |= _fp4s_minmax_lane((a >> sh) & 0xF, (b >> sh) & 0xF, 0) << sh;
+        sh = sh + 4;
+    }
+    return out;
+}
+
+u16 fp4x4_soft_max(u16 a, u16 b) {
+    u16 out = 0;
+    u16 sh = 0;
+    while (sh < 16) {
+        out |= _fp4s_minmax_lane((a >> sh) & 0xF, (b >> sh) & 0xF, 1) << sh;
+        sh = sh + 4;
+    }
+    return out;
+}
+
+u16 fp4x4_soft_abs(u16 a) {
+    return a & 0x7777;
+}
+
+u16 fp4x4_soft_neg(u16 a) {
+    return a ^ 0x8888;
+}
+
+// 4-lane exact fused dot product -> IEEE-754 binary16 (zero rounding error).
+u16 fp4x4_soft_dot(u16 a, u16 b) {
+    u16 pos_sum = 0;
+    u16 neg_sum = 0;
+    u16 sh = 0;
+    u16 an = 0;
+    u16 bn = 0;
+    u16 prod = 0;
+    u16 sgn = 0;
+    u16 mag = 0;
+    u16 k = 0;
+    u16 tmp = 0;
+    u16 exp_val = 0;
+    u16 frac10 = 0;
+
+    while (sh < 16) {
+        an = (a >> sh) & 0xF;
+        bn = (b >> sh) & 0xF;
+        prod = _fp4s_mag2(an & 7) * _fp4s_mag2(bn & 7);
+        if ((((an ^ bn) >> 3) & 1) != 0) {
+            neg_sum = neg_sum + prod;
+        } else {
+            pos_sum = pos_sum + prod;
+        }
+        sh = sh + 4;
+    }
+
+    if (pos_sum == neg_sum) {
+        return 0x0000;
+    }
+    if (pos_sum > neg_sum) {
+        sgn = 0;
+        mag = pos_sum - neg_sum;
+    } else {
+        sgn = 1;
+        mag = neg_sum - pos_sum;
+    }
+
+    tmp = mag;
+    while (tmp > 1) {
+        tmp = tmp >> 1;
+        k++;
+    }
+    exp_val = 13 + k;
+    if (k > 0) {
+        frac10 = (mag & ((1 << k) - 1)) << (10 - k);
+    } else {
+        frac10 = 0;
+    }
+    return (sgn << 15) | (exp_val << 10) | frac10;
+}
+
+// Functional DOT_ACC: IEEE-754 RNE f16 addition of `acc + dot(a, b)`.
+u16 fp4x4_soft_dot_acc(u16 a, u16 b, u16 acc) {
+    return _fp4s_f16_add_rne(acc, fp4x4_soft_dot(a, b));
+}
+
+// Exact RNE quantization IEEE-754 f16 -> scalar fp4 in bits [3:0].
+u16 fp4_soft_from_f16(u16 f16_val) {
+    u16 sgn = (f16_val >> 15) & 1;
+    u16 abs15 = f16_val & 0x7FFF;
+    u16 mag = 7;
+
+    if (abs15 > 0x7C00) {
+        return 0; // NaN -> +0.0
+    }
+    if (abs15 <= 0x3400) { mag = 0; }
+    else if (abs15 < 0x3A00) { mag = 1; }
+    else if (abs15 <= 0x3D00) { mag = 2; }
+    else if (abs15 < 0x3F00) { mag = 3; }
+    else if (abs15 <= 0x4100) { mag = 4; }
+    else if (abs15 < 0x4300) { mag = 5; }
+    else if (abs15 <= 0x4500) { mag = 6; }
+    else { mag = 7; }
+    return (sgn << 3) | mag;
+}
+
+// Convert lane (0..3) of fp4x4 `v` -> exact IEEE-754 binary16.
+u16 fp4_soft_to_f16(u16 v, u16 lane) {
+    u16 nib = (v >> ((lane & 3) << 2)) & 0xF;
+    return ((nib & 8) << 12) | _fp4s_f16_pos(nib & 7);
+}
+
+// Extract lane (0..3) of fp4x4 `v` -> scalar fp4 in bits [3:0].
+u16 fp4x4_soft_extract(u16 v, u16 lane) {
+    return (v >> ((lane & 3) << 2)) & 0xF;
+}
+
+// Replace lane (0..3) of `prev` with quantized `f16_val`.
+u16 fp4x4_soft_pack_lane(u16 prev, u16 f16_val, u16 lane) {
+    u16 sh = (lane & 3) << 2;
+    u16 nib = fp4_soft_from_f16(f16_val);
+    return (prev & ~(0x000F << sh)) | (nib << sh);
+}
+
+// Quantize 4 IEEE-754 f16 values into a packed fp4x4 word.
+u16 fp4x4_soft_pack(u16 f0, u16 f1, u16 f2, u16 f3) {
+    u16 r = fp4_soft_from_f16(f0);
+    r |= fp4_soft_from_f16(f1) << 4;
+    r |= fp4_soft_from_f16(f2) << 8;
+    r |= fp4_soft_from_f16(f3) << 12;
+    return r;
+}
+
+// Scalar fp4 convenience wrappers (lane 0 in [3:0], upper 12 bits = 0)
+u16 fp4_soft_add(u16 a, u16 b) { return _fp4s_addsub_lane(a & 0xF, b & 0xF, 0); }
+u16 fp4_soft_sub(u16 a, u16 b) { return _fp4s_addsub_lane(a & 0xF, b & 0xF, 1); }
+u16 fp4_soft_mul(u16 a, u16 b) { return _fp4s_mul_lane(a & 0xF, b & 0xF); }
+u16 fp4_soft_min(u16 a, u16 b) { return _fp4s_minmax_lane(a & 0xF, b & 0xF, 0); }
+u16 fp4_soft_max(u16 a, u16 b) { return _fp4s_minmax_lane(a & 0xF, b & 0xF, 1); }
+u16 fp4_soft_abs(u16 a)        { return a & 0x7; }
+u16 fp4_soft_neg(u16 a)        { return (a ^ 0x8) & 0xF; }

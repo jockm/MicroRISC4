@@ -53,6 +53,8 @@
 #define CAP_CROSS_TRAPS    (1u << 7)
 #define CAP_EPC_ERET       (1u << 8)
 #define CAP_SDRAM_CACHE    (1u << 9)
+#define CAP_PIPELINED      (1u << 10)
+#define CAP_FP4            (1u << 11)
 
 /* Return codes for mr4_run_until_prompt / mr4_step_n */
 #define MR4_RC_MAX_STEPS   0
@@ -131,6 +133,7 @@ typedef struct {
     uint8_t   enable_uart;
     uint8_t   enable_math;
     uint8_t   enable_fpu;
+    uint8_t   enable_fp4;
     uint8_t   has_sd;
     uint8_t   watch_low_mem;
     uint8_t   capture_uart;
@@ -149,6 +152,12 @@ typedef struct {
     uint16_t  math_res_lo;
     uint16_t  math_res_hi;
     uint8_t   math_div_by_zero;
+
+    /* OCP MXFP4 (E2M1) fp4x4 accelerator */
+    uint16_t  fp4_a;
+    uint16_t  fp4_b;
+    uint16_t  fp4_res;
+    uint16_t  fp4_acc;
 
     /* UART RX queue */
     uint8_t  *rx_buf;
@@ -541,6 +550,185 @@ static void exec_math_cmd(FastCore *c, uint16_t cmd_word) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* OCP MXFP4 (E2M1) fp4x4 Accelerator (0x0038 - 0x003C, CAP_FP4 = b11)        */
+/* -------------------------------------------------------------------------- */
+
+static inline uint8_t fp4_quant_mag4_rne(uint16_t m4) {
+    if (m4 <= 1u)  return 0u;
+    if (m4 <= 2u)  return 1u;
+    if (m4 <= 5u)  return 2u;
+    if (m4 <= 6u)  return 3u;
+    if (m4 <= 10u) return 4u;
+    if (m4 <= 13u) return 5u;
+    if (m4 <= 20u) return 6u;
+    return 7u;
+}
+
+static inline uint8_t fp4_f16_to_nib(uint16_t f16) {
+    uint8_t sgn = (uint8_t)((f16 >> 15) & 1u);
+    uint16_t abs15 = (uint16_t)(f16 & 0x7FFFu);
+    uint8_t mag;
+    if (abs15 > 0x7C00u) return 0u; /* NaN -> +0.0 */
+    if      (abs15 <= 0x3400u) mag = 0u;
+    else if (abs15 <  0x3A00u) mag = 1u;
+    else if (abs15 <= 0x3D00u) mag = 2u;
+    else if (abs15 <  0x3F00u) mag = 3u;
+    else if (abs15 <= 0x4100u) mag = 4u;
+    else if (abs15 <  0x4300u) mag = 5u;
+    else if (abs15 <= 0x4500u) mag = 6u;
+    else                       mag = 7u;
+    return (uint8_t)((sgn << 3) | mag);
+}
+
+static inline uint16_t fp4_dot4_to_f16(int32_t dot4) {
+    if (dot4 == 0) return 0x0000u;
+    uint16_t sgn = (dot4 < 0) ? 1u : 0u;
+    uint32_t mag = (uint32_t)(sgn ? -dot4 : dot4); /* 1..576 */
+    int k = 0;
+    uint32_t tmp = mag;
+    while (tmp > 1u) { tmp >>= 1; k++; }
+    uint16_t exp_val = (uint16_t)(13 + k);
+    uint16_t frac10 = (k > 0) ? (uint16_t)((mag & ((1u << k) - 1u)) << (10 - k)) : 0u;
+    return (uint16_t)((sgn << 15) | (exp_val << 10) | frac10);
+}
+
+static uint16_t fp4_f16_add_rne(uint16_t a, uint16_t b) {
+    uint16_t a_s = (a >> 15) & 1u, a_e = (a >> 10) & 0x1Fu, a_f = a & 0x3FFu;
+    uint16_t b_s = (b >> 15) & 1u, b_e = (b >> 10) & 0x1Fu, b_f = b & 0x3FFu;
+    int a_z = (a_e == 0u && a_f == 0u), b_z = (b_e == 0u && b_f == 0u);
+    int a_inf = (a_e == 31u && a_f == 0u), b_inf = (b_e == 31u && b_f == 0u);
+    int a_nan = (a_e == 31u && a_f != 0u), b_nan = (b_e == 31u && b_f != 0u);
+    if (a_nan || b_nan) return 0x7E00u;
+    if (a_inf && b_inf) return (a_s ^ b_s) ? 0x7E00u : (uint16_t)((a_s << 15) | 0x7C00u);
+    if (a_inf) return (uint16_t)((a_s << 15) | 0x7C00u);
+    if (b_inf) return (uint16_t)((b_s << 15) | 0x7C00u);
+    if (a_z && b_z) return (uint16_t)((a_s & b_s) << 15);
+    if (a_z) return b;
+    if (b_z) return a;
+
+    uint16_t a_sig = (uint16_t)(((a_e != 0u) ? 0x0400u : 0u) | a_f);
+    uint16_t b_sig = (uint16_t)(((b_e != 0u) ? 0x0400u : 0u) | b_f);
+    int a_eb = (a_e == 0u) ? 1 : (int)a_e;
+    int b_eb = (b_e == 0u) ? 1 : (int)b_e;
+    int a_ge_b = (a_eb > b_eb) || (a_eb == b_eb && a_sig >= b_sig);
+    uint16_t big_s = a_ge_b ? a_s : b_s;
+    int big_e = a_ge_b ? a_eb : b_eb;
+    int sml_e = a_ge_b ? b_eb : a_eb;
+    uint32_t big_ext = (uint32_t)(a_ge_b ? a_sig : b_sig) << 3;
+    uint32_t sml_sig = (uint32_t)(a_ge_b ? b_sig : a_sig);
+    uint32_t sml_ext = sml_sig << 3;
+    int diff = big_e - sml_e;
+    uint32_t sml_al;
+    if (diff >= 15) {
+        sml_al = sml_sig ? 1u : 0u;
+    } else {
+        uint32_t lost = (diff > 0 && (sml_ext & ((1u << diff) - 1u)) != 0u) ? 1u : 0u;
+        sml_al = (sml_ext >> diff) | lost;
+    }
+    uint32_t sig;
+    if (a_s ^ b_s) {
+        if (big_ext == sml_al) return 0x0000u;
+        sig = big_ext - sml_al;
+    } else {
+        sig = big_ext + sml_al;
+    }
+    int exp_o = big_e;
+    while ((sig & 0x4000u) != 0u) {
+        sig = (sig >> 1) | (sig & 1u);
+        exp_o++;
+    }
+    while ((sig & 0x2000u) == 0u && exp_o > 1) {
+        sig <<= 1;
+        exp_o--;
+    }
+    uint32_t unit = (sig >> 13) & 1u;
+    uint32_t frac = (sig >> 3) & 0x3FFu;
+    uint32_t g = (sig >> 2) & 1u, r = (sig >> 1) & 1u, s = sig & 1u;
+    uint32_t rnd_up = g & (r | s | (frac & 1u));
+    uint32_t sum12 = ((unit << 10) | frac) + rnd_up;
+    uint32_t carry = (sum12 >> 11) & 1u;
+    int exp_cand = exp_o + (int)carry;
+    if (exp_cand >= 31) return (uint16_t)((big_s << 15) | 0x7C00u);
+    if (carry == 0u && exp_o == 1 && (sum12 & 0x400u) == 0u) {
+        return (uint16_t)((big_s << 15) | (sum12 & 0x3FFu));
+    }
+    uint16_t fin_frac = (uint16_t)(carry ? ((sum12 >> 1) & 0x3FFu) : (sum12 & 0x3FFu));
+    return (uint16_t)((big_s << 15) | (((uint16_t)exp_cand & 0x1Fu) << 10) | fin_frac);
+}
+
+static void exec_fp4_cmd(FastCore *c, uint16_t cmd_word) {
+    static const uint8_t MAG2[8] = {0, 1, 2, 3, 4, 6, 8, 12};
+    static const uint16_t F16_POS[8] = {
+        0x0000u, 0x3800u, 0x3C00u, 0x3E00u, 0x4000u, 0x4200u, 0x4400u, 0x4600u
+    };
+    uint8_t cmd = (uint8_t)(cmd_word & 0x0Fu);
+    uint8_t pack_lane = (uint8_t)((cmd_word >> 4) & 0x03u);
+    uint16_t a = c->fp4_a;
+    uint16_t b = c->fp4_b;
+
+    if (cmd <= 0x6u) {
+        uint16_t out = 0;
+        for (int lane = 0; lane < 4; lane++) {
+            uint8_t an = (uint8_t)((a >> (lane * 4)) & 0xFu);
+            uint8_t bn = (uint8_t)((b >> (lane * 4)) & 0xFu);
+            uint8_t sa = (an >> 3) & 1u, ma = an & 7u;
+            uint8_t sb = (bn >> 3) & 1u, mb = bn & 7u;
+            uint8_t rn = 0;
+            if (cmd == 0x0u || cmd == 0x1u) {
+                uint8_t eff_sb = sb ^ ((cmd == 0x1u) ? 1u : 0u);
+                uint8_t vma = MAG2[ma], vmb = MAG2[mb];
+                uint8_t rs, rm2;
+                if (sa == eff_sb) { rs = sa; rm2 = (uint8_t)(vma + vmb); }
+                else if (vma > vmb) { rs = sa; rm2 = (uint8_t)(vma - vmb); }
+                else if (vmb > vma) { rs = eff_sb; rm2 = (uint8_t)(vmb - vma); }
+                else { rs = 0u; rm2 = 0u; }
+                rn = (uint8_t)((rs << 3) | fp4_quant_mag4_rne((uint16_t)rm2 * 2u));
+            } else if (cmd == 0x2u) {
+                uint8_t rs = sa ^ sb;
+                rn = (uint8_t)((rs << 3) | fp4_quant_mag4_rne((uint16_t)MAG2[ma] * (uint16_t)MAG2[mb]));
+            } else if (cmd == 0x3u || cmd == 0x4u) {
+                int a_lt = (sa && !sb) || (!sa && !sb && ma < mb) || (sa && sb && ma > mb);
+                rn = (cmd == 0x4u) ? (a_lt ? bn : an) : (a_lt ? an : bn);
+            } else if (cmd == 0x5u) {
+                rn = ma;
+            } else {
+                rn = (uint8_t)(an ^ 0x8u);
+            }
+            out |= (uint16_t)((uint16_t)(rn & 0xFu) << (lane * 4));
+        }
+        c->fp4_res = out;
+    } else if (cmd == 0x7u || cmd == 0x8u) {
+        int32_t dot4 = 0;
+        for (int lane = 0; lane < 4; lane++) {
+            uint8_t an = (uint8_t)((a >> (lane * 4)) & 0xFu);
+            uint8_t bn = (uint8_t)((b >> (lane * 4)) & 0xFu);
+            int32_t prod = (int32_t)MAG2[an & 7u] * (int32_t)MAG2[bn & 7u];
+            if (((an ^ bn) >> 3) & 1u) dot4 -= prod;
+            else dot4 += prod;
+        }
+        uint16_t dot_f16 = fp4_dot4_to_f16(dot4);
+        if (cmd == 0x7u) {
+            c->fp4_res = dot_f16;
+        } else {
+            uint16_t acc_new = fp4_f16_add_rne(c->fp4_acc, dot_f16);
+            c->fp4_acc = acc_new;
+            c->fp4_res = acc_new;
+        }
+    } else if (cmd == 0x9u) {
+        c->fp4_res = (uint16_t)fp4_f16_to_nib(a);
+    } else if (cmd == 0xAu) {
+        uint8_t nib = (uint8_t)((a >> ((b & 3u) * 4u)) & 0xFu);
+        c->fp4_res = (uint16_t)(((uint16_t)(nib & 8u) << 12) | F16_POS[nib & 7u]);
+    } else if (cmd == 0xBu) {
+        uint16_t nib = (uint16_t)fp4_f16_to_nib(a);
+        uint8_t sh = (uint8_t)(pack_lane * 4u);
+        c->fp4_res = (uint16_t)((c->fp4_res & ~(0x000Fu << sh)) | (nib << sh));
+    } else if (cmd == 0xCu) {
+        c->fp4_res = (uint16_t)((a >> ((b & 3u) * 4u)) & 0xFu);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Memory Read / Write                                                        */
 /* -------------------------------------------------------------------------- */
 
@@ -584,6 +772,7 @@ static uint16_t core_read_mmio(FastSystem *sys, FastCore *c, uint16_t addr) {
             if (c->enable_uart)  caps |= CAP_UART;
             if (c->enable_math)  caps |= CAP_MATH_ACCEL;
             if (c->enable_fpu)   caps |= CAP_FPU;
+            if (c->enable_fp4)   caps |= CAP_FP4;
             if (c->has_sd)       caps |= CAP_SPI;
             return caps;
         }
@@ -615,6 +804,11 @@ static uint16_t core_read_mmio(FastSystem *sys, FastCore *c, uint16_t addr) {
             } else {
                 return (uint16_t)(((c->ni.num_ch & 0xFFu) << 8) | (c->ni.num_cores & 0xFFu));
             }
+        case 0x0038: if (c->enable_fp4) return c->fp4_a; break;
+        case 0x0039: if (c->enable_fp4) return c->fp4_b; break;
+        case 0x003A: if (c->enable_fp4) return 0x0000u; break;
+        case 0x003B: if (c->enable_fp4) return c->fp4_res; break;
+        case 0x003C: if (c->enable_fp4) return c->fp4_acc; break;
         default:
             break;
     }
@@ -622,7 +816,7 @@ static uint16_t core_read_mmio(FastSystem *sys, FastCore *c, uint16_t addr) {
 }
 
 static inline uint16_t core_read_mem(FastSystem *sys, FastCore *c, uint16_t addr) {
-    if (__builtin_expect(addr > 0x002Au, 1)) {
+    if (__builtin_expect(addr > 0x003Cu, 1)) {
         return (c->mem_words == MR4_MEM_WORDS) ? c->mem[addr] : c->mem[addr % c->mem_words];
     }
     if (addr < 0x000Du) {
@@ -722,6 +916,11 @@ static void core_write_mmio(FastSystem *sys, FastCore *c, uint16_t addr, uint16_
         case ADDR_NOC_CFG_CH_MAP:
             c->mem[addr] = val;
             return;
+        case 0x0038: if (c->enable_fp4) { c->fp4_a = val; return; } break;
+        case 0x0039: if (c->enable_fp4) { c->fp4_b = val; return; } break;
+        case 0x003A: if (c->enable_fp4) { exec_fp4_cmd(c, val); return; } break;
+        case 0x003B: if (c->enable_fp4) { return; } break;
+        case 0x003C: if (c->enable_fp4) { c->fp4_acc = val; return; } break;
         default:
             break;
     }
@@ -730,7 +929,7 @@ static void core_write_mmio(FastSystem *sys, FastCore *c, uint16_t addr, uint16_
 }
 
 static inline void core_write_mem(FastSystem *sys, FastCore *c, uint16_t addr, uint16_t val) {
-    if (__builtin_expect(addr > 0x002Au, 1)) {
+    if (__builtin_expect(addr > 0x003Cu, 1)) {
         if (c->mem_words == MR4_MEM_WORDS) {
             c->mem[addr] = val;
         } else {

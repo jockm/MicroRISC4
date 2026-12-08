@@ -1,0 +1,191 @@
+// ==============================================================================
+// FILE: lib/fp4.a4
+// MicroRISC4 Optional OCP MXFP4 (E2M1) 4-Lane SIMD & Fused Dot-Product Library
+// (Phase 5 Track R.1)
+//
+// Hardware MMIO Map (0x0038 - 0x003C, gated by CPU_CAPS bit 11 = 0x0800):
+//   0x0038 FP4_A        (R/W): Packed fp4x4 operand A (or f16 for F16_TO_FP4/PACK)
+//   0x0039 FP4_B        (R/W): Packed fp4x4 operand B (or lane idx [1:0])
+//   0x003A FP4_CMD_STAT (R/W): W: {lane[1:0]@5:4, cmd[3:0]}; R: {15'b0, busy}
+//   0x003B FP4_RES      (R)  : 16-bit result (fp4x4, scalar fp4 [3:0], or f16)
+//   0x003C FP4_ACC      (R/W): Running IEEE-754 f16 accumulator for DOT_ACC
+//
+// Format (OCP MXFP4 E2M1, {s[3], e[2:1], m[0]}, finite saturating, no NaN/Inf):
+//   0x0=+0.0, 0x1=+0.5, 0x2=+1.0, 0x3=+1.5, 0x4=+2.0, 0x5=+3.0, 0x6=+4.0, 0x7=+6.0
+//   0x8=-0.0, 0x9=-0.5, 0xA=-1.0, 0xB=-1.5, 0xC=-2.0, 0xD=-3.0, 0xE=-4.0, 0xF=-6.0
+// ==============================================================================
+
+u16 _fp4_cpu_caps @ 0x001C;
+u16 _fp4_a        @ 0x0038;
+u16 _fp4_b        @ 0x0039;
+u16 _fp4_cmd_stat @ 0x003A;
+u16 _fp4_res      @ 0x003B;
+u16 _fp4_acc      @ 0x003C;
+
+// Capability bit
+const u16 CAP_FP4             = 0x0800;
+
+// Hardware FP4x4 opcodes (FP4_CMD_STAT[3:0])
+const u16 FP4_CMD_ADD         = 0x0000;
+const u16 FP4_CMD_SUB         = 0x0001;
+const u16 FP4_CMD_MUL         = 0x0002;
+const u16 FP4_CMD_MIN         = 0x0003;
+const u16 FP4_CMD_MAX         = 0x0004;
+const u16 FP4_CMD_ABS         = 0x0005;
+const u16 FP4_CMD_NEG         = 0x0006;
+const u16 FP4_CMD_DOT         = 0x0007;
+const u16 FP4_CMD_DOT_ACC     = 0x0008;
+const u16 FP4_CMD_F16_TO_FP4  = 0x0009;
+const u16 FP4_CMD_FP4_TO_F16  = 0x000A;
+const u16 FP4_CMD_PACK_F16    = 0x000B;
+const u16 FP4_CMD_EXTRACT     = 0x000C;
+
+// OCP MXFP4 (E2M1) scalar nibble constants
+const u16 FP4_POS_ZERO        = 0x0; // +0.0
+const u16 FP4_POS_HALF        = 0x1; // +0.5
+const u16 FP4_POS_1           = 0x2; // +1.0
+const u16 FP4_POS_1_5         = 0x3; // +1.5
+const u16 FP4_POS_2           = 0x4; // +2.0
+const u16 FP4_POS_3           = 0x5; // +3.0
+const u16 FP4_POS_4           = 0x6; // +4.0
+const u16 FP4_POS_6           = 0x7; // +6.0
+const u16 FP4_NEG_ZERO        = 0x8; // -0.0
+const u16 FP4_NEG_HALF        = 0x9; // -0.5
+const u16 FP4_NEG_1           = 0xA; // -1.0
+const u16 FP4_NEG_1_5         = 0xB; // -1.5
+const u16 FP4_NEG_2           = 0xC; // -2.0
+const u16 FP4_NEG_3           = 0xD; // -3.0
+const u16 FP4_NEG_4           = 0xE; // -4.0
+const u16 FP4_NEG_6           = 0xF; // -6.0
+
+// Returns 1 if hardware Fp4x4Accelerator is present (CPU_CAPS.b11), else 0.
+u16 fp4_present(void) {
+    if ((_fp4_cpu_caps & CAP_FP4) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 fp4x4_add(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_ADD;
+    return _fp4_res;
+}
+
+u16 fp4x4_sub(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_SUB;
+    return _fp4_res;
+}
+
+u16 fp4x4_mul(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_MUL;
+    return _fp4_res;
+}
+
+u16 fp4x4_min(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_MIN;
+    return _fp4_res;
+}
+
+u16 fp4x4_max(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_MAX;
+    return _fp4_res;
+}
+
+u16 fp4x4_abs(u16 a) {
+    _fp4_a = a;
+    _fp4_cmd_stat = FP4_CMD_ABS;
+    return _fp4_res;
+}
+
+u16 fp4x4_neg(u16 a) {
+    _fp4_a = a;
+    _fp4_cmd_stat = FP4_CMD_NEG;
+    return _fp4_res;
+}
+
+// 4-lane exact fused dot product -> IEEE-754 binary16 (zero rounding error).
+u16 fp4x4_dot(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_DOT;
+    return _fp4_res;
+}
+
+// Seed the hardware IEEE-754 f16 DOT_ACC accumulator.
+void fp4x4_acc_set(u16 f16_val) {
+    _fp4_acc = f16_val;
+}
+
+// Read the hardware IEEE-754 f16 DOT_ACC accumulator (waits if Stage-2 busy).
+u16 fp4x4_acc_get(void) {
+    while ((_fp4_cmd_stat & 1) != 0) {
+    }
+    return _fp4_acc;
+}
+
+// Accumulate exact dot(a, b) into FP4_ACC using IEEE-754 RNE f16 addition.
+u16 fp4x4_dot_acc_step(u16 a, u16 b) {
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_DOT_ACC;
+    while ((_fp4_cmd_stat & 1) != 0) {
+    }
+    return _fp4_acc;
+}
+
+// Functional form: returns f16_add_rne(acc, dot(a, b)).
+u16 fp4x4_dot_acc(u16 a, u16 b, u16 acc) {
+    _fp4_acc = acc;
+    _fp4_a = a;
+    _fp4_b = b;
+    _fp4_cmd_stat = FP4_CMD_DOT_ACC;
+    while ((_fp4_cmd_stat & 1) != 0) {
+    }
+    return _fp4_acc;
+}
+
+// Quantize IEEE-754 f16 -> scalar fp4 (bits [3:0], upper bits 0, exact RNE).
+u16 fp4_from_f16(u16 f16_val) {
+    _fp4_a = f16_val;
+    _fp4_cmd_stat = FP4_CMD_F16_TO_FP4;
+    return _fp4_res;
+}
+
+// Convert lane (0..3) of fp4x4 `v` -> exact IEEE-754 binary16.
+u16 fp4_to_f16(u16 v, u16 lane) {
+    _fp4_a = v;
+    _fp4_b = lane & 3;
+    _fp4_cmd_stat = FP4_CMD_FP4_TO_F16;
+    return _fp4_res;
+}
+
+// Extract lane (0..3) of fp4x4 `v` -> scalar fp4 in bits [3:0].
+u16 fp4x4_extract(u16 v, u16 lane) {
+    _fp4_a = v;
+    _fp4_b = lane & 3;
+    _fp4_cmd_stat = FP4_CMD_EXTRACT;
+    return _fp4_res;
+}
+
+// Pack 4 IEEE-754 f16 values into a single fp4x4 word (exact RNE per lane).
+u16 fp4x4_pack(u16 f0, u16 f1, u16 f2, u16 f3) {
+    _fp4_a = f0;
+    _fp4_cmd_stat = (0 << 4) | FP4_CMD_PACK_F16;
+    _fp4_a = f1;
+    _fp4_cmd_stat = (1 << 4) | FP4_CMD_PACK_F16;
+    _fp4_a = f2;
+    _fp4_cmd_stat = (2 << 4) | FP4_CMD_PACK_F16;
+    _fp4_a = f3;
+    _fp4_cmd_stat = (3 << 4) | FP4_CMD_PACK_F16;
+    return _fp4_res;
+}

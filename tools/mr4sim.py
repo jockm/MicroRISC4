@@ -62,6 +62,7 @@ CAP_CROSS_TRAPS  = 1 << 7
 CAP_EPC_ERET     = 1 << 8
 CAP_SDRAM_CACHE  = 1 << 9
 CAP_PIPELINED    = 1 << 10
+CAP_FP4          = 1 << 11
 TRAP_BASE       = 0x0100
 
 # MicroRISC4 Primary Opcodes (Bits [7:4] / [15:12])
@@ -982,6 +983,11 @@ class MicroRISC4Sim:
         self.fpu_b = 0
         self.fpu_res = 0
         self.fpu_flags = 0  # {NV(4), DZ(3), OF(2), UF(1), NX(0)}
+        self.enable_fp4 = False
+        self.fp4_a = 0
+        self.fp4_b = 0
+        self.fp4_res = 0
+        self.fp4_acc = 0
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -1360,6 +1366,178 @@ class MicroRISC4Sim:
         self.fpu_res = res & 0xFFFF
         self.fpu_flags = (self.fpu_flags | fl) & 0x1F
 
+    @staticmethod
+    def _fp4_quant_mag4_rne(m4: int) -> int:
+        if m4 <= 1:
+            return 0
+        if m4 <= 2:
+            return 1
+        if m4 <= 5:
+            return 2
+        if m4 <= 6:
+            return 3
+        if m4 <= 10:
+            return 4
+        if m4 <= 13:
+            return 5
+        if m4 <= 20:
+            return 6
+        return 7
+
+    @staticmethod
+    def _fp4_f16_to_nib(f16: int) -> int:
+        sgn = (f16 >> 15) & 1
+        abs15 = f16 & 0x7FFF
+        if abs15 > 0x7C00:
+            return 0  # NaN -> +0.0
+        if abs15 <= 0x3400:
+            mag = 0
+        elif abs15 < 0x3A00:
+            mag = 1
+        elif abs15 <= 0x3D00:
+            mag = 2
+        elif abs15 < 0x3F00:
+            mag = 3
+        elif abs15 <= 0x4100:
+            mag = 4
+        elif abs15 < 0x4300:
+            mag = 5
+        elif abs15 <= 0x4500:
+            mag = 6
+        else:
+            mag = 7
+        return (sgn << 3) | mag
+
+    @staticmethod
+    def _fp4_dot4_to_f16(dot4: int) -> int:
+        if dot4 == 0:
+            return 0x0000
+        sgn = 1 if dot4 < 0 else 0
+        mag = -dot4 if sgn else dot4  # 1..576 (units of 0.25)
+        k = mag.bit_length() - 1      # 0..9
+        exp_val = 13 + k
+        frac10 = ((mag & ((1 << k) - 1)) << (10 - k)) if k > 0 else 0
+        return (sgn << 15) | (exp_val << 10) | frac10
+
+    def _fp4_f16_add_rne(self, a: int, b: int) -> int:
+        a &= 0xFFFF
+        b &= 0xFFFF
+        a_s, a_e, a_f = (a >> 15) & 1, (a >> 10) & 0x1F, a & 0x3FF
+        b_s, b_e, b_f = (b >> 15) & 1, (b >> 10) & 0x1F, b & 0x3FF
+        a_z, b_z = (a_e == 0 and a_f == 0), (b_e == 0 and b_f == 0)
+        a_inf, b_inf = (a_e == 31 and a_f == 0), (b_e == 31 and b_f == 0)
+        a_nan, b_nan = (a_e == 31 and a_f != 0), (b_e == 31 and b_f != 0)
+        if a_nan or b_nan:
+            return 0x7E00
+        if a_inf and b_inf:
+            return 0x7E00 if (a_s ^ b_s) else ((a_s << 15) | 0x7C00)
+        if a_inf:
+            return (a_s << 15) | 0x7C00
+        if b_inf:
+            return (b_s << 15) | 0x7C00
+        if a_z and b_z:
+            return (a_s & b_s) << 15
+        if a_z:
+            return b
+        if b_z:
+            return a
+        a_sig = ((1 if a_e != 0 else 0) << 10) | a_f
+        b_sig = ((1 if b_e != 0 else 0) << 10) | b_f
+        a_eb = 1 if a_e == 0 else a_e
+        b_eb = 1 if b_e == 0 else b_e
+        a_ge_b = (a_eb > b_eb) or (a_eb == b_eb and a_sig >= b_sig)
+        big_s, big_e, big_sig = (a_s, a_eb, a_sig) if a_ge_b else (b_s, b_eb, b_sig)
+        sml_e, sml_sig = (b_eb, b_sig) if a_ge_b else (a_eb, a_sig)
+        diff = big_e - sml_e
+        big_ext = big_sig << 3
+        sml_ext = sml_sig << 3
+        if diff >= 15:
+            sml_al = 1 if sml_sig else 0
+        else:
+            lost = 1 if (diff > 0 and (sml_ext & ((1 << diff) - 1)) != 0) else 0
+            sml_al = (sml_ext >> diff) | lost
+        if a_s ^ b_s:
+            r_sig = big_ext - sml_al
+            if r_sig == 0:
+                return 0x0000
+        else:
+            r_sig = big_ext + sml_al
+        res, _ = self._fp16_norm_round(big_s, big_e, r_sig)
+        return res
+
+    def _exec_fp4_cmd(self, cmd_word: int):
+        """Exact mirror of hardware Fp4x4Accelerator (0x0038-0x003C, OCP MXFP4 E2M1)."""
+        MAG2 = (0, 1, 2, 3, 4, 6, 8, 12)
+        F16_POS = (0x0000, 0x3800, 0x3C00, 0x3E00, 0x4000, 0x4200, 0x4400, 0x4600)
+        cmd = cmd_word & 0x0F
+        pack_lane = (cmd_word >> 4) & 0x03
+        a = self.fp4_a & 0xFFFF
+        b = self.fp4_b & 0xFFFF
+
+        if cmd in (0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6):
+            out = 0
+            for lane in range(4):
+                an = (a >> (lane * 4)) & 0xF
+                bn = (b >> (lane * 4)) & 0xF
+                sa, ma = (an >> 3) & 1, an & 7
+                sb, mb = (bn >> 3) & 1, bn & 7
+                if cmd in (0x0, 0x1):
+                    eff_sb = sb ^ (1 if cmd == 0x1 else 0)
+                    vma, vmb = MAG2[ma], MAG2[mb]
+                    if sa == eff_sb:
+                        rs, rm2 = sa, vma + vmb
+                    elif vma > vmb:
+                        rs, rm2 = sa, vma - vmb
+                    elif vmb > vma:
+                        rs, rm2 = eff_sb, vmb - vma
+                    else:
+                        rs, rm2 = 0, 0
+                    rn = (rs << 3) | self._fp4_quant_mag4_rne(rm2 * 2)
+                elif cmd == 0x2:
+                    rs = sa ^ sb
+                    rn = (rs << 3) | self._fp4_quant_mag4_rne(MAG2[ma] * MAG2[mb])
+                elif cmd in (0x3, 0x4):
+                    a_lt = (
+                        (sa and not sb)
+                        or (not sa and not sb and ma < mb)
+                        or (sa and sb and ma > mb)
+                    )
+                    rn = (bn if a_lt else an) if cmd == 0x4 else (an if a_lt else bn)
+                elif cmd == 0x5:
+                    rn = ma
+                else:  # 0x6 NEG
+                    rn = an ^ 0x8
+                out |= (rn & 0xF) << (lane * 4)
+            self.fp4_res = out & 0xFFFF
+        elif cmd in (0x7, 0x8):
+            dot4 = 0
+            for lane in range(4):
+                an = (a >> (lane * 4)) & 0xF
+                bn = (b >> (lane * 4)) & 0xF
+                prod = MAG2[an & 7] * MAG2[bn & 7]
+                if ((an ^ bn) >> 3) & 1:
+                    dot4 -= prod
+                else:
+                    dot4 += prod
+            dot_f16 = self._fp4_dot4_to_f16(dot4)
+            if cmd == 0x7:
+                self.fp4_res = dot_f16
+            else:
+                acc_new = self._fp4_f16_add_rne(self.fp4_acc, dot_f16)
+                self.fp4_acc = acc_new
+                self.fp4_res = acc_new
+        elif cmd == 0x9:
+            self.fp4_res = self._fp4_f16_to_nib(a)
+        elif cmd == 0xA:
+            nib = (a >> ((b & 3) * 4)) & 0xF
+            self.fp4_res = ((nib & 8) << 12) | F16_POS[nib & 7]
+        elif cmd == 0xB:
+            nib = self._fp4_f16_to_nib(a)
+            sh = pack_lane * 4
+            self.fp4_res = ((self.fp4_res & ~(0xF << sh)) | (nib << sh)) & 0xFFFF
+        elif cmd == 0xC:
+            self.fp4_res = (a >> ((b & 3) * 4)) & 0xF
+
     def _exec_math_cmd(self, cmd: int):
         """Exact mirror of hardware 1-DSP MathAccelerator (0x0010-0x0016)."""
         cmd &= 0x0F
@@ -1469,6 +1647,17 @@ class MicroRISC4Sim:
                 return self.fpu_res & WORD_MASK
             if addr == 0x0034:
                 return self.fpu_flags & 0x1F
+        if self.enable_fp4 and 0x0038 <= addr <= 0x003C:
+            if addr == 0x0038:
+                return self.fp4_a & WORD_MASK
+            if addr == 0x0039:
+                return self.fp4_b & WORD_MASK
+            if addr == 0x003A:
+                return 0x0000
+            if addr == 0x003B:
+                return self.fp4_res & WORD_MASK
+            if addr == 0x003C:
+                return self.fp4_acc & WORD_MASK
         if addr == ADDR_CPU_VER:
             return CPU_VERSION_WORD
         if addr == ADDR_CPU_CAPS:
@@ -1481,6 +1670,8 @@ class MicroRISC4Sim:
                 caps |= CAP_MATH_ACCEL
             if getattr(self, "enable_fpu", False):
                 caps |= CAP_FPU
+            if getattr(self, "enable_fp4", False):
+                caps |= CAP_FP4
             if self.sd_card is not None:
                 caps |= CAP_SPI
             if self.sdram_cache is not None:
@@ -1558,6 +1749,16 @@ class MicroRISC4Sim:
                 self._exec_fpu_cmd(val)
             elif addr == 0x0034:
                 self.fpu_flags = val & 0x1F
+            return
+        elif self.enable_fp4 and 0x0038 <= addr <= 0x003C:
+            if addr == 0x0038:
+                self.fp4_a = val & WORD_MASK
+            elif addr == 0x0039:
+                self.fp4_b = val & WORD_MASK
+            elif addr == 0x003A:
+                self._exec_fp4_cmd(val)
+            elif addr == 0x003C:
+                self.fp4_acc = val & WORD_MASK
             return
         elif addr == 0x0018 and self.sd_card is not None:
             self.sd_card.set_ctrl(val)
@@ -2054,6 +2255,7 @@ def main():
     parser.add_argument("--disable-uart", action="store_true", help="Disable UART MMIO at 0x000E/0x000F (treat as RAM)")
     parser.add_argument("--enable-math", action="store_true", help="Enable 32-bit Math Accelerator MMIO at 0x0010-0x0016 (sets CAP_MATH_ACCEL)")
     parser.add_argument("--enable-fpu", action="store_true", help="Enable IEEE-754 binary16 (fp16) FPU MMIO at 0x0030-0x0034 (sets CAP_FPU)")
+    parser.add_argument("--enable-fp4", action="store_true", help="Enable OCP MXFP4 (E2M1) fp4x4 SIMD/dot MMIO at 0x0038-0x003C (sets CAP_FP4)")
     parser.add_argument("--trapbase", type=lambda x: int(x, 0), default=0x0100, help="Vector table base address (default: 0x0010)")
     parser.add_argument("--startaddr", type=lambda x: int(x, 0), default=None,
                         help="Starting word address (hex e.g. 0x0100). Default: reset vector at mem[0xFFF0]")
@@ -2082,6 +2284,7 @@ def main():
     sim.enable_uart = not args.disable_uart
     sim.enable_math = args.enable_math
     sim.enable_fpu = args.enable_fpu
+    sim.enable_fp4 = args.enable_fp4
     sim.trap_base = args.trapbase & ADDR_MASK
     if args.sd_image:
         sim.sd_card = SpiSdCard(Path(args.sd_image).read_bytes())
@@ -2113,6 +2316,7 @@ def main():
             ws.enable_cpuid = not args.disable_cpuid
             ws.enable_math = args.enable_math
             ws.enable_fpu = args.enable_fpu
+            ws.enable_fp4 = args.enable_fp4
             ws.trap_base = args.trapbase & ADDR_MASK
             ws.load_binary(worker_bin, offset=0)
             ws.pc = 0x0100

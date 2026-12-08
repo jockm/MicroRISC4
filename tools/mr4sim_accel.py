@@ -118,6 +118,7 @@ class FastCore(ctypes.Structure):
         ("enable_uart", ctypes.c_uint8),
         ("enable_math", ctypes.c_uint8),
         ("enable_fpu", ctypes.c_uint8),
+        ("enable_fp4", ctypes.c_uint8),
         ("has_sd", ctypes.c_uint8),
         ("watch_low_mem", ctypes.c_uint8),
         ("capture_uart", ctypes.c_uint8),
@@ -132,6 +133,10 @@ class FastCore(ctypes.Structure):
         ("math_res_lo", ctypes.c_uint16),
         ("math_res_hi", ctypes.c_uint16),
         ("math_div_by_zero", ctypes.c_uint8),
+        ("fp4_a", ctypes.c_uint16),
+        ("fp4_b", ctypes.c_uint16),
+        ("fp4_res", ctypes.c_uint16),
+        ("fp4_acc", ctypes.c_uint16),
         ("rx_buf", ctypes.POINTER(ctypes.c_uint8)),
         ("rx_pos", ctypes.c_uint32),
         ("rx_len", ctypes.c_uint32),
@@ -265,6 +270,7 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
     fc.enable_uart = 1 if getattr(sim, "enable_uart", True) else 0
     fc.enable_math = 1 if getattr(sim, "enable_math", False) else 0
     fc.enable_fpu = 1 if getattr(sim, "enable_fpu", False) else 0
+    fc.enable_fp4 = 1 if getattr(sim, "enable_fp4", False) else 0
     fc.cycles = sim.cycles
 
     # Pending traps
@@ -282,6 +288,10 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
     fc.math_res_lo = sim.math_res_lo & 0xFFFF
     fc.math_res_hi = sim.math_res_hi & 0xFFFF
     fc.math_div_by_zero = sim.math_div_by_zero & 1
+    fc.fp4_a = getattr(sim, "fp4_a", 0) & 0xFFFF
+    fc.fp4_b = getattr(sim, "fp4_b", 0) & 0xFFFF
+    fc.fp4_res = getattr(sim, "fp4_res", 0) & 0xFFFF
+    fc.fp4_acc = getattr(sim, "fp4_acc", 0) & 0xFFFF
 
     # UART RX
     rx_bytes = bytearray(b & 0xFF for b in sim.rx_queue)
@@ -449,6 +459,10 @@ def _unpack_core_from_c(sim, fc: FastCore, mem_buf: bytearray):
     sim.math_res_lo = int(fc.math_res_lo)
     sim.math_res_hi = int(fc.math_res_hi)
     sim.math_div_by_zero = int(fc.math_div_by_zero)
+    sim.fp4_a = int(fc.fp4_a)
+    sim.fp4_b = int(fc.fp4_b)
+    sim.fp4_res = int(fc.fp4_res)
+    sim.fp4_acc = int(fc.fp4_acc)
 
     # UART RX remaining bytes
     consumed = int(fc.rx_pos)

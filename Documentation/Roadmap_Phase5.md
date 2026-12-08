@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); **Track R.1a COMPLETE** (`Fp4x4Accelerator` OCP MXFP4 E2M1 hardware + exhaustive ROHD tests + Yosys ECP5 `1,112 LUT4`, `0` DSPs); next: **Track R.1b** (`lib/fp4_soft.a4` + sim + `make test-fp4`)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
+> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt — ALL `0` DRC, `LEC` PASS!); **Track R.1 COMPLETE** (`Fp4x4Accelerator` OCP MXFP4 E2M1 HW + `lib/fp4.a4` + `lib/fp4_soft.a4` + Python/C99 `--enable-fp4` + `make test-fp4` 4-way bit-exact co-sim, `20.2×` HW speedup!); next: **Track R.2** (first-class `fp4` & `fp4x4` in ACT4)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -83,16 +83,18 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ### Track R: `FP4x4` Micro-Floating-Point, Vectors & Matrix Support
 *Goal: Extend MicroRISC4's arithmetic beyond IEEE-754 `f16` with ultra-compact 4-bit floating point packed 4-per-word (`fp4x4`, with scalar `fp4` as a 1-lane special case) — unlocking 4× SIMD compute density per 16-bit word, optional vector extensions, and native `4×4` / tiled matrix operations (a tiny tensor-core tile per core, scaling across 2D meshes).*
 
-- [ ] **R.1 `fp4` / `fp4x4` Format Specification & Hardware Accelerator (`CPU_CAPS.b11 = 0x0800`)**
-  - [x] **R.1a OCP MXFP4 (E2M1) Hardware Accelerator & Exhaustive ROHD Verification:**
-    - Locked standard **OCP MXFP4 E2M1** (`{s[3], e[2:1], m[0]}`, finite saturating `0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6`, no NaN/Inf, exact RNE; scalar `fp4` = lane 0 in `[3:0]` with `[15:4] = 0`).
+- [x] **R.1 `fp4` / `fp4x4` Format Specification & Hardware Accelerator (`CPU_CAPS.b11 = 0x0800`)**
+  - [x] **R.1a OCP MXFP4 (E2M1) Hardware Accelerator & Exhaustive ROHD Verification (`a39794b`):**
+    - Locked standard **OCP MXFP4 E2M1** (`{s[3], e[2:1], m[0]}`, finite saturating `0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6`, exact RNE, no NaN/Inf; scalar `fp4` = lane 0 in `[3:0]` with `[15:4] = 0`).
     - Implemented `Fp4x4Accelerator` (`hdl/mr4/lib/fp4x4_accelerator.dart`, MMIO `0x0038–0x003C`, `CPU_CAPS.b11 = 0x0800` since `b5` is already `capSpi`, wired into `CpuCore`, `AsicTop`, `Cl5Top`, `Ulx3sTop`, `Mr4Tile`, `Mr4MeshTile`, and `--enable-fp4` generators):
       - 1-cycle 4-lane packed `fp4x4` `ADD`, `SUB`, `MUL`, `MIN`, `MAX`, `ABS`, `NEG`, `F16_TO_FP4`, `FP4_TO_F16`, `PACK_F16`, `EXTRACT`,
       - 1-cycle **lossless 4-lane fused dot-product `DOT(A, B) -> f16`** (exact in quarter-integers `[-576, +576]`, zero rounding error!),
       - 2-cycle pipelined **IEEE-754 RNE `DOT_ACC` (`FP4_ACC += DOT(A, B)`)** supporting 1-op/cycle back-to-back throughput and operand preload overlap.
     - Verified `fp4x4_accelerator_test.dart` (exhaustive 256-pair `16×16` 4-lane verification + exact RNE boundary sweep + `DOT`/`DOT_ACC` specials + 4-stage & 8-stage `CpuCore` live MMIO execution) and Yosys ECP5 synthesis (**`1,112 LUT4`**, `80 TRELLIS_FF`, **`0` DSPs**, `0` latches/warnings).
-  - [ ] **R.1b Bit-Exact Software Library, Simulators & Co-Sim (`make test-fp4`):**
-    - Add bit-exact software emulation library (`lib/fp4_soft.a4`), `--enable-fp4` in `tools/mr4sim.py` and `tools/mr4sim_fast.c`, and co-sim target `make test-fp4` verifying ROHD HW == Python sim == C99 sim == `lib/fp4_soft.a4` bit-for-bit.
+  - [x] **R.1b Bit-Exact Software Library, Simulators & Co-Sim (`make test-fp4`):**
+    - Added `lib/fp4.a4` (HW MMIO helper library) and self-contained bit-exact `lib/fp4_soft.a4` (zero BSS, zero external deps).
+    - Added `--enable-fp4` (`CPU_CAPS.b11`, MMIO `0x0038–0x003C`) to both `tools/mr4sim.py` and native C99 `tools/mr4sim_fast.c` (`tools/mr4sim_accel.py`).
+    - Added `tools/test_fp4.py` + `make test-fp4` verifying 441-word exhaustive bit-exact parity across **Oracle == Python sim == C99 sim == `lib/fp4_soft.a4` == ROHD RTL** (`71,933` cyc HW vs `1,450,000` cyc SW = **`20.2×` HW speedup**).
 - [ ] **R.2 First-Class `fp4` & `fp4x4` Language Support in ACT4**
   - Add `fp4` and `fp4x4` primitive 16-bit types (`sizeof == 1`) to `tools/act4c.py` (and resident `ACT4C.PRG` parity) with `--hw-fp4` lowering, `_act4_require_hw_fp4` startup guard, lane/vector literals, arithmetic/dot intrinsics, and automatic `lib/fp4_soft.a4` fallback.
   - Build a live multi-core FPGA showcase demo (e.g., 4-bit quantized tiny MLP / matrix-vector inference running across 4–16 cores on ULX3S-85F / Colorlight 5A-75B, comparing `fp4x4` vs `f16` cycles and throughput).

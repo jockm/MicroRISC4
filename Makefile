@@ -217,7 +217,7 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-mesh2d test-xi test-asm sim debug \
+        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-fp4 test-mesh2d test-xi test-asm sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh32 ulx3s-mesh40 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
@@ -386,6 +386,11 @@ test-csp:
 test-fp16:
 	@echo "==> Running ACT4 Native FP16 (f16 + --hw-fpu + fp16_soft) test suite (Track K)..."
 	@$(PYTHON) tools/test_fp16.py
+	@$(DOT_CLEAN_CMD)
+
+test-fp4:
+	@echo "==> Running OCP MXFP4 (E2M1) fp4x4 Co-Sim suite (Phase 5 Track R.1)..."
+	@$(PYTHON) tools/test_fp4.py
 	@$(DOT_CLEAN_CMD)
 
 test-mesh2d:

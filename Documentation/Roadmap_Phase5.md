@@ -1,4 +1,4 @@
-# MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 & Vectors, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
+# MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
 > **Status:** Planning / Ready for Phase 5 Kickoff (builds directly on Phase 4 [Roadmap_Phase4.md](Roadmap_Phase4.md), Section 5 speed ceilings, and [ObservedIssues.md](ObservedIssues.md)).
 > **Related Documents:** [Roadmap_Phase4.md](Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
@@ -57,8 +57,8 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 ---
 
-### Track R: `FP4x4` Micro-Floating-Point & Optional `f16` / `fp4x4` Vectors
-*Goal: Extend MicroRISC4's arithmetic beyond IEEE-754 `f16` with ultra-compact 4-bit floating point packed 4-per-word (`fp4x4`, with scalar `fp4` as a 1-lane special case) — unlocking 4× SIMD compute density per 16-bit word for edge AI, DSP, and graphics — plus optional vector extensions.*
+### Track R: `FP4x4` Micro-Floating-Point, Vectors & Matrix Support
+*Goal: Extend MicroRISC4's arithmetic beyond IEEE-754 `f16` with ultra-compact 4-bit floating point packed 4-per-word (`fp4x4`, with scalar `fp4` as a 1-lane special case) — unlocking 4× SIMD compute density per 16-bit word, optional vector extensions, and native `4×4` / tiled matrix operations (a tiny tensor-core tile per core, scaling across 2D meshes).*
 
 - [ ] **R.1 `fp4` / `fp4x4` Format Specification & Hardware Accelerator (`CPU_CAPS.b5`)**
   - Lock down the 4-bit floating-point encoding (evaluate **E2M1** — standard OCP MXFP4 / IEEE-like `{s[3], e[2:1], m[0]}`, values `0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6` — vs **E1M2**; verify dynamic range & exact rounding rules).
@@ -77,6 +77,10 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - *Option B — Memory-Streaming Vector Engine (DMA-like `vop` on SRAM ranges):* `v_add(dst, a, b, len)`, `v_mul(...)`, `v_dot(a, b, len) -> f16` streaming directly from Port B SRAM at 1 word/cycle (`4× fp4` ops/cycle or `1× f16` op/cycle) with minimal LUT overhead and zero ISA opcode pressure.
     - *Option C — ACT4 Language Vector Types (`vec<f16, N>` / `vec<fp4x4, N>`) lowered onto Option A or B (and scalar loops when absent).*
   - Implement the chosen design, ACT4 syntax, simulator/ROHD tests, and FPGA benchmark.
+- [ ] **R.4 Matrix Support (`f16` & `fp4x4` Micro-Tensor-Core Tiles + Multi-Core GEMM)** *(Follows R.3 Vector Design)*
+  - **Why `fp4x4` + Matrix is a natural fit on MicroRISC4:** An entire **`4×4` `fp4` matrix** packs into just **4× 16-bit words (`4 × fp4x4`)** — matching MicroRISC4's 4-register width and enabling a 4×4×4 micro-GEMM (`64` MACs → `f16` accumulators or requantized `4 × fp4x4`) in just 16 `fp4x4_dot` ops!
+  - Design & add matrix primitives/library + optional ACT4 matrix syntax (`mat_mul`, `mat_vec`, `mat_transpose`, `mat_add`, `mat_scale`, `mat_quantize_f16_to_fp4x4`) for both `f16` and packed `fp4x4` tiles (hardware-accelerated via the R.1/R.3 dot/vector unit or optional small `4×4` systolic/GEMM co-processor block, with bit-exact software fallback).
+  - Build a **2D-Mesh Distributed GEMM Demo** (`gemm_fp4.a4` / `gemm_f16.a4`): systolic / Cannon-style tiled matrix multiply across a `4×4` (16-core ULX3S-85F) or `16×16` (256-core MR4 Node) mesh using `chan_east()`/`chan_south()`, benchmarking effective `GFLOP/s` (`f16`) and `TOPS` (`fp4x4`).
 
 ---
 
@@ -165,7 +169,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 ## 3. Open Design Decisions to Align On Before Starting Tracks R, S, U & V
 
-1. **Track R (`fp4x4` & Vectors):** Confirm 4-bit float encoding (**OCP MXFP4 `E2M1`** recommended for standard ML/DSP range vs custom `E1M2`) and choose the vector architecture (Option A fixed SIMD regs vs Option B streaming SRAM vector engine vs Option C ACT4 sugar).
+1. **Track R (`fp4x4`, Vectors & Matrices):** Confirm 4-bit float encoding (**OCP MXFP4 `E2M1`** recommended for standard ML/DSP range vs custom `E1M2`) and choose the vector/matrix architecture (Option A fixed SIMD regs vs Option B streaming SRAM vector/tile-GEMM engine vs Option C ACT4 sugar).
 2. **Track S (`ThinServer`):** Pull exact wire packet headers/opcodes from [github.com/jockm/ThinServer](https://github.com/jockm/ThinServer) before coding `os_thinserver.a4` so MR4OS speaks its native protocol out of the box.
 3. **Track T (Pipelines):** Decide whether initial pipes use true concurrent multi-core kernel ring buffers (faster, showcases multi-core MR4OS!) or temp-file staging first (simpler on 1-worker configs), or both.
 4. **Track U (Games):** Pick the top 2–3 games to ship first (e.g., Checkers + data-driven Adventure + Life/Rogue-lite).
@@ -176,7 +180,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 Phase 5 is complete when:
 1. **Silicon Speed Frontier:** Verified closed-GDSII (`0` DRC, `6_final_lec` PASS) reaches **`>= 550 MHz`** on IHP 130 nm hard SRAM, **`>= 2.1 GHz`** on 45 nm, and **`>= 4.5 GHz`** (RVT) / **`>= 5.0 GHz`** (Mixed-Vt SLVT) on 7 nm ASAP7.
-2. **`FP4x4` & Vectors:** `fp4` / `fp4x4` hardware accelerator + ACT4 language support + chosen vector extension pass ROHD/simulator/FPGA tests with a live quantized compute demo.
+2. **`FP4x4`, Vectors & Matrices:** `fp4` / `fp4x4` hardware accelerator + ACT4 language support + chosen vector and matrix extensions pass ROHD/simulator/FPGA tests with a live quantized compute & distributed 2D-mesh GEMM demo.
 3. **`ThinServer` MR4OS:** Colorlight 5A-75B boots MR4OS over a single UART with working `ThinServer` remote FS, time syscalls, local/remote console switching, and at least 2 live UI apps.
 4. **Shell 2.0 & Software Tools:** Redirection (`<`, `>`, `>>`), pipelines (`|`), `if`/`else`/`while` scripts, `ls -l`, `more`, `wc`, `tail`, `diff`, `find`, `grep`, `MBUILD.PRG`, `ROFF.PRG` + `!MAN`, and >= 2 games run natively on MR4OS and pass `tools/test_os.py`.
 5. **ACT4 Stdlib & Selective DCE:** Importing `std_*.a4` emits only referenced functions/runtime stubs on both host `act4c.py` and resident `ACT4C.PRG`, with `for`, `switch`, `enum`, and ROM `const` tables verified end-to-end.

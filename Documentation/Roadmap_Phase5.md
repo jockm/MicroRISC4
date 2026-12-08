@@ -1,7 +1,7 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Planning / Ready for Phase 5 Kickoff (builds directly on Phase 4 [Roadmap_Phase4.md](Roadmap_Phase4.md), Section 5 speed ceilings, and [ObservedIssues.md](ObservedIssues.md)).
-> **Related Documents:** [Roadmap_Phase4.md](Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
+> **Status:** Active — Track Q in progress (builds directly on completed Phase 4 [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md), Section 5 speed ceilings, and [ObservedIssues.md](ObservedIssues.md)).
+> **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
 
@@ -41,10 +41,10 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ### Track Q: Pushing the Physical Silicon Speed Wall
 *Goal: Stop settling for the bottom of our frequency bands — systematically close every microarchitectural & physical gap to reach the upper edge of the Section 5 ceilings across 130 nm, 45 nm, and 7 nm (all `0` DRC, `6_final_lec` PASS).*
 
-- [ ] **Q.1 Datapath FF Cleanup & Balanced `EX1` / `EX2` Superpipeline Split**
-  - Strip unnecessary synchronous resets from pure datapath pipeline registers (`m_data_q`, `m_data_inv_q`, `rfAddA/B`, `ex` operands) so Yosys maps them to fastest `$_DFF_P_` cells instead of muxed-reset flops.
-  - Profile post-route OpenROAD STA paths on 130 nm, 45 nm, and 7 nm; split the `EX` Kogge-Stone ALU / forwarding / branch-compare cone cleanly (`~12–15 FO4/stage`, optional `pipelineDepth = 8` or balanced `7`-stage retiming) so ALU + forwarding never caps `F_max`.
-  - Add a tiny `2`-entry L0 data/stack write-through cache or bypass buffer if `sramDiv=3/4` data-load CPI becomes the bottleneck.
+- [ ] **Q.1 Datapath FF Cleanup, Balanced `EX1` / `EX2` Superpipeline & Pipelined L0 Fetch**
+  - [x] **Q.1a Zero-IPC-Loss Datapath FF Sync-Reset Pruning & Boot ROM Page Decode (`70b9edb`):** Pruned `435` unnecessary sync-reset datapath FFs (`1,067 → 632`, reset-free FFs `120 → 543`), added parallel `pSumInv` in `KoggeStoneAdder16`, and replaced 12-gate Boot ROM comparators with 3-bit page decode (`asap7` `mr4_asic_fakeram`: **`3,152.31 MHz`**, power cut **`28.7 → 25.2 mW` `-12.2%`**, `0` DRC, `6_final_lec` PASS).
+  - [x] **Q.1b Optional 8-Stage Balanced `EX1` / `EX2` Superpipeline (`0ea2f35`):** Split 16-bit Kogge-Stone into `KoggeStoneHalf1` (`EX1`) + `KoggeStoneHalf2` (`EX2`) under `ASIC_PIPELINE_DEPTH=8`, added late-select `ramPortAStall` + single-comparator `l0Tag`, verified `pipeline8_test.dart` (2/2 PASS) + 4-state dirty-SRAM sims (2/2 PASS) + closed ORFS (`ihp-sg13g2`: `457.5 MHz`, `asap7`: `3.094 GHz`, `0` DRC, `6_final_lec` PASS) — **100% cleared the `EX` adder off the critical path on BOTH 130 nm and 7 nm**, exposing the combinational `port_a_addr → L0 tag → ramPortAStall/aGrant` loop as the sole remaining wall.
+  - [ ] **Q.1c Pipelined L0 Tag-Hit Replay & Unconditional `a_rdata_q1`:** Register `l0MissQ` / `l0BusyQ` (pure-FF `ramPortAStall`) and remove `If(aGrant)` from `a_rdata_q1` so `port_a_addr`→`L0` gets its own full cycle with zero combinational stall feedback into `portAAddr` or `btb_idx_*` (unlocking the full 8-stage `EX1/EX2` speedup on 130 nm, 45 nm, and 7 nm!).
 - [ ] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
   - Close `mr4_sram` (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`) past **`550 MHz`** and push toward **`600–620 MHz`** (measuring exact cycle-adjusted throughput vs `sramDiv=3` and `sramDiv=4`).
   - Benchmark `sky130_fd_sc_hs` (1.8 V high-speed SkyWater cells) alongside `ihp-sg13g2` to establish both open-130 nm speed walls.

@@ -102,6 +102,8 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     final portBRdataOut = addOutput('port_b_rdata', width: dataWidth);
     final portAStallOut = addOutput('port_a_stall');
     final portBStallOut = addOutput('port_b_stall');
+    final portAReplayOut = addOutput('port_a_replay');
+    final portAReplayAddrOut = addOutput('port_a_replay_addr', width: addrWidth);
 
     // =========================================================================
     // 1. Synchronous Integer Clock Divider (`sram_clk_q` = clk / sramDiv)
@@ -116,6 +118,12 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     final ctrlStQ = Logic(name: 'ctrl_st_q', width: 2);
     final ownerQ = Logic(name: 'owner_q', width: 2);
     final bDoneQ = Logic(name: 'b_done_q');
+    // Phase 5 Q.1c: Pure-FF Pipelined L0 Miss Replay state!
+    // Breaks the combinational port_a_addr -> l0Tag -> port_a_stall -> port_a_addr
+    // loop so portAStall, portAReplay, and portAReplayAddr are strictly pure FFs.
+    final l0BusyQ = Logic(name: 'l0_busy_q');
+    final aMissReplayQ = Logic(name: 'a_miss_replay_q');
+    final aMissAddrQ = Logic(name: 'a_miss_addr_q', width: addrWidth);
 
     final sramAddrQ = Logic(name: 'sram_addr_q', width: addrWidth);
     final sramWdataQ = Logic(name: 'sram_wdata_q', width: dataWidth);
@@ -132,6 +140,9 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     ctrlStQ.put(_stIdle);
     ownerQ.put(_ownerARefill);
     bDoneQ.put(0);
+    l0BusyQ.put(0);
+    aMissReplayQ.put(0);
+    aMissAddrQ.put(0);
     sramAddrQ.put(0);
     sramWdataQ.put(0);
     sramWeQ.put(0);
@@ -383,22 +394,26 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     final aL0HitSafe = aL0HitRaw & (~bWriteSram);
 
     final portBReq = portBEn & (~bDoneQ);
-    final portAMissReq = portAEn & (~aL0HitSafe);
-    final aGrant = portAEn & aL0HitSafe;
+    final aNewMiss = portAEn & (~l0BusyQ) & (~aL0HitSafe);
 
-    portAStallOut <= portAMissReq;
+    // Pure-FF Port A stall & 1-cycle miss replay outputs (0 combinational gates!)
+    portAStallOut <= l0BusyQ;
     portBStallOut <= portBReq;
+    portAReplayOut <= aMissReplayQ;
+    portAReplayAddrOut <= aMissAddrQ;
 
     // =========================================================================
     // 4. Sequential State Machine & Pipeline Registers (Full core_clk)
-    //    Non-reset datapath FFs (l0Tag, aRdataQ1/Q2) are strictly gated by
-    //    reset-to-0 l0Valid / paV1Q / paV2Q flags.
+    //    Non-reset datapath FFs (l0Tag, aRdataQ1/Q2, aMissAddrQ) are strictly
+    //    gated by reset-to-0 l0Valid / paV1Q / paV2Q / aMissReplayQ flags.
+    //    aRdataQ1 latches l0HitWord unconditionally (zero aGrant enable!).
     // =========================================================================
     Sequential(clk, [
-      If(aGrant, then: [
-        aRdataQ1 < l0HitWord,
-      ]),
+      aRdataQ1 < l0HitWord,
       if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
+      If(aNewMiss, then: [
+        aMissAddrQ < portAAddr,
+      ]),
       for (var i = 0; i < l0Lines; i++)
         If(l0RefillFire & refillL0Idx.eq(Const(i, width: l0LineAw)), then: [
           l0Tag[i] < refillL0Tag,
@@ -411,6 +426,8 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       ctrlStQ: Const(_stIdle, width: 2),
       ownerQ: Const(_ownerARefill, width: 2),
       bDoneQ: Const(0, width: 1),
+      l0BusyQ: Const(0, width: 1),
+      aMissReplayQ: Const(0, width: 1),
       sramAddrQ: Const(0, width: addrWidth),
       sramWdataQ: Const(0, width: dataWidth),
       sramWeQ: Const(0, width: 1),
@@ -422,8 +439,16 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       phaseQ < nextPhase,
       sramClkQ < phaseQ.gte(Const(risePhase, width: 2)),
 
-      // Default clear 1-cycle Port B completion pulse
+      // Default clear 1-cycle Port B completion pulse & Port A replay pulse
       bDoneQ < 0,
+      aMissReplayQ < aNewMiss,
+      If(l0RefillFire, then: [
+        l0BusyQ < 0,
+      ], orElse: [
+        If(aNewMiss, then: [
+          l0BusyQ < 1,
+        ]),
+      ]),
 
       // Coherent L0 valid maintenance (Port B write invalidation wins!)
       for (var i = 0; i < l0Lines; i++)
@@ -452,8 +477,8 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
                   ),
               ctrlStQ < Const(_stWaitRise, width: 2),
             ], orElse: [
-              If(portAMissReq, then: [
-                sramAddrQ < portAAddr,
+              If(l0BusyQ, then: [
+                sramAddrQ < aMissAddrQ,
                 sramWeQ < 0,
                 sramEnQ < 1,
                 ownerQ < Const(_ownerARefill, width: 2),
@@ -519,4 +544,10 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
 
   @override
   Logic? get portBStall => output('port_b_stall');
+
+  @override
+  Logic? get portAReplay => output('port_a_replay');
+
+  @override
+  Logic? get portAReplayAddr => output('port_a_replay_addr');
 }

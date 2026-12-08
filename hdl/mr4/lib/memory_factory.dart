@@ -103,6 +103,16 @@ abstract interface class DualPortMemory {
   /// Optional combinational Port B stall asserted when a multi-cycle decoupled
   /// SRAM (`sramDiv > 1`) is completing a slow SRAM read or write.
   Logic? get portBStall;
+
+  /// Optional 1-cycle registered Port A L0-miss replay pulse (Phase 5 Q.1c).
+  /// When non-null, `portAStall` is a pure FF (`l0BusyQ`) and an L0 miss on
+  /// Cycle T asserts `portAReplay` + `portAReplayAddr` on Cycle T+1 to squash
+  /// the speculative miss word and redirect `portAAddr` cleanly with zero
+  /// combinational L0 logic in the `portAAddr` / `btb_idx` critical path!
+  Logic? get portAReplay;
+
+  /// Registered missed Port A word address paired with [portAReplay].
+  Logic? get portAReplayAddr;
 }
 
 /// Foundry-ready 1-cycle True Dual-Port SRAM macro wrapper
@@ -507,6 +517,10 @@ class AsicDualPortSram extends Module implements DualPortMemory {
 
   @override
   Logic? get portBStall => null;
+  @override
+  Logic? get portAReplay => null;
+  @override
+  Logic? get portAReplayAddr => null;
 }
 
 /// Pure standard-cell flip-flop 1-cycle True Dual-Port RAM (zero FPGA
@@ -839,6 +853,8 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
   late final AsicBootRom bootRom;
   Logic? _portAStallOut;
   Logic? _portBStallOut;
+  Logic? _portAReplayOut;
+  Logic? _portAReplayAddrOut;
 
   DualPortRamWithBootRom({
     required Logic clk,
@@ -1023,6 +1039,15 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
       _portAStallOut! <= mcAdapter.portAStall!;
       _portBStallOut = addOutput('port_b_stall');
       _portBStallOut! <= mcAdapter.portBStall!;
+      _portAReplayOut = addOutput('port_a_replay');
+      _portAReplayOut! <= mcAdapter.portAReplay!;
+      _portAReplayAddrOut = addOutput('port_a_replay_addr', width: addrWidth);
+      _portAReplayAddrOut! <= (sramAddrWidth < addrWidth
+          ? [
+              Const(0, width: addrWidth - sramAddrWidth),
+              mcAdapter.portAReplayAddr!,
+            ].swizzle()
+          : mcAdapter.portAReplayAddr!);
     } else if (useSinglePortSram) {
       final spAdapter = AsicSinglePortSramAdapter(
         clk: clk,
@@ -1149,6 +1174,10 @@ class DualPortRamWithBootRom extends Module implements DualPortMemory {
 
   @override
   Logic? get portBStall => _portBStallOut;
+  @override
+  Logic? get portAReplay => _portAReplayOut;
+  @override
+  Logic? get portAReplayAddr => _portAReplayAddrOut;
 }
 
 /// Pure standard-cell 1W1R flip-flop register file for small ASIC queues/tags
@@ -1947,6 +1976,10 @@ class AsicSinglePortSramAdapter extends Module implements DualPortMemory {
 
   @override
   Logic? get portBStall => null;
+  @override
+  Logic? get portAReplay => null;
+  @override
+  Logic? get portAReplayAddr => null;
 }
 
 /// Central target-selectable memory factory decoupling shared RTL (`CpuCore`,

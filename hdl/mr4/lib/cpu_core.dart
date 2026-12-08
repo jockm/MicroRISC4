@@ -379,6 +379,8 @@ class CpuCore extends Module {
         : (portBWe & ~ramIsMmio);
 
     final resetActive = ~rstN;
+    final portACancelSig =
+        config.sramDiv > 1 ? Logic(name: 'port_a_cancel') : null;
 
     // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
@@ -386,7 +388,8 @@ class CpuCore extends Module {
       clk: clk,
       reset: resetActive,
       portAAddr: portAAddr.slice(addrHigh, 0),
-      portAEn: portAEn,
+      portAEn:
+          portACancelSig != null ? (portAEn & (~portACancelSig)) : portAEn,
       portBAddr: portBAddr.slice(addrHigh, 0),
       portBWdata: portBWdata,
       portBWe: ramBWe,
@@ -411,6 +414,15 @@ class CpuCore extends Module {
     portBRdata <= ram.portBRdata;
     final ramPortAStall = ram.portAStall;
     final ramPortBStall = ram.portBStall;
+    final ramPortAReplay = ram.portAReplay;
+    final ramPortAReplayAddr16 = ram.portAReplayAddr != null
+        ? (ram.portAReplayAddr!.width < 16
+            ? [
+                Const(0, width: 16 - ram.portAReplayAddr!.width),
+                ram.portAReplayAddr!,
+              ].swizzle()
+            : ram.portAReplayAddr!)
+        : null;
 
     // Direct Stride Vector Table Constants (default 0x0100, stride 16 words)
     final trapTableBaseConst = Const(config.trapTableBase, width: 16);
@@ -1241,9 +1253,22 @@ class CpuCore extends Module {
         ? [if2BtbHitQ!, if2BtbSlotQ!, if2BtbTargetQ!].swizzle()
         : null;
 
+    final if2BtbHitEff = (use7Stage && useBtb)
+        ? (ramPortAReplay != null
+            ? (if2BtbHitQ! & (~ramPortAReplay))
+            : if2BtbHitQ!)
+        : Const(0);
+    if (portACancelSig != null) {
+      portACancelSig <= (flush | if2BtbHitEff);
+    }
+
     // Note: If(flush, ...) directly clears iqCntQ/iqWrPtrQ/iqRdPtrQ/idValidQ,
     // so paRespValid/icRespPush/idAdvance/iqPop do NOT need ~flush in their cones!
-    final paRespValid = config.memReadLatency == 2 ? paV2Q : paV1Q;
+    // Under pipelined L0 miss replay (Phase 5 Q.1c), ramPortAReplay squashes the
+    // bogus missed fetch in paV1Q without discarding a valid older word in paV2Q!
+    final paV1Valid =
+        ramPortAReplay != null ? (paV1Q & (~ramPortAReplay)) : paV1Q;
+    final paRespValid = config.memReadLatency == 2 ? paV2Q : paV1Valid;
     final paRespPred = useBtb
         ? (config.memReadLatency == 2
             ? paPred2Q!
@@ -1498,7 +1523,7 @@ class CpuCore extends Module {
     final paRawLaunch =
         ramPortAStall != null ? (portAEn & (~ramPortAStall)) : portAEn;
     final paLaunch =
-        (use7Stage && useBtb) ? ((~if2BtbHitQ!) & paRawLaunch) : paRawLaunch;
+        (use7Stage && useBtb) ? ((~if2BtbHitEff) & paRawLaunch) : paRawLaunch;
     final localInFlight = portAEn |
         paV1Q |
         (config.memReadLatency == 2 ? paV2Q : Const(0));
@@ -1515,24 +1540,17 @@ class CpuCore extends Module {
         use7Stage && useBtb && !useExtCache && ramPortAStall != null;
     Logic? fastPortANext;
     if (useFastFlatPortA) {
-      final preTarget = mux(
-        flush,
-        redirectTarget,
-        mux(if2BtbHitQ!, if2BtbTargetQ!, nextPortAAddr),
-      );
-      // Late-select `ramPortAStall` (Phase 5 Q.1): compute both branches from
-      // early FFs so `ramPortAStall` (L0 tag compare) enters ONLY the final 1-gate
-      // 2:1 mux instead of chaining through OA22 + AO21 + AO221 into btb_idx!
-      final nonStallNext = mux(
-        flush | if2BtbHitQ! | portAEn,
-        preTarget,
-        portAAddr,
-      );
-      final stallHoldNext = mux(
-        flush | if2BtbHitQ!,
-        preTarget,
-        portAAddr,
-      );
+      final btbOrNext = mux(if2BtbHitEff, if2BtbTargetQ!, nextPortAAddr);
+      final replayOrBtb = ramPortAReplay != null
+          ? mux(ramPortAReplay, ramPortAReplayAddr16!, btbOrNext)
+          : btbOrNext;
+      final preTarget = mux(flush, redirectTarget, replayOrBtb);
+      final hasRedirect = ramPortAReplay != null
+          ? (flush | ramPortAReplay | if2BtbHitEff)
+          : (flush | if2BtbHitEff);
+      // Late-select `ramPortAStall` (pure FF `l0BusyQ` when pipelined L0 active):
+      final nonStallNext = mux(hasRedirect | portAEn, preTarget, portAAddr);
+      final stallHoldNext = mux(hasRedirect, preTarget, portAAddr);
       fastPortANext = mux(ramPortAStall, stallHoldNext, nonStallNext);
     }
 
@@ -2491,7 +2509,7 @@ class CpuCore extends Module {
         // suppresses paV1Q and holds portAAddr/portAEn=1 to retry next cycle.
         // In 7-stage+BTB mode, if2BtbHitQ squashes the speculative +1 word!)
         paV1Q < paLaunch,
-        if (config.memReadLatency == 2) paV2Q < paV1Q,
+        if (config.memReadLatency == 2) paV2Q < paV1Valid,
         if (useBtb && use7Stage) ...[
           if2BtbHitQ! < (paLaunch & btbHit),
           if (config.memReadLatency == 2) paPred2Q! < if2BtbBundleQ!,
@@ -2574,22 +2592,70 @@ class CpuCore extends Module {
         //                  nextPortAAddr, unless ramPortAStall == 1 (retry)
         //  - portAEn == 0: portAAddr IS the next un-fetched PC
         if (use7Stage && useBtb)
-          If(if2BtbHitQ!, then: [
-            if (!useFastFlatPortA) portAAddr < if2BtbTargetQ!,
-            portAEn < ((~extIfActive) & (~isExtIf2BtbTarget) & iqHasRoom),
+          If(ramPortAReplay ?? Const(0), then: [
+            if (!useFastFlatPortA && ramPortAReplayAddr16 != null)
+              portAAddr < ramPortAReplayAddr16,
+            portAEn < 1,
             suppressNextBtbQ! < 0,
+          ], orElse: [
+            If(if2BtbHitEff, then: [
+              if (!useFastFlatPortA) portAAddr < if2BtbTargetQ!,
+              portAEn < ((~extIfActive) & (~isExtIf2BtbTarget) & iqHasRoom),
+              suppressNextBtbQ! < 0,
+            ], orElse: [
+              If(portAEn, then: [
+                if (ramPortAStall != null)
+                  If(~ramPortAStall, then: [
+                    if (!useFastFlatPortA) portAAddr < nextPortAAddr,
+                    portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
+                    suppressNextBtbQ! < 0,
+                  ])
+                else ...[
+                  portAAddr < nextPortAAddr,
+                  portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
+                  suppressNextBtbQ! < 0,
+                ],
+              ], orElse: [
+                If((~extIfActive) & iqHasRoom, then: [
+                  if (useExtCache)
+                    If(isExtPortA, then: [
+                      If(~localInFlight, then: [
+                        extIfAddrQ < portAAddr,
+                        extIfPredQ! < btbFetchBundle!,
+                        suppressNextBtbQ! < 0,
+                        extIfStQ < Const(_extIfReq, width: 2),
+                        extIfDropQ < 0,
+                        portAAddr < mux(btbHit, btbRdTarget, portAAddrPlus1),
+                        portAEn < 0,
+                      ]),
+                    ], orElse: [
+                      portAEn < 1,
+                    ])
+                  else
+                    portAEn < 1,
+                ], orElse: [
+                  portAEn < 0,
+                ]),
+              ]),
+            ]),
+          ])
+        else
+          If(ramPortAReplay ?? Const(0), then: [
+            if (ramPortAReplayAddr16 != null) portAAddr < ramPortAReplayAddr16,
+            portAEn < 1,
+            if (useBtb) suppressNextBtbQ! < 0,
           ], orElse: [
             If(portAEn, then: [
               if (ramPortAStall != null)
                 If(~ramPortAStall, then: [
-                  if (!useFastFlatPortA) portAAddr < nextPortAAddr,
+                  portAAddr < nextPortAAddr,
                   portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-                  suppressNextBtbQ! < 0,
+                  if (useBtb) suppressNextBtbQ! < 0,
                 ])
               else ...[
                 portAAddr < nextPortAAddr,
                 portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-                suppressNextBtbQ! < 0,
+                if (useBtb) suppressNextBtbQ! < 0,
               ],
             ], orElse: [
               If((~extIfActive) & iqHasRoom, then: [
@@ -2597,11 +2663,11 @@ class CpuCore extends Module {
                   If(isExtPortA, then: [
                     If(~localInFlight, then: [
                       extIfAddrQ < portAAddr,
-                      extIfPredQ! < btbFetchBundle!,
-                      suppressNextBtbQ! < 0,
+                      if (useBtb) extIfPredQ! < btbFetchBundle!,
+                      if (useBtb) suppressNextBtbQ! < 0,
                       extIfStQ < Const(_extIfReq, width: 2),
                       extIfDropQ < 0,
-                      portAAddr < mux(btbHit, btbRdTarget, portAAddrPlus1),
+                      portAAddr < nextPortAAddr,
                       portAEn < 0,
                     ]),
                   ], orElse: [
@@ -2613,42 +2679,7 @@ class CpuCore extends Module {
                 portAEn < 0,
               ]),
             ]),
-          ])
-        else
-          If(portAEn, then: [
-          if (ramPortAStall != null)
-            If(~ramPortAStall, then: [
-              portAAddr < nextPortAAddr,
-              portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-              if (useBtb) suppressNextBtbQ! < 0,
-            ])
-          else ...[
-            portAAddr < nextPortAAddr,
-            portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-            if (useBtb) suppressNextBtbQ! < 0,
-          ],
-        ], orElse: [
-          If((~extIfActive) & iqHasRoom, then: [
-            if (useExtCache)
-              If(isExtPortA, then: [
-                If(~localInFlight, then: [
-                  extIfAddrQ < portAAddr,
-                  if (useBtb) extIfPredQ! < btbFetchBundle!,
-                  if (useBtb) suppressNextBtbQ! < 0,
-                  extIfStQ < Const(_extIfReq, width: 2),
-                  extIfDropQ < 0,
-                  portAAddr < nextPortAAddr,
-                  portAEn < 0,
-                ]),
-              ], orElse: [
-                portAEn < 1,
-              ])
-            else
-              portAEn < 1,
-          ], orElse: [
-            portAEn < 0,
           ]),
-        ]),
       ]),
     ]);
   }

@@ -130,7 +130,6 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     final sramWeQ = Logic(name: 'sram_we_q');
     final sramEnQ = Logic(name: 'sram_en_q');
 
-    final aRdataQ1 = Logic(name: 'a_rdata_q1', width: dataWidth);
     final aRdataQ2 =
         readLatency == 2 ? Logic(name: 'a_rdata_q2', width: dataWidth) : null;
     final bRdataQ = Logic(name: 'b_rdata_q', width: dataWidth);
@@ -147,7 +146,6 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     sramWdataQ.put(0);
     sramWeQ.put(0);
     sramEnQ.put(0);
-    aRdataQ1.put(0);
     if (aRdataQ2 != null) aRdataQ2.put(0);
     bRdataQ.put(0);
 
@@ -346,8 +344,78 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       l0Tag[i].put(0);
     }
 
-    late final Logic l0HitWord;
-    if (!interleaved) {
+    // Phase 5 Q.1g: When readLatency == 2 and L0 has >= 8 words, split the L0
+    // data read across BOTH pipeline stages:
+    //   Stage 1: 4 tiny (l0Words/4)-word sub-banks -> 4x 16b FFs + 2-bit sel FF
+    //   Stage 2: 4:1 mux -> a_rdata_q2 (zero extra cycles, cuts 16:1 mux in half!)
+    final useBankedL0Pipe =
+        readLatency == 2 && ((!interleaved && l0LineAw >= 3) || (interleaved && l0LineAw >= 2));
+    final aRdataQ1 =
+        useBankedL0Pipe ? null : Logic(name: 'a_rdata_q1', width: dataWidth);
+    if (aRdataQ1 != null) aRdataQ1.put(0);
+    final List<Logic> l0BankRdata = <Logic>[];
+    final List<Logic> l0BankQ = <Logic>[];
+    Logic? l0BankSelR;
+    Logic? l0BankSelQ;
+    Logic? l0HitWord;
+
+    if (useBankedL0Pipe) {
+      l0BankSelQ = Logic(name: 'l0_bank_sel_q', width: 2);
+      l0BankSelQ.put(0);
+      for (var b = 0; b < 4; b++) {
+        final q = Logic(name: 'l0_bank_q_$b', width: dataWidth);
+        q.put(0);
+        l0BankQ.add(q);
+      }
+      if (!interleaved) {
+        final subAw = l0LineAw - 2;
+        final subRaddr = aL0Idx.slice(subAw - 1, 0);
+        final subWaddr = refillL0Idx.slice(subAw - 1, 0);
+        l0BankSelR = aL0Idx.slice(l0LineAw - 1, subAw);
+        final bankSelW = refillL0Idx.slice(l0LineAw - 1, subAw);
+        for (var b = 0; b < 4; b++) {
+          final ram = AsicSmallRam(
+            clk: clk,
+            waddr: subWaddr,
+            wdata: refillWord0,
+            we: l0RefillFire & bankSelW.eq(Const(b, width: 2)),
+            raddr: subRaddr,
+            addrWidth: subAw,
+            dataWidth: dataWidth,
+            name: '${name}_l0_bank${b}_ram',
+          );
+          l0BankRdata.add(ram.rdata);
+        }
+      } else {
+        final subAw = l0LineAw - 1;
+        final subRaddr = aL0Idx.slice(subAw - 1, 0);
+        final subWaddr = refillL0Idx.slice(subAw - 1, 0);
+        final hiBitR = aL0Idx[l0LineAw - 1];
+        final hiBitW = refillL0Idx[l0LineAw - 1];
+        l0BankSelR = [hiBitR, portAAddr[0]].swizzle();
+        final weLo = l0RefillFire & (~hiBitW);
+        final weHi = l0RefillFire & hiBitW;
+        final bankSpecs = <(String, Logic, Logic)>[
+          ('even0', refillWord0, weLo),
+          ('odd0', refillWord1!, weLo),
+          ('even1', refillWord0, weHi),
+          ('odd1', refillWord1!, weHi),
+        ];
+        for (final (tag, wdata, we) in bankSpecs) {
+          final ram = AsicSmallRam(
+            clk: clk,
+            waddr: subWaddr,
+            wdata: wdata,
+            we: we,
+            raddr: subRaddr,
+            addrWidth: subAw,
+            dataWidth: dataWidth,
+            name: '${name}_l0_${tag}_ram',
+          );
+          l0BankRdata.add(ram.rdata);
+        }
+      }
+    } else if (!interleaved) {
       final l0Ram = AsicSmallRam(
         clk: clk,
         waddr: refillL0Idx,
@@ -408,10 +476,21 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     //    gated by reset-to-0 l0Valid / paV1Q / paV2Q / aMissReplayQ flags.
     //    aRdataQ1 latches l0HitWord unconditionally (zero aGrant enable!).
     // =========================================================================
+    // Phase 5 Q.1g: Gate aMissAddrQ strictly by pure FF `~l0BusyQ` (instead of
+    // late `aNewMiss` tag-compare!), cutting `port_a_addr -> selL0Tag -> aNewMiss`
+    // fanout from 13 FFs down to 2 single-bit FFs! While `l0BusyQ==0`, aMissAddrQ
+    // is unused; on the cycle `aNewMiss==1`, `~l0BusyQ==1` latches the exact miss
+    // address and holds it for the entire refill (`l0BusyQ==1`).
     Sequential(clk, [
-      aRdataQ1 < l0HitWord,
-      if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
-      If(aNewMiss, then: [
+      if (useBankedL0Pipe) ...[
+        for (var b = 0; b < 4; b++) l0BankQ[b] < l0BankRdata[b],
+        l0BankSelQ! < l0BankSelR!,
+        aRdataQ2! < _muxTree(l0BankSelQ, l0BankQ),
+      ] else ...[
+        aRdataQ1! < l0HitWord!,
+        if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
+      ],
+      If(~l0BusyQ, then: [
         aMissAddrQ < portAAddr,
       ]),
       for (var i = 0; i < l0Lines; i++)
@@ -526,7 +605,7 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       ]),
     ]);
 
-    portARdataOut <= (readLatency == 2 ? aRdataQ2! : aRdataQ1);
+    portARdataOut <= (readLatency == 2 ? aRdataQ2! : aRdataQ1!);
     portBRdataOut <= bRdataQ;
   }
 

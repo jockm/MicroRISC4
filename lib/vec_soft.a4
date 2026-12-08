@@ -1,0 +1,331 @@
+// ==============================================================================
+// FILE: lib/vec_soft.a4
+// Bit-Exact Software Fallback Mirror of VectorEngine (Phase 5 Track R.3b)
+//
+// Drop-in software implementation of all 16 VectorEngine streaming operations
+// + arbitrary A/B/DST strides for MicroRISC4 cores built without `--enable-vec`.
+// Matches hardware VectorEngine (0x0040-0x0047) bit-for-bit on every op!
+// ==============================================================================
+
+import "fp4_soft.a4";
+import "fp16_soft.a4";
+
+u16 _vec_soft_st_a = 1;
+u16 _vec_soft_st_b = 1;
+u16 _vec_soft_st_d = 1;
+
+void vec_soft_set_strides(u16 stride_a, u16 stride_b, u16 stride_dst) {
+    _vec_soft_st_a = stride_a & 0x00FF;
+    _vec_soft_st_b = stride_b & 0x00FF;
+    _vec_soft_st_d = stride_dst & 0x00FF;
+}
+
+void vec_soft_reset_strides(void) {
+    _vec_soft_st_a = 1;
+    _vec_soft_st_b = 1;
+    _vec_soft_st_d = 1;
+}
+
+// --- Packed fp4x4 Vector Ops ---
+
+void vec_soft_fp4_add(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_add(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_sub(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_sub(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_mul(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_mul(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_min(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_min(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_max(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_max(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_scale(fp4x4 *dst, fp4x4 *a, fp4x4 scale, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 sc = fp4x4_bits(scale);
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_mul(va, sc);
+        pa += _vec_soft_st_a;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+f16 vec_soft_fp4_dot_acc(fp4x4 *a, fp4x4 *b, u16 len, f16 bias) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    u16 acc = f16_bits(bias);
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        acc = fp4x4_soft_dot_acc(va, vb, acc);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        i++;
+    }
+    return f16_from_bits(acc);
+}
+
+f16 vec_soft_fp4_dot(fp4x4 *a, fp4x4 *b, u16 len) {
+    return vec_soft_fp4_dot_acc(a, b, len, 0.0);
+}
+
+void vec_soft_fp4_relu(fp4x4 *dst, fp4x4 *a, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pd; *ptr = fp4x4_soft_max(va, 0x0000);
+        pa += _vec_soft_st_a;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+// --- IEEE-754 f16 Vector Ops ---
+
+void vec_soft_f16_add(f16 *dst, f16 *a, f16 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = _fp4s_f16_add_rne(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_f16_sub(f16 *dst, f16 *a, f16 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = _fp4s_f16_add_rne(va, vb ^ 0x8000);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_f16_mul(f16 *dst, f16 *a, f16 *b, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        ptr = pd; *ptr = fp16_soft_mul(va, vb);
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_f16_scale(f16 *dst, f16 *a, f16 scale, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 sc = f16_bits(scale);
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pd; *ptr = fp16_soft_mul(va, sc);
+        pa += _vec_soft_st_a;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+f16 vec_soft_f16_dot_acc(f16 *a, f16 *b, u16 len, f16 bias) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pb = b;
+    u16 *ptr = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    u16 acc = f16_bits(bias);
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        ptr = pb; vb = *ptr;
+        acc = _fp4s_f16_add_rne(acc, fp16_soft_mul(va, vb));
+        pa += _vec_soft_st_a;
+        pb += _vec_soft_st_b;
+        i++;
+    }
+    return f16_from_bits(acc);
+}
+
+f16 vec_soft_f16_dot(f16 *a, f16 *b, u16 len) {
+    return vec_soft_f16_dot_acc(a, b, len, 0.0);
+}
+
+void vec_soft_f16_relu(f16 *dst, f16 *a, u16 len) {
+    u16 i = 0;
+    u16 pa = a;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 va = 0;
+    while (i < len) {
+        ptr = pa; va = *ptr;
+        if ((va & 0x8000) != 0) { va = 0; }
+        ptr = pd; *ptr = va;
+        pa += _vec_soft_st_a;
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_f16_quant_fp4(fp4x4 *dst, f16 *src, u16 out_words) {
+    u16 i = 0;
+    u16 pa = src;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 f0 = 0;
+    u16 f1 = 0;
+    u16 f2 = 0;
+    u16 f3 = 0;
+    while (i < out_words) {
+        ptr = pa; f0 = *ptr; pa += _vec_soft_st_a;
+        ptr = pa; f1 = *ptr; pa += _vec_soft_st_a;
+        ptr = pa; f2 = *ptr; pa += _vec_soft_st_a;
+        ptr = pa; f3 = *ptr; pa += _vec_soft_st_a;
+        ptr = pd; *ptr = fp4x4_soft_pack(f0, f1, f2, f3);
+        pd += _vec_soft_st_d;
+        i++;
+    }
+}
+
+void vec_soft_fp4_dequant_f16(f16 *dst, fp4x4 *src, u16 in_words) {
+    u16 i = 0;
+    u16 pa = src;
+    u16 pd = dst;
+    u16 *ptr = 0;
+    u16 w = 0;
+    u16 lane = 0;
+    while (i < in_words) {
+        ptr = pa; w = *ptr; pa += _vec_soft_st_a;
+        lane = 0;
+        while (lane < 4) {
+            ptr = pd; *ptr = fp4_soft_to_f16(w, lane);
+            pd += _vec_soft_st_d;
+            lane++;
+        }
+        i++;
+    }
+}

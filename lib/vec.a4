@@ -1,0 +1,233 @@
+// ==============================================================================
+// FILE: lib/vec.a4
+// MicroRISC4 Optional SRAM-Streaming Vector Engine Library (Phase 5 Track R.3)
+//
+// Hardware MMIO Map (0x0040 - 0x0047, gated by CPU_CAPS bit 12 = 0x1000):
+//   0x0040 VEC_DST        (R/W): Destination SRAM word address
+//   0x0041 VEC_SRC_A      (R/W): Source A SRAM word address
+//   0x0042 VEC_SRC_B      (R/W): Source B SRAM word address (or broadcast scalar)
+//   0x0043 VEC_LEN        (R/W): Vector length in 16-bit words (0 = no-op)
+//   0x0044 VEC_CMD_STAT   (R/W): W: {clr_acc@15, cmd[3:0]}; R: {15'b0, busy}
+//   0x0045 VEC_ACC        (R/W): IEEE-754 f16 reduction accumulator / bias
+//   0x0046 VEC_STRIDE     (R/W): {stride_b[7:0], stride_a[7:0]} (reset 0x0101)
+//   0x0047 VEC_DST_STRIDE (R/W): Destination stride[7:0] (reset 0x0001)
+// ==============================================================================
+
+u16 _vec_cpu_caps   @ 0x001C;
+u16 _vec_dst        @ 0x0040;
+u16 _vec_src_a      @ 0x0041;
+u16 _vec_src_b      @ 0x0042;
+u16 _vec_len        @ 0x0043;
+u16 _vec_cmd_stat   @ 0x0044;
+u16 _vec_acc        @ 0x0045;
+u16 _vec_stride     @ 0x0046;
+u16 _vec_dst_stride @ 0x0047;
+
+const u16 CAP_VEC             = 0x1000;
+
+const u16 VEC_CMD_FP4_ADD     = 0x0000;
+const u16 VEC_CMD_FP4_SUB     = 0x0001;
+const u16 VEC_CMD_FP4_MUL     = 0x0002;
+const u16 VEC_CMD_FP4_MIN     = 0x0003;
+const u16 VEC_CMD_FP4_MAX     = 0x0004;
+const u16 VEC_CMD_FP4_SCALE   = 0x0005;
+const u16 VEC_CMD_FP4_DOT     = 0x0006;
+const u16 VEC_CMD_FP4_RELU    = 0x0007;
+const u16 VEC_CMD_F16_ADD     = 0x0008;
+const u16 VEC_CMD_F16_SUB     = 0x0009;
+const u16 VEC_CMD_F16_MUL     = 0x000A;
+const u16 VEC_CMD_F16_SCALE   = 0x000B;
+const u16 VEC_CMD_F16_DOT     = 0x000C;
+const u16 VEC_CMD_F16_RELU    = 0x000D;
+const u16 VEC_CMD_F16_QUANT   = 0x000E;
+const u16 VEC_CMD_FP4_DEQUANT = 0x000F;
+const u16 VEC_CMD_CLR_ACC     = 0x8000;
+
+// Returns 1 if hardware VectorEngine is present (CPU_CAPS.b12), else 0.
+u16 vec_present(void) {
+    if ((_vec_cpu_caps & CAP_VEC) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+void vec_wait(void) {
+    while ((_vec_cmd_stat & 1) != 0) {
+    }
+}
+
+void vec_set_strides(u16 stride_a, u16 stride_b, u16 stride_dst) {
+    _vec_stride = ((stride_b & 0x00FF) << 8) | (stride_a & 0x00FF);
+    _vec_dst_stride = stride_dst & 0x00FF;
+}
+
+void vec_reset_strides(void) {
+    _vec_stride = 0x0101;
+    _vec_dst_stride = 0x0001;
+}
+
+// --- Packed fp4x4 Streaming Vector Ops (4 lanes/word) ---
+
+void vec_fp4_add(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_ADD;
+    vec_wait();
+}
+
+void vec_fp4_sub(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_SUB;
+    vec_wait();
+}
+
+void vec_fp4_mul(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_MUL;
+    vec_wait();
+}
+
+void vec_fp4_min(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_MIN;
+    vec_wait();
+}
+
+void vec_fp4_max(fp4x4 *dst, fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_MAX;
+    vec_wait();
+}
+
+void vec_fp4_scale(fp4x4 *dst, fp4x4 *a, fp4x4 scale, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = fp4x4_bits(scale);
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_SCALE;
+    vec_wait();
+}
+
+f16 vec_fp4_dot(fp4x4 *a, fp4x4 *b, u16 len) {
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_CLR_ACC | VEC_CMD_FP4_DOT;
+    vec_wait();
+    return f16_from_bits(_vec_acc);
+}
+
+f16 vec_fp4_dot_acc(fp4x4 *a, fp4x4 *b, u16 len, f16 bias) {
+    _vec_acc = f16_bits(bias);
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_DOT;
+    vec_wait();
+    return f16_from_bits(_vec_acc);
+}
+
+void vec_fp4_relu(fp4x4 *dst, fp4x4 *a, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_FP4_RELU;
+    vec_wait();
+}
+
+// --- IEEE-754 f16 Streaming Vector Ops (1 element/word) ---
+
+void vec_f16_add(f16 *dst, f16 *a, f16 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_ADD;
+    vec_wait();
+}
+
+void vec_f16_sub(f16 *dst, f16 *a, f16 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_SUB;
+    vec_wait();
+}
+
+void vec_f16_mul(f16 *dst, f16 *a, f16 *b, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_MUL;
+    vec_wait();
+}
+
+void vec_f16_scale(f16 *dst, f16 *a, f16 scale, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_src_b = f16_bits(scale);
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_SCALE;
+    vec_wait();
+}
+
+f16 vec_f16_dot(f16 *a, f16 *b, u16 len) {
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_CLR_ACC | VEC_CMD_F16_DOT;
+    vec_wait();
+    return f16_from_bits(_vec_acc);
+}
+
+f16 vec_f16_dot_acc(f16 *a, f16 *b, u16 len, f16 bias) {
+    _vec_acc = f16_bits(bias);
+    _vec_src_a = a;
+    _vec_src_b = b;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_DOT;
+    vec_wait();
+    return f16_from_bits(_vec_acc);
+}
+
+void vec_f16_relu(f16 *dst, f16 *a, u16 len) {
+    _vec_dst = dst;
+    _vec_src_a = a;
+    _vec_len = len;
+    _vec_cmd_stat = VEC_CMD_F16_RELU;
+    vec_wait();
+}
+
+// Quantize `4 * out_words` f16 elements from `src` into `out_words` fp4x4 words in `dst`.
+void vec_f16_quant_fp4(fp4x4 *dst, f16 *src, u16 out_words) {
+    _vec_dst = dst;
+    _vec_src_a = src;
+    _vec_len = out_words;
+    _vec_cmd_stat = VEC_CMD_F16_QUANT;
+    vec_wait();
+}
+
+// Dequantize `in_words` fp4x4 words from `src` into `4 * in_words` f16 words in `dst`.
+void vec_fp4_dequant_f16(f16 *dst, fp4x4 *src, u16 in_words) {
+    _vec_dst = dst;
+    _vec_src_a = src;
+    _vec_len = in_words;
+    _vec_cmd_stat = VEC_CMD_FP4_DEQUANT;
+    vec_wait();
+}

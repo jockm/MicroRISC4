@@ -119,6 +119,7 @@ class FastCore(ctypes.Structure):
         ("enable_math", ctypes.c_uint8),
         ("enable_fpu", ctypes.c_uint8),
         ("enable_fp4", ctypes.c_uint8),
+        ("enable_vec", ctypes.c_uint8),
         ("has_sd", ctypes.c_uint8),
         ("watch_low_mem", ctypes.c_uint8),
         ("capture_uart", ctypes.c_uint8),
@@ -137,6 +138,13 @@ class FastCore(ctypes.Structure):
         ("fp4_b", ctypes.c_uint16),
         ("fp4_res", ctypes.c_uint16),
         ("fp4_acc", ctypes.c_uint16),
+        ("vec_dst", ctypes.c_uint16),
+        ("vec_src_a", ctypes.c_uint16),
+        ("vec_src_b", ctypes.c_uint16),
+        ("vec_len", ctypes.c_uint16),
+        ("vec_acc", ctypes.c_uint16),
+        ("vec_stride", ctypes.c_uint16),
+        ("vec_dst_stride", ctypes.c_uint16),
         ("rx_buf", ctypes.POINTER(ctypes.c_uint8)),
         ("rx_pos", ctypes.c_uint32),
         ("rx_len", ctypes.c_uint32),
@@ -271,6 +279,7 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
     fc.enable_math = 1 if getattr(sim, "enable_math", False) else 0
     fc.enable_fpu = 1 if getattr(sim, "enable_fpu", False) else 0
     fc.enable_fp4 = 1 if getattr(sim, "enable_fp4", False) else 0
+    fc.enable_vec = 1 if getattr(sim, "enable_vec", False) else 0
     fc.cycles = sim.cycles
 
     # Pending traps
@@ -292,6 +301,13 @@ def _pack_core_to_c(sim, fc: FastCore, keepalive: list, tx_cap: int = 262144, ba
     fc.fp4_b = getattr(sim, "fp4_b", 0) & 0xFFFF
     fc.fp4_res = getattr(sim, "fp4_res", 0) & 0xFFFF
     fc.fp4_acc = getattr(sim, "fp4_acc", 0) & 0xFFFF
+    fc.vec_dst = getattr(sim, "vec_dst", 0) & 0xFFFF
+    fc.vec_src_a = getattr(sim, "vec_src_a", 0) & 0xFFFF
+    fc.vec_src_b = getattr(sim, "vec_src_b", 0) & 0xFFFF
+    fc.vec_len = getattr(sim, "vec_len", 0) & 0xFFFF
+    fc.vec_acc = getattr(sim, "vec_acc", 0) & 0xFFFF
+    fc.vec_stride = getattr(sim, "vec_stride", 0x0101) & 0xFFFF
+    fc.vec_dst_stride = getattr(sim, "vec_dst_stride", 0x0001) & 0xFFFF
 
     # UART RX
     rx_bytes = bytearray(b & 0xFF for b in sim.rx_queue)
@@ -463,6 +479,13 @@ def _unpack_core_from_c(sim, fc: FastCore, mem_buf: bytearray):
     sim.fp4_b = int(fc.fp4_b)
     sim.fp4_res = int(fc.fp4_res)
     sim.fp4_acc = int(fc.fp4_acc)
+    sim.vec_dst = int(fc.vec_dst)
+    sim.vec_src_a = int(fc.vec_src_a)
+    sim.vec_src_b = int(fc.vec_src_b)
+    sim.vec_len = int(fc.vec_len)
+    sim.vec_acc = int(fc.vec_acc)
+    sim.vec_stride = int(fc.vec_stride)
+    sim.vec_dst_stride = int(fc.vec_dst_stride)
 
     # UART RX remaining bytes
     consumed = int(fc.rx_pos)

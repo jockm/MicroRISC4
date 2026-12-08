@@ -63,6 +63,7 @@ CAP_EPC_ERET     = 1 << 8
 CAP_SDRAM_CACHE  = 1 << 9
 CAP_PIPELINED    = 1 << 10
 CAP_FP4          = 1 << 11
+CAP_VEC          = 1 << 12
 TRAP_BASE       = 0x0100
 
 # MicroRISC4 Primary Opcodes (Bits [7:4] / [15:12])
@@ -988,6 +989,14 @@ class MicroRISC4Sim:
         self.fp4_b = 0
         self.fp4_res = 0
         self.fp4_acc = 0
+        self.enable_vec = False
+        self.vec_dst = 0
+        self.vec_src_a = 0
+        self.vec_src_b = 0
+        self.vec_len = 0
+        self.vec_acc = 0
+        self.vec_stride = 0x0101
+        self.vec_dst_stride = 0x0001
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -1538,6 +1547,141 @@ class MicroRISC4Sim:
         elif cmd == 0xC:
             self.fp4_res = (a >> ((b & 3) * 4)) & 0xF
 
+    def _vec_f16_mul_rne(self, a: int, b: int) -> int:
+        a &= 0xFFFF
+        b &= 0xFFFF
+        a_s, a_e, a_f = (a >> 15) & 1, (a >> 10) & 0x1F, a & 0x3FF
+        b_s, b_e, b_f = (b >> 15) & 1, (b >> 10) & 0x1F, b & 0x3FF
+        sgn = a_s ^ b_s
+        a_z, b_z = (a_e == 0 and a_f == 0), (b_e == 0 and b_f == 0)
+        a_inf, b_inf = (a_e == 31 and a_f == 0), (b_e == 31 and b_f == 0)
+        a_nan, b_nan = (a_e == 31 and a_f != 0), (b_e == 31 and b_f != 0)
+        if a_nan or b_nan or (a_z and b_inf) or (b_z and a_inf):
+            return 0x7E00
+        if a_inf or b_inf:
+            return (sgn << 15) | 0x7C00
+        if a_z or b_z:
+            return sgn << 15
+        sig_a = ((1 if a_e != 0 else 0) << 10) | a_f
+        sig_b = ((1 if b_e != 0 else 0) << 10) | b_f
+        eff_ea = 1 if a_e == 0 else a_e
+        eff_eb = 1 if b_e == 0 else b_e
+        prod = sig_a * sig_b
+        msb = prod.bit_length() - 1
+        exp_b = eff_ea + eff_eb + msb - 35  # true biased exponent
+        norm22 = prod << (21 - msb)
+        sig14 = ((norm22 >> 9) & 0x1FFF) << 1
+        if (norm22 & 0x1FF) != 0:
+            sig14 |= 1
+        res, _ = self._fp16_norm_round(sgn, exp_b, sig14)
+        return res
+
+    def _vec_fp4_elem(self, cmd: int, a: int, b: int) -> int:
+        MAG2 = (0, 1, 2, 3, 4, 6, 8, 12)
+        out = 0
+        for lane in range(4):
+            an = (a >> (lane * 4)) & 0xF
+            bn = (b >> (lane * 4)) & 0xF
+            sa, ma = (an >> 3) & 1, an & 7
+            sb, mb = (bn >> 3) & 1, bn & 7
+            if cmd in (0x0, 0x1):
+                eff_sb = sb ^ (1 if cmd == 0x1 else 0)
+                vma, vmb = MAG2[ma], MAG2[mb]
+                if sa == eff_sb:
+                    rs, rm2 = sa, vma + vmb
+                elif vma > vmb:
+                    rs, rm2 = sa, vma - vmb
+                elif vmb > vma:
+                    rs, rm2 = eff_sb, vmb - vma
+                else:
+                    rs, rm2 = 0, 0
+                rn = (rs << 3) | self._fp4_quant_mag4_rne(rm2 * 2)
+            elif cmd in (0x2, 0x5):
+                rs = sa ^ sb
+                rn = (rs << 3) | self._fp4_quant_mag4_rne(MAG2[ma] * MAG2[mb])
+            else:  # 0x3 MIN, 0x4 MAX, 0x7 RELU (b == 0)
+                a_lt = (
+                    (sa and not sb)
+                    or (not sa and not sb and ma < mb)
+                    or (sa and sb and ma > mb)
+                )
+                rn = (an if a_lt else bn) if cmd == 0x3 else (bn if a_lt else an)
+            out |= (rn & 0xF) << (lane * 4)
+        return out & 0xFFFF
+
+    def _exec_vec_cmd(self, cmd_word: int):
+        """Exact mirror of hardware VectorEngine DMA (0x0040-0x0047, CAP_VEC = b12)."""
+        MAG2 = (0, 1, 2, 3, 4, 6, 8, 12)
+        F16_POS = (0x0000, 0x3800, 0x3C00, 0x3E00, 0x4000, 0x4200, 0x4400, 0x4600)
+        if cmd_word & 0x8000:
+            self.vec_acc = 0
+        length = self.vec_len & 0xFFFF
+        if length == 0:
+            return
+        cmd = cmd_word & 0x0F
+        ptr_a = self.vec_src_a & 0xFFFF
+        ptr_b = self.vec_src_b & 0xFFFF
+        ptr_d = self.vec_dst & 0xFFFF
+        st_a = self.vec_stride & 0xFF
+        st_b = (self.vec_stride >> 8) & 0xFF
+        st_d = self.vec_dst_stride & 0xFF
+        mw = self.mem_words
+
+        for _ in range(length):
+            if cmd == 0xE:  # VEC_F16_QUANT_FP4: 4 f16 -> 1 fp4x4
+                packed = 0
+                for lane in range(4):
+                    h = self.mem[ptr_a % mw]
+                    ptr_a = (ptr_a + st_a) & 0xFFFF
+                    packed |= self._fp4_f16_to_nib(h) << (lane * 4)
+                self.mem[ptr_d % mw] = packed & 0xFFFF
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+                continue
+            if cmd == 0xF:  # VEC_FP4_DEQUANT_F16: 1 fp4x4 -> 4 f16
+                w = self.mem[ptr_a % mw]
+                ptr_a = (ptr_a + st_a) & 0xFFFF
+                for lane in range(4):
+                    nib = (w >> (lane * 4)) & 0xF
+                    self.mem[ptr_d % mw] = ((nib & 8) << 12) | F16_POS[nib & 7]
+                    ptr_d = (ptr_d + st_d) & 0xFFFF
+                continue
+
+            va = self.mem[ptr_a % mw]
+            ptr_a = (ptr_a + st_a) & 0xFFFF
+            if cmd in (0x0, 0x1, 0x2, 0x3, 0x4, 0x6, 0x8, 0x9, 0xA, 0xC):
+                vb = self.mem[ptr_b % mw]
+                ptr_b = (ptr_b + st_b) & 0xFFFF
+            elif cmd in (0x5, 0xB):
+                vb = self.vec_src_b & 0xFFFF
+            else:
+                vb = 0x0000
+
+            if cmd in (0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x7):
+                self.mem[ptr_d % mw] = self._vec_fp4_elem(cmd, va, vb)
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+            elif cmd == 0x6:  # VEC_FP4_DOT
+                dot4 = 0
+                for lane in range(4):
+                    an = (va >> (lane * 4)) & 0xF
+                    bn = (vb >> (lane * 4)) & 0xF
+                    prod = MAG2[an & 7] * MAG2[bn & 7]
+                    dot4 += -prod if (((an ^ bn) >> 3) & 1) else prod
+                self.vec_acc = self._fp4_f16_add_rne(self.vec_acc, self._fp4_dot4_to_f16(dot4))
+            elif cmd == 0x8:  # VEC_F16_ADD
+                self.mem[ptr_d % mw] = self._fp4_f16_add_rne(va, vb)
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+            elif cmd == 0x9:  # VEC_F16_SUB
+                self.mem[ptr_d % mw] = self._fp4_f16_add_rne(va, vb ^ 0x8000)
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+            elif cmd in (0xA, 0xB):  # VEC_F16_MUL / SCALE
+                self.mem[ptr_d % mw] = self._vec_f16_mul_rne(va, vb)
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+            elif cmd == 0xC:  # VEC_F16_DOT
+                self.vec_acc = self._fp4_f16_add_rne(self.vec_acc, self._vec_f16_mul_rne(va, vb))
+            elif cmd == 0xD:  # VEC_F16_RELU
+                self.mem[ptr_d % mw] = 0x0000 if (va & 0x8000) else va
+                ptr_d = (ptr_d + st_d) & 0xFFFF
+
     def _exec_math_cmd(self, cmd: int):
         """Exact mirror of hardware 1-DSP MathAccelerator (0x0010-0x0016)."""
         cmd &= 0x0F
@@ -1658,6 +1802,23 @@ class MicroRISC4Sim:
                 return self.fp4_res & WORD_MASK
             if addr == 0x003C:
                 return self.fp4_acc & WORD_MASK
+        if self.enable_vec and 0x0040 <= addr <= 0x0047:
+            if addr == 0x0040:
+                return self.vec_dst & WORD_MASK
+            if addr == 0x0041:
+                return self.vec_src_a & WORD_MASK
+            if addr == 0x0042:
+                return self.vec_src_b & WORD_MASK
+            if addr == 0x0043:
+                return self.vec_len & WORD_MASK
+            if addr == 0x0044:
+                return 0x0000
+            if addr == 0x0045:
+                return self.vec_acc & WORD_MASK
+            if addr == 0x0046:
+                return self.vec_stride & WORD_MASK
+            if addr == 0x0047:
+                return self.vec_dst_stride & WORD_MASK
         if addr == ADDR_CPU_VER:
             return CPU_VERSION_WORD
         if addr == ADDR_CPU_CAPS:
@@ -1672,6 +1833,8 @@ class MicroRISC4Sim:
                 caps |= CAP_FPU
             if getattr(self, "enable_fp4", False):
                 caps |= CAP_FP4
+            if getattr(self, "enable_vec", False):
+                caps |= CAP_VEC
             if self.sd_card is not None:
                 caps |= CAP_SPI
             if self.sdram_cache is not None:
@@ -1759,6 +1922,24 @@ class MicroRISC4Sim:
                 self._exec_fp4_cmd(val)
             elif addr == 0x003C:
                 self.fp4_acc = val & WORD_MASK
+            return
+        elif self.enable_vec and 0x0040 <= addr <= 0x0047:
+            if addr == 0x0040:
+                self.vec_dst = val & WORD_MASK
+            elif addr == 0x0041:
+                self.vec_src_a = val & WORD_MASK
+            elif addr == 0x0042:
+                self.vec_src_b = val & WORD_MASK
+            elif addr == 0x0043:
+                self.vec_len = val & WORD_MASK
+            elif addr == 0x0044:
+                self._exec_vec_cmd(val)
+            elif addr == 0x0045:
+                self.vec_acc = val & WORD_MASK
+            elif addr == 0x0046:
+                self.vec_stride = val & WORD_MASK
+            elif addr == 0x0047:
+                self.vec_dst_stride = val & WORD_MASK
             return
         elif addr == 0x0018 and self.sd_card is not None:
             self.sd_card.set_ctrl(val)
@@ -2256,6 +2437,7 @@ def main():
     parser.add_argument("--enable-math", action="store_true", help="Enable 32-bit Math Accelerator MMIO at 0x0010-0x0016 (sets CAP_MATH_ACCEL)")
     parser.add_argument("--enable-fpu", action="store_true", help="Enable IEEE-754 binary16 (fp16) FPU MMIO at 0x0030-0x0034 (sets CAP_FPU)")
     parser.add_argument("--enable-fp4", action="store_true", help="Enable OCP MXFP4 (E2M1) fp4x4 SIMD/dot MMIO at 0x0038-0x003C (sets CAP_FP4)")
+    parser.add_argument("--enable-vec", action="store_true", help="Enable SRAM-streaming VectorEngine DMA MMIO at 0x0040-0x0047 (sets CAP_VEC)")
     parser.add_argument("--trapbase", type=lambda x: int(x, 0), default=0x0100, help="Vector table base address (default: 0x0010)")
     parser.add_argument("--startaddr", type=lambda x: int(x, 0), default=None,
                         help="Starting word address (hex e.g. 0x0100). Default: reset vector at mem[0xFFF0]")
@@ -2285,6 +2467,7 @@ def main():
     sim.enable_math = args.enable_math
     sim.enable_fpu = args.enable_fpu
     sim.enable_fp4 = args.enable_fp4
+    sim.enable_vec = args.enable_vec
     sim.trap_base = args.trapbase & ADDR_MASK
     if args.sd_image:
         sim.sd_card = SpiSdCard(Path(args.sd_image).read_bytes())
@@ -2317,6 +2500,7 @@ def main():
             ws.enable_math = args.enable_math
             ws.enable_fpu = args.enable_fpu
             ws.enable_fp4 = args.enable_fp4
+            ws.enable_vec = args.enable_vec
             ws.trap_base = args.trapbase & ADDR_MASK
             ws.load_binary(worker_bin, offset=0)
             ws.pc = 0x0100

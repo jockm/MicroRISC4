@@ -1,0 +1,182 @@
+# MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 & Vectors, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
+
+> **Status:** Planning / Ready for Phase 5 Kickoff (builds directly on Phase 4 [Roadmap_Phase4.md](Roadmap_Phase4.md), Section 5 speed ceilings, and [ObservedIssues.md](ObservedIssues.md)).
+> **Related Documents:** [Roadmap_Phase4.md](Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
+
+---
+
+## 1. Phase 4 Verified Baseline & Key Engineering Lessons
+
+Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundation. Every Phase 5 change keeps `make apps`, `make test-rohd` (`92/92`), `make test-act4c` (`6/6`), `make test-fp16` (`5/5`), `make test-mesh2d` (`3/3`), `make test-os` (`25/25`), `make tapeout-verify`, `make hw-soak-selftest`, and `make orfs-preflight` (`15/15`) green.
+
+### Verified Silicon Baselines (OpenROAD RTL-to-GDSII, `0` DRC, `6_final_lec` PASS)
+| Process Node (PDK) | Phase 4 Best Closed Silicon | Phase 5 Realistic Ceiling | Theoretical Hard Ceiling (`SLVT` / Custom Pipeline) | Primary Physical Bottleneck |
+| :--- | :---: | :---: | :---: | :--- |
+| **IHP 130 nm** (`ihp-sg13g2`, 1.2 V) | **`481.46 MHz`** (`2× RM_IHPSG13` SRAM, `sramDiv=4`, `0.412 mm²`, `112 mW`) | **`550 – 620 MHz`** | **`~650 MHz`** | `EX` datapath FF sync-reset overhead + `130 nm` FO4 (`~45–55 ps`) |
+| **Nangate 45 nm** (`nangate45`, 1.1 V) | **`1.566 GHz`** (`FakeRAM45`, 7-stage + BTB-16, `0.054 mm²`, `71.5 mW`) | **`2.1 – 2.5 GHz`** | **`~2.6 – 3.0 GHz`** | Single-cycle `EX` ALU (`m_data_inv_q`) + `FakeRAM45` (`~0.55 ns`) |
+| **ASAP7 7 nm** (`asap7`, 0.77 V) | **`3.148 GHz`** (`FakeRAM7`, `sramDiv=2` RVT, `0.0053 mm²`, `28.7 mW`) | **`4.4 – 4.8 GHz`** (RVT) | **`5.2 – 5.8 GHz`** (`SLVT` + balanced 7/8-stage) | Clock skew/uncertainty (`~30 ps`) + FF `T_cq + T_setup` (`~45 ps`) + wire RC |
+| **ASAP7 7 nm 256-Core Node** (`9.15 mm²`) | 256-core Verilator PASS (`30`-cycle Boot Wave, `160/320 GB/s` bisection); Level-0/1 GDSII closed | **`2.5 – 4.0 GHz`** fabric (`> 1.0 TIPS` @ 256 cores) | **`~4.5+ GHz`** (`SLVT` tiles + pipelined boundary) | Inter-supertile boundary hops & upper-metal (`M8/M9`) clock/signal RC |
+
+### Verified FPGA & MR4OS Baselines
+- **Colorlight 5A-75B (`ECP5-25F`):** `7-stage + BTB-16` at **`126.89 MHz`** (`1,534 LUT4`); IEEE-754 `f16` FPU (`mandel_f16.a4`) at **`85.38 MHz`** (`2,105 LUT4`, `0` DSPs).
+- **ULX3S-85F (`ECP5-85F`):**
+  - 4-core `ulx3s-mr4os` (`64`-word NoC FIFOs, `512 B` bulk syscalls, 3 Mbaud UART): **`110.31 MHz`** (`18% LUT4`, `37% DP16KD`).
+  - `4×4` 16-core 2D Mesh MR4OS: **`73.66 MHz`** (`49.5% LUT4`); `8×4` 32-core 2D Mesh: **`75.28 MHz`** (`66.1% LUT4`).
+- **MR4OS & Resident Toolchain:** Unified `ACT4C.PRG` (`import "sys.a4"` + `/LIB/M4R_SYS.ASM`), `ACT4CSH.PRG --compile` Gen-2 bit-exact self-hosting (`149,532 B`), `xi` keystroke redraw **`1.2–1.6 ms`** @ 50 MHz, 33 KB `.PRG` load **`171.7 ms`** @ 50 MHz, `145×` C99 interactive simulator, `tapeout/` signoff kit, and `tools/hw_soak.py`.
+
+### Hard-Won Phase 4 Engineering Lessons Carried Forward
+1. **Decoupled SRAM (`sramDiv >= 2`) + Flop L0 Buffer works across all nodes:** It turned 130 nm from `199.7 → 481.5 MHz` (`2.41×`) and eliminated `u_sram` from the 7 nm critical path while actually *reducing* 7 nm power (`33.4 → 28.7 mW`).
+2. **Datapath FFs must avoid unnecessary synchronous resets:** Removing stray sync resets lets Yosys emit minimal `$_DFF_P_` cells with lower `T_setup` and smaller area.
+3. **Hierarchical ORFS on large 7 nm dies (`> 600M` sites):** Top-level dies must explicitly unlock upper routing layers (`M8/M9`) via `FASTROUTE_TCL` + `PRE_GLOBAL_ROUTE_TCL`, skip redundant `check_placement` (`SKIP_ANTENNA_REPAIR=1` on PDKs without antenna diodes), and size PDN trunks cleanly to keep peak memory under workstation RAM limits.
+4. **64K-word worker RAM rewards disciplined memory budgets:** Selective dead-code elimination, `const` data placement, and sector-aligned `512 B` I/O buffers are essential as MR4OS apps and libraries grow.
+
+---
+
+## 2. Phase 5 Execution Order & Detailed Tracks
+
+> **Recommended Order:** **Track Q → Track R → Track S → Track T → Track U → Track V** *(or interleave hardware Tracks Q/R with OS/toolchain Tracks S/T/U/V in small, independently verifiable bites).*
+
+---
+
+### Track Q: Pushing the Physical Silicon Speed Wall
+*Goal: Stop settling for the bottom of our frequency bands — systematically close every microarchitectural & physical gap to reach the upper edge of the Section 5 ceilings across 130 nm, 45 nm, and 7 nm (all `0` DRC, `6_final_lec` PASS).*
+
+- [ ] **Q.1 Datapath FF Cleanup & Balanced `EX1` / `EX2` Superpipeline Split**
+  - Strip unnecessary synchronous resets from pure datapath pipeline registers (`m_data_q`, `m_data_inv_q`, `rfAddA/B`, `ex` operands) so Yosys maps them to fastest `$_DFF_P_` cells instead of muxed-reset flops.
+  - Profile post-route OpenROAD STA paths on 130 nm, 45 nm, and 7 nm; split the `EX` Kogge-Stone ALU / forwarding / branch-compare cone cleanly (`~12–15 FO4/stage`, optional `pipelineDepth = 8` or balanced `7`-stage retiming) so ALU + forwarding never caps `F_max`.
+  - Add a tiny `2`-entry L0 data/stack write-through cache or bypass buffer if `sramDiv=3/4` data-load CPI becomes the bottleneck.
+- [ ] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
+  - Close `mr4_sram` (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`) past **`550 MHz`** and push toward **`600–620 MHz`** (measuring exact cycle-adjusted throughput vs `sramDiv=3` and `sramDiv=4`).
+  - Benchmark `sky130_fd_sc_hs` (1.8 V high-speed SkyWater cells) alongside `ihp-sg13g2` to establish both open-130 nm speed walls.
+- [ ] **Q.3 45 nm (`2.1 – 2.6 GHz`) & 7 nm Mixed-Vt (`4.5 – 5.5+ GHz`) Push**
+  - Close `nangate45` (`sramDiv=2` + Q.1 balanced EX) into **`2.1 – 2.6 GHz`**.
+  - Close `asap7` RVT (`sramDiv=2/3` + Q.1 balanced EX) into **`4.4 – 4.8 GHz`**.
+  - Enable **ASAP7 Mixed-Vt (`RVT` + `SLVT` / `LVT` critical-path cells)** in ORFS (`ADDITIONAL_LIBS` / Vt-swap sizing) to push single-core 7 nm silicon into **`5.0 – 5.8 GHz`** (and quantify leakage vs dynamic power trade-off).
+- [ ] **Q.4 Multi-GHz 2D Mesh & 256-Core Node Timing Closure**
+  - Apply Q.1–Q.3 improvements + pipelined inter-supertile boundary hops and balanced top-level CTS to close 7 nm `mr4_supertile_4x4` and `mr4_node256_top` at **`>= 2.5 – 3.5 GHz`** (targeting **`> 1.0 TIPS`** aggregate on a single 256-core MR4 Node!).
+
+---
+
+### Track R: `FP4x4` Micro-Floating-Point & Optional `f16` / `fp4x4` Vectors
+*Goal: Extend MicroRISC4's arithmetic beyond IEEE-754 `f16` with ultra-compact 4-bit floating point packed 4-per-word (`fp4x4`, with scalar `fp4` as a 1-lane special case) — unlocking 4× SIMD compute density per 16-bit word for edge AI, DSP, and graphics — plus optional vector extensions.*
+
+- [ ] **R.1 `fp4` / `fp4x4` Format Specification & Hardware Accelerator (`CPU_CAPS.b5`)**
+  - Lock down the 4-bit floating-point encoding (evaluate **E2M1** — standard OCP MXFP4 / IEEE-like `{s[3], e[2:1], m[0]}`, values `0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6` — vs **E1M2**; verify dynamic range & exact rounding rules).
+  - Define scalar **`fp4`** cleanly as a `fp4x4` word with lane 0 in bits `[3:0]` and upper lanes `[15:4] = 0`.
+  - Implement `Fp4x4Accelerator` (`hdl/mr4/lib/fp4x4_accelerator.dart`, MMIO `0x0038–0x003F`, `CPU_CAPS.b5 = 0x0020`, zero-DSP table/combinational LUT logic on ECP5):
+    - 4-lane packed `fp4x4` add, sub, mul, min, max, abs, neg,
+    - **4-lane fused dot-product `fp4x4_dot(a, b) -> f16`** (and `fp4x4_dot_acc(a, b, acc_f16) -> f16`) for 4× multiply-accumulates per single hardware op!
+    - Pack/unpack/quantize conversions (`fp4x4_pack(f0,f1,f2,f3)`, `fp4x4_lane(v, idx)`, `f16_to_fp4`, `fp4_to_f16`).
+  - Provide bit-exact software emulation library (`lib/fp4_soft.a4`) + `tools/mr4sim.py` / `mr4sim_fast.c` (`--enable-fp4`) + ROHD unit & co-sim tests (`make test-fp4`).
+- [ ] **R.2 First-Class `fp4` & `fp4x4` Language Support in ACT4**
+  - Add `fp4` and `fp4x4` primitive 16-bit types (`sizeof == 1`) to `tools/act4c.py` (and resident `ACT4C.PRG` parity) with `--hw-fp4` lowering, `_act4_require_hw_fp4` startup guard, lane/vector literals, arithmetic/dot intrinsics, and automatic `lib/fp4_soft.a4` fallback.
+  - Build a live multi-core FPGA showcase demo (e.g., 4-bit quantized tiny MLP / matrix-vector inference running across 4–16 cores on ULX3S-85F / Colorlight 5A-75B, comparing `fp4x4` vs `f16` cycles and throughput).
+- [ ] **R.3 Optional Vector Extensions for `f16` & `fp4x4` *(Design Discussion Gate Before Coding)***
+  - Hold a focused architecture review to decide what "vectors of `f16` and `fp4x4`" should mean on MicroRISC4's clean 16-bit ISA:
+    - *Option A — Fixed-Width SIMD Co-Processor (`v4f16` / `v4fp4x4`):* small vector register file (`V0..V3`, 64 bits = `4× f16` or `16× fp4`) driven via MMIO/coprocessor ops.
+    - *Option B — Memory-Streaming Vector Engine (DMA-like `vop` on SRAM ranges):* `v_add(dst, a, b, len)`, `v_mul(...)`, `v_dot(a, b, len) -> f16` streaming directly from Port B SRAM at 1 word/cycle (`4× fp4` ops/cycle or `1× f16` op/cycle) with minimal LUT overhead and zero ISA opcode pressure.
+    - *Option C — ACT4 Language Vector Types (`vec<f16, N>` / `vec<fp4x4, N>`) lowered onto Option A or B (and scalar loops when absent).*
+  - Implement the chosen design, ACT4 syntax, simulator/ROHD tests, and FPGA benchmark.
+
+---
+
+### Track S: MR4OS `ThinServer` Integration (Colorlight 5A-75B Network Workstation)
+*Goal: Turn I/O-constrained boards like the Colorlight 5A-75B (which lack spare pins for an SD card) into full MR4OS workstations over a single UART via [ThinServer](https://github.com/jockm/ThinServer) — adding remote filesystem, wall-clock time, remote console switching, and a networked UI server.*
+
+- [ ] **S.1 `ThinServer` Protocol Transport & Remote Filesystem Mount (`os_thinserver.a4`)**
+  - Define/align MR4OS framing with [ThinServer](https://github.com/jockm/ThinServer) over UART (multiplexing file I/O, time, console, and UI channels cleanly on one serial link).
+  - Introduce a thin VFS backend switch in MR4OS (`os_vfs.a4` / `os_main.a4`) so standard Trap-1 syscalls (`sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_opendir`, `sys_readdir`, `sys_unlink`, `sys_mkdir`, `sys_rmdir`, `sys_stat`) seamlessly serve either local FAT32 SD or remote `ThinServer` FS (e.g., mounted at `/` on Colorlight 5A-75B or `/NET/` on ULX3S-85F).
+  - Build a Python mock `ThinServer` test peer for `tools/test_os.py` so every remote-FS, time, console, and UI syscall is regression-tested automatically in CI/sim.
+- [ ] **S.2 Wall-Clock Time Syscalls & Local/Remote Console Switching**
+  - Add Trap-1 time syscalls (`sys_time`, `sys_uptime`, `sys_sleep_ms`) backed by `ThinServer` time services (plus monotonic hardware cycle-counter fallback on standalone boards).
+  - Add shell `date` and `time <cmd>` commands and wire timestamps into directory metadata / `ls -l`.
+  - Add live console multiplexing (`console local | remote` / `sys_console_mode`) so users can switch interactively between local UART console and a `ThinServer` remote console without rebooting.
+- [ ] **S.3 `ThinServer` UI Messaging ABI (`lib/ui.a4`) & Example UI Applications**
+  - Add Trap-1 UI message send/receive syscalls (`sys_ui_send`, `sys_ui_recv`, `sys_ui_poll`) and a clean ACT4 wrapper library `lib/ui.a4` for dispatching UI draw/widget messages and handling pointer/key/button events from `ThinServer`.
+  - Ship 2–3 working UI example programs:
+    1. `UI_DEMO.PRG` — interactive button/slider/status control panel,
+    2. `UI_MON.PRG` — live multi-core CPU/mesh/process activity monitor,
+    3. `UI_MAND.PRG` — interactive `f16` Mandelbrot zoom/pan viewer rendered to the `ThinServer` canvas.
+
+---
+
+### Track T: MR4OS Shell 2.0 (Redirection, Pipelines & Scripting Control Flow)
+*Goal: Upgrade `os_shell.a4` from a simple command launcher into a genuinely composable UNIX-style shell with I/O redirection, pipelines, variables, expressions, and control flow.*
+
+- [ ] **T.1 Kernel Per-PID Standard I/O Descriptors & Redirection ABI**
+  - Give every worker PID a `stdin_fd` / `stdout_fd` slot in the process table (defaulting to console UART) and route `SYS_PUTS`, `SYS_PUTC`, and `SYS_GETC` through the process's active descriptors.
+  - Extend `sys_spawn` (or add `sys_spawn_io` / `sys_dup2`) so the shell can attach open file or pipe descriptors to child `stdin`/`stdout` cleanly, with automatic close on child exit/kill.
+- [ ] **T.2 Shell Redirection (`<`, `>`, `>>`) & Multi-Stage Pipelines (`|`)**
+  - Parse `< infile`, `> outfile`, and `>> outfile` on both shell built-ins and spawned `.PRG` apps (`!CAT HI.A4 > OUT.TXT`, `!WC < README.TXT`, `!LS >> LOG.TXT`).
+  - Implement pipelines (`cmd1 | cmd2 | cmd3`):
+    - Start with rock-solid kernel pipe descriptors (either bounded kernel ring-buffer pipes streaming directly between concurrent worker cores on multi-core MR4OS — true parallel UNIX pipelines! — with clean EOF propagation and temp-file fallback on 1-worker configs).
+  - Add end-to-end tests in `tools/test_os.py` verifying chained pipes (`!CAT FILE | !GREP PAT | !WC`) and zero FD leaks.
+- [ ] **T.3 Shell Variables, Simple Expression Evaluation & Control Flow (`if`/`else`, `while`)**
+  - Add compact shell variable table (`SET NAME=VAL`, `$NAME`, `$?` last exit status, `$1..$9` script args) and simple integer/string expression evaluator (`expr` / `[ a == b ]` / `[ n -lt 10 ]` / `+ - * / %`).
+  - Add structured block execution in `.SH` scripts and interactive shell: `if <cond> ... else ... fi` and `while <cond> ... done` (with `break`/`continue`), verified by multi-step shell script regression tests.
+
+---
+
+### Track U: UNIX *Software Tools*, Resident `mbuild`, In-OS `man` & Games
+*Goal: Populate `/BIN/` with the classic Kernighan & Plauger Software Tools toolkit, a native resident build system, an in-OS manual system, and fun interactive games — making MR4OS feel like a complete, self-contained personal workstation.*
+
+- [ ] **U.1 Classic *Software Tools* Suite (`/BIN/`)**
+  - Build compact, pipe-friendly ACT4 utilities (all using 512 B buffered I/O and `stdin`/`stdout` redirection):
+    - `ls -l` (long listing with file sizes, directory/attribute flags, and timestamps),
+    - `MORE.PRG` (interactive screen-by-screen pager with `Space`/`Enter`/`q`),
+    - `WC.PRG` (line, word, and byte counts),
+    - `TAIL.PRG` (`-n N`, default 10 lines, streaming ring buffer),
+    - `DIFF.PRG` (line-by-line file comparison with line numbers),
+    - `FIND.PRG` (recursive directory tree walk with wildcard name matching),
+    - `GREP.PRG` (substring / simple glob line filter for pipelines).
+- [ ] **U.2 Resident `MBUILD.PRG` & `ROFF.PRG` / `MAN.PRG` In-OS Help System**
+  - **`MBUILD.PRG`:** Native MR4OS build tool written in ACT4 — reads a simple `MBUILD` recipe file, checks missing/stale targets, and invokes `ACT4C.PRG` + `ASM.PRG` (with clean incremental rebuilds and error propagation) so on-board development becomes a single `!MBUILD` command.
+  - **`ROFF.PRG` + `MAN.PRG` + `/DOC/*.ROF`:** Classic *Software Tools* `runoff`-style text formatter (`.ce`, `.in`, `.sp`, `.bp`, `.fi`/`.nf`, bold/underline ANSI) paired with `MORE.PRG` into **`!MAN <topic>`** providing built-in on-board documentation for MR4OS commands, syscalls, tools, and ACT4 syntax.
+- [ ] **U.3 Classic Terminal & Multi-Core Games (`/BIN/` or `/GAMES/`)**
+  - Pick 2–3 iconic games that fit cleanly inside 64K worker RAM and shine on coalesced ANSI terminals (and optionally `ThinServer` UI):
+    - **Checkers (`CHECKERS.PRG`):** 8×8 ANSI board with legal-move/multi-jump rules and minimax AI (bonus: parallel alpha-beta root split across worker cores via `csp.a4`!).
+    - **Text Adventure (`ADVENT.PRG`):** Data-driven room/object/verb engine that loads adventure scripts (`.ADV`) from FAT32 / `ThinServer` so rich stories never hit worker RAM limits.
+    - **Optional Quick Arcade/Sim Picks:** **Conway's Game of Life** (4×4 2D-mesh parallel edition!), **2048**, **Minesweeper**, or a classic **Rogue-lite** dungeon crawler.
+
+---
+
+### Track V: ACT4 Language Evolution, Standard Library & Selective Code Inclusion
+*Goal: Mature ACT4 from a systems-bringup language into a polished, ergonomic language with a reusable standard library that never wastes a single word of 64K worker RAM on unused functions.*
+
+- [ ] **V.1 Whole-Program Dead-Code Elimination (DCE) & Selective Library Linking**
+  - Audit and tighten reachability pruning in **both** `tools/act4c.py` and resident `ACT4C.PRG` so importing any standard library module only emits transitively reachable functions, globals, and string literals (starting from `main`, `@ trap(N)` ISRs, and address-taken function pointers).
+  - Add selective routine emission for `M4R_LIB.asm` / `M4R_SYS.asm` (emitting only actually called `_ACT4_*` / `_sys_*` stubs rather than the entire runtime file — reclaiming kilobytes of binary & BSS in every `.PRG`!).
+  - Add a compiler size report flag (`--size-report`) showing per-function word counts and BSS usage vs `0xFAFF` stack ceiling.
+- [ ] **V.2 Modular ACT4 Standard Library (`lib/std_*.a4` & `/LIB/`)**
+  - Build a clean, zero-bloat standard library usable identically on host `act4c.py` and resident `ACT4C.PRG`:
+    - `std_str.a4` — `str_len`, `str_cmp`, `str_icmp`, `str_cpy`, `str_cat`, `str_chr`, `str_find`, `str_prefix`, `mem_cpy`, `mem_set`,
+    - `std_fmt.a4` — `fmt_u16`, `fmt_i16`, `fmt_hex`, `fmt_f16`, `parse_u16`, `parse_i16`, `parse_hex`, buffered `out_buf` helpers,
+    - `std_algo.a4` — `sort_u16` (in-place shell/quicksort), `bsearch_u16`, `crc16`, `rng_seed` / `rng_next` (xorshift16),
+    - `std_arena.a4` — simple bump/reset arena allocator for dynamic temporary buffers inside fixed RAM.
+- [ ] **V.3 High-Value ACT4 Language Ergonomics (Host + Resident Parity)**
+  - Evaluate and add the highest-leverage missing features while preserving 16-bit simplicity and full `act4c.py` ↔ `ACT4C.PRG` compatibility:
+    - `for (init; cond; step)` loops (lowering cleanly onto existing `while` IR),
+    - `switch (expr) { case K: ... break; default: ... }`,
+    - `enum` and `typedef`,
+    - `const` array / lookup-table placement in code/ROM space (eliminating BSS bloat for font/trig/game tables!),
+    - Short-circuit `&&` / `||` guarantees and sharper type/arity diagnostics.
+
+---
+
+## 3. Open Design Decisions to Align On Before Starting Tracks R, S, U & V
+
+1. **Track R (`fp4x4` & Vectors):** Confirm 4-bit float encoding (**OCP MXFP4 `E2M1`** recommended for standard ML/DSP range vs custom `E1M2`) and choose the vector architecture (Option A fixed SIMD regs vs Option B streaming SRAM vector engine vs Option C ACT4 sugar).
+2. **Track S (`ThinServer`):** Pull exact wire packet headers/opcodes from [github.com/jockm/ThinServer](https://github.com/jockm/ThinServer) before coding `os_thinserver.a4` so MR4OS speaks its native protocol out of the box.
+3. **Track T (Pipelines):** Decide whether initial pipes use true concurrent multi-core kernel ring buffers (faster, showcases multi-core MR4OS!) or temp-file staging first (simpler on 1-worker configs), or both.
+4. **Track U (Games):** Pick the top 2–3 games to ship first (e.g., Checkers + data-driven Adventure + Life/Rogue-lite).
+
+---
+
+## 4. Phase 5 Exit Criteria
+
+Phase 5 is complete when:
+1. **Silicon Speed Frontier:** Verified closed-GDSII (`0` DRC, `6_final_lec` PASS) reaches **`>= 550 MHz`** on IHP 130 nm hard SRAM, **`>= 2.1 GHz`** on 45 nm, and **`>= 4.5 GHz`** (RVT) / **`>= 5.0 GHz`** (Mixed-Vt SLVT) on 7 nm ASAP7.
+2. **`FP4x4` & Vectors:** `fp4` / `fp4x4` hardware accelerator + ACT4 language support + chosen vector extension pass ROHD/simulator/FPGA tests with a live quantized compute demo.
+3. **`ThinServer` MR4OS:** Colorlight 5A-75B boots MR4OS over a single UART with working `ThinServer` remote FS, time syscalls, local/remote console switching, and at least 2 live UI apps.
+4. **Shell 2.0 & Software Tools:** Redirection (`<`, `>`, `>>`), pipelines (`|`), `if`/`else`/`while` scripts, `ls -l`, `more`, `wc`, `tail`, `diff`, `find`, `grep`, `MBUILD.PRG`, `ROFF.PRG` + `!MAN`, and >= 2 games run natively on MR4OS and pass `tools/test_os.py`.
+5. **ACT4 Stdlib & Selective DCE:** Importing `std_*.a4` emits only referenced functions/runtime stubs on both host `act4c.py` and resident `ACT4C.PRG`, with `for`, `switch`, `enum`, and ROM `const` tables verified end-to-end.

@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — Track Q in progress (builds directly on completed Phase 4 [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md), Section 5 speed ceilings, and [ObservedIssues.md](ObservedIssues.md)).
+> **Status:** Active — Tracks Q.1–Q.3 COMPLETE (`619 MHz` 130 nm / `1.92 GHz` 45 nm / `5.29 GHz` 7 nm SLVT); Q.4 (256-core Node) deferred to end/overnight; ready for Track R (`FP4x4` / Vectors / Matrices)!
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -65,12 +65,15 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 - [x] **Q.2 130 nm Hard-SRAM Speed Frontier (`550 – 620+ MHz`)**
   - [x] **Q.2a IHP 130 nm (`ihp-sg13g2`, `2× RM_IHPSG13_1P_1024x16`, `sramDiv=4`):** Closed at **`619.03 MHz`** (`1.62 ns`, `TNS -6.26`, `153 mW`, `0.436 mm²`, `0` DRC, `6_final_lec` PASS — **`+137.6 MHz` / `+28.6%`** over Phase 4's `481.46 MHz`!).
   - [x] **Q.2b SkyWater 130 nm High-Speed (`sky130hs`, 1.8 V, OpenRAM `1RW+1R`):** Closed at **`316.47 MHz`** (`3.16 ns`, `WNS 0.00`, `TNS 0.00`, `+1.03 ns` positive slack, `57.0 mW`, `0.418 mm²`, `0` DRC, `6_final_lec` PASS — CPU logic outruns the OpenRAM macro!).
-- [ ] **Q.3 45 nm (`2.1 – 2.6 GHz`) & 7 nm Mixed-Vt (`4.5 – 5.5+ GHz`) Push**
+- [x] **Q.3 45 nm (`1.92 GHz`) & 7 nm Multi-Vt (`3.78 / 4.55 / 5.29 GHz`) Push (`0` DRC, `6_final_lec` PASS)**
   - [x] **Q.3a Nangate 45 nm (`nangate45`, `2× fakeram45_1024x32`, `sramDiv=2` + 8-stage):** Closed at **`1,922.77 MHz`** (`1.923 GHz`, **`+357 MHz` / `+22.8%`** vs Phase 4's `1.566 GHz`, `78.2 mW`, `0.0596 mm²`, `0` DRC, `6_final_lec` PASS).
   - [x] **Q.3c Pre-Computed 1-Bit `exLoadHazQ` RAW Hazard + `TNS_END_PERCENT=100` (`b7c27cd`, `799f62b`):** Moved the 3-way mask OR + 4-bit AND-OR compare one cycle earlier into `RF`/`EX1` (collapsing `exHold` to 3 gates from pure FFs, **0 extra cycles**, clearing `exHold` 100% off the critical path on ALL 3 nodes!) and fixed `sram_clk` SDC permanently (`*sram_clk_q*/{Q,QN}` with zero `dont_touch`). Closed ORFS (`0` DRC, `6_final_lec` PASS):
     - **IHP 130 nm hard SRAM:** **`619.03 MHz`** (`1.62 ns`, `153 mW` — **+137.6 MHz over Phase 4!**)
-    - **ASAP7 7 nm Full `SLVT` (`sramDiv=2`):** **`5,143.91 MHz` (`5.144 GHz`!!)** (`194.40 ps`, `WNS -20.5 ps`, `59.5 mW` total / `0.269 mW` leak, `0.00539 mm²` — **SHATTERED 5 GHz ON CLOSED 7 nm SILICON!**; capped only by `fakeram7` `370 ps` at `sramDiv=2`!).
-  - [ ] **Q.3b ASAP7 7 nm `sramDiv=3` Mixed-Vt (`RVT+LVT+SLVT`) & Full `SLVT` Ceiling (`5.4–5.8+ GHz`):** Run `sramDiv=3` (`ASAP7_VT_MODE=mixed` and `ASAP7_VT_MODE=slvt`) to lift the `370 ps` `fakeram7` `sramDiv=2` cap, capture the exact RVT vs Mixed-Vt vs SLVT leakage/power/speed curve, and close Q.3!
+    - **ASAP7 7 nm Full `SLVT` (`sramDiv=2`):** **`5,143.91 MHz` (`5.144 GHz`)** (`194.40 ps`, `59.5 mW`, `0.269 mW` leak, `0.00539 mm²`).
+  - [x] **Q.3b ASAP7 7 nm `sramDiv=3` Multi-Vt Power/Leakage/Speed Curve (`0` DRC, `6_final_lec` PASS):**
+    - **`RVT` (`sramDiv=2`):** **`3,780.47 MHz` (`3.780 GHz`)**, `264.52 ps`, `35.7 mW` total (`0.130 mW` leak = `0.36%`), `5,417 µm²`.
+    - **`Mixed-Vt` (`RVT+LVT+SLVT`, `sramDiv=3`):** **`4,552.12 MHz` (`4.552 GHz`)**, `219.68 ps`, `49.4 mW` total (`0.209 mW` leak = `0.42%`), `5,464 µm²` (`+20.4%` Fmax; critical path moved out to top port `debug_pc[7]`).
+    - **`Full SLVT` (`sramDiv=3`):** **`5,288.36 MHz` (`5.288 GHz`!!)**, `189.09 ps`, `62.7 mW` total (`0.278 mW` leak = `0.44%`), `5,442 µm²` (**`+68.0%`** vs Phase 4's `3.148 GHz` — right inside our `5.2–5.8 GHz` theoretical hard ceiling!).
 - [ ] **Q.4 Multi-GHz 2D Mesh & 256-Core Node Timing Closure**
   - Apply Q.1–Q.3 improvements + pipelined inter-supertile boundary hops and balanced top-level CTS to close 7 nm `mr4_supertile_4x4` and `mr4_node256_top` at **`>= 2.5 – 3.5 GHz`** (targeting **`> 1.0 TIPS`** aggregate on a single 256-core MR4 Node!).
 

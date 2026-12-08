@@ -1,69 +1,32 @@
 # Observed Issues
 
-## Resident compiler bug:
+## Where do we go from here?
 
-The program `/work/hi.a4`:
+We are approaching the theoretical limits of performance with MR4.  Phase 5 will be about getting as close to them as possible, while also enchaning the Mr4OS, New Floating/Vector types, Act4 Language, and generally making it ready for prime time.  Areas of focus are:
 
-```
-// HI.A4 - Your classic Hello World example, only briefer
-// From /WORK, compile, assemble and run it with:
-//   ! ACT4C HI.A4 HI.ASM
-//   ! ASM HI.ASM HI.PRG
-//   ! HI.PRG
+### Speed
+Section 5 of (Roadmap Phase4)[Roadmap_Phase4.md] details what are believed to be the reasonable speed maximums.  We need to see just how close to the high end of those ranges we can get.  Up tille now we have mostly been satisfied with hitting the lower end of the numbers, but I would like to get as high as is reasonably possible. 
 
-import "sys.a4";
+### Mr4OS
 
-void main(void) {
-    sys_puts("Hi World!\\r\\n");
-    sys_exit(0);
-}
-```
+#### ThinServer
+The Colorlight board we are currently using does not have enough biditectional IO available to implement a SD Card, or anything besides a uart really.  With this in mind the (Thin Server)[https://github.com/jockm/ThinServer] project was created.  It provides file serving, a ui server, remote console, and time services.  We need to enhance the OS to support time calls, support using the network file system, switching between local and remote console, and sending and recieving UI messages to the UI server.  This will include some basic examples of UI programs
 
-Cannot compile because it gives an error about too many tokens (NB get exact error).  You have to comment out sys.a4.  However if you do, you get the error:
+#### Shell Improvements
+We need to enhance the shell to support IO redirection (and the needed OS level calls for this), some basic form of pipelines, as well as enhancing the shell to be a bit more useful with expression evaluation (no matter how simple), if/else, while loops, etc
 
-```
-mr4:/WORK> !act4c hi.a4 hi.asm
-act4c: hi.a4:9:5: parse error: unknown function
-```
+#### Software Tools and More
+We need more unixy tools ala the Software Tools book.  These would include: more, wc, diff, tail, some kind of find files tool, the equivilent of ls -l, a version of mbuild written in act4 for the OS, a runoff/text formatter, etc. Some of these could be combined to make a man like tool to provide in os help.
 
-which is complaining about sys_puts(), it has to be s_puts() and s_exit().  Which means the same program won't cross compile and compile resident.  For the compiler to be truly resident it needs to be able to run the exact same symbols for syscalls
+It would be nice to have a couple of games as well.  Maybe checkers, adventure (if possible), or the like.  Suggestions welcome.
 
-## XI is Glacial
+## New Floating Point Type and Vectors
+In addition to the existing FP16 type, I would like to introduce a new type FP4x4 which is a 16 bit word with 4 FP4s in it (See the Utility of FP4x4 conversation in Google Gemini's MiniRISC4 notebook).  A simple FP4 type can be implemented as a special case of FP4x4 with only the bottom 4 bits filled.  
 
-Editing a file and navigating down, without changing anything, redraws the entire screen every time.
+And the requisit modifications to the Act4 language, of course.
 
-At minimum movement shouldn't redraw, redraws should be localized to the line affected.
+Once that has been added we can add vectors of FP16 and FP4x4 as optional additional enhancements to the floating point system and Act4 language (we need to discuss what that means)
 
-From the (kernel.md)[https://github.com/jockm/Particle/blob/main/Documentation/ParticleMan/kernel.md] document in the Particle project, there are some core reasons for the slowness:
 
-    In Mr4OS, starting a program or reading a file is very slow. From reading its code (not measured), the causes are:
-
-    * **The SD card is read a byte at a time:** one register write and a busy-wait per byte over SPI (about 12 MHz at most), through a function call each.
-    * **Every word costs a subroutine call.** The worker stub's copy loop calls `_noc_rx_word` for each 16-bit word, and its jumps are built with `LOAD16`: about ten instructions to move two bytes. Core 0 pushes each word from ACT4 the same way.
-    * **One request at a time, polled.** Core 0 serves OS calls from the same loop as the shell (`msg_pending`), with one shared sector buffer, and each read moves a small, fixed number of words and waits a full round trip before the next.
-    * **Small receive FIFOs** (16 words) with flow control, so a sender often stalls.
-
-So to improve performance we need structural changes in Mr OS, and in xi. I have done a minor tweak to uart_puts, but the whole thing should be hand optimized assembly, but the big problem is syscalls back to the kernel
-
----
-
-We are not done.  We have to address a couple of things:
-
-## Resident compiler
-
-I have no idea what act4_sh is or what it does.  I think it is a wrapper for compiling the compiler giving some needed support, but I am not sure.   The name SH.PRG for it is not good, since it makes it sound like it is an alternate command shell.  Additionally it uses different names for the syscalls.  So I cannot compile and run the new HI.A4 program for two reasons:
-
-1. the syscall differnces
-2. the import statement generates an error that there are too many symbols.
-
-I accept the resident compiler may not be able to include the library, but we need a workaround (much like we do with common.inc) so I can both cross compile and resident compile any program the same way with simular commands
-
-I would like to get to a point where one day we can develop the OS, new tools, etc inside of the OS and it not be horribly painful
-
-## MR4OS Performance
-Program loading is glacial, the xi editor also has glacial screen updates, and both come from the same place: syscalls are slow when transfering more than a handful of bytes.  As I plan for an operating system for your sister project (Particle), I asked for an analysis of why these things are slow.  You can find it here: https://github.com/jockm/Particle/blob/main/Documentation/ParticleMan/kernel.md
-
-I don't want to change SPI now; optimizing sys_puts() would be nice, and I did a small bit of it already; but fifo stalls feel like the biggest issue.  Do you agree, and what can we do about it?
-
-## Ultimate speed goal
-We have done amazing work and I am very impressed with how fast we can run.  What I am curious about is how far we can go.  What do you think is a reasonable estimate of how fast we can get at 130nm, 45nm, and 7nm?
+## Act4 language
+I don't have a fixed goal here, but we should look for obvious missing features, build a standard library of useful features (and a way to only bring in just the used code), etc

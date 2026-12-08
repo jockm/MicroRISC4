@@ -35,6 +35,14 @@ set sram_div [expr {[info exists ::env(SRAM_DIV)] ? int($::env(SRAM_DIV)) : 1}]
 if {$sram_div > 1} {
     set sram_clk_pins [get_pins -quiet {*u_sram/A_CLK *u_sram/clk *u_sram/clk0}]
     if {[llength $sram_clk_pins] > 0} {
+        set sram_clk_nets [get_nets -quiet -of_objects $sram_clk_pins]
+        set sram_clk_drv  [get_pins -quiet {*sram_clk_q*/Q *sram_clk_q*/QN}]
+        if {[llength $sram_clk_drv] == 0} {
+            set sram_clk_drv [get_pins -quiet -of_objects $sram_clk_nets -filter "direction == output"]
+        }
+        if {[llength $sram_clk_drv] == 0} {
+            set sram_clk_drv $sram_clk_pins
+        }
         if {$sram_div == 2} {
             set sram_edges {3 5 7}
         } elseif {$sram_div == 3} {
@@ -42,9 +50,13 @@ if {$sram_div > 1} {
         } else {
             set sram_edges {5 9 13}
         }
-        # Attach generated clock directly to the immutable hard SRAM macro clock
-        # pin(s) so CTS & repair_timing never hit CTS-0137 or STA-0565!
-        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_pins
+        # Attach generated clock to the sram_clk_q FF output pin + dont_touch ONLY
+        # the driven net (NEVER the FF cell itself -> avoids CTS-0137, STA-0565,
+        # and OpenSTA RSZ-2006/ORD-2057!).
+        create_generated_clock -name sram_clk -source $clk_port -edges $sram_edges $sram_clk_drv
+        if {[llength $sram_clk_nets] > 0} {
+            set_dont_touch $sram_clk_nets
+        }
         set_clock_uncertainty -setup $clk_uncertainty_setup [get_clocks sram_clk]
         set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks sram_clk]
         # Hard SRAM launches A_DOUT on sram_clk rise; core_clk captures sramDiv cycles later

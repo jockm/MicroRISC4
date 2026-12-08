@@ -13,6 +13,7 @@ Before pushing any HDL, FPGA, ASIC/ORFS, or toolchain change, enforce these less
      - `MACRO_PLACEMENT_TCL` on the top chip placing tiles in an explicit non-overlapping grid inside `CORE_AREA`.
      Never rely on unconstrained `rtl_macro_placer` for 8–64 macro grids (it scrambles wires and causes hour-long `repair_timing` churn).
    - Hardened child tile macros MUST cap `MAX_ROUTING_LAYER` / `MAX_CLK_ROUTING_LAYER` below the top-level PDN layers (e.g., `M6` on ASAP7, `TopMetal1` on IHP SG13G2).
+   - For divided/generated SRAM clocks (`create_generated_clock` in `constraint.sdc`), ALWAYS attach the generated clock to the divider FF's output pin (`*sram_clk_q*/Q`) and apply `set_dont_touch` ONLY to the driven net (`$sram_clk_nets`), NEVER to the FF cell (causes `CTS-0137`) and NEVER to the macro input pin (causes `RSZ-2006` / `ORD-2057` crash in `repair_design`).
    - Always run Yosys structural check (`*-check`) AND 4-state simulation (`iverilog`/`vvp` with dirty `0xDEAD` SRAM models) before requesting a Docker ORFS run.
 
 2. **Yosys & ECP5 FPGA Rules:**

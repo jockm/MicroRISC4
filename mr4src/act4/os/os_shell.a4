@@ -244,6 +244,26 @@ void shell_cmd_cd(void) {
     }
 }
 
+void shell_cmd_home(u16 showMessage) {
+    u16 err = 0;
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
+        return;
+    }
+    err = vfs_chdir("/WORK");
+    if (err == 0) {
+        if(showMessage) {
+            uart_puts("No place like...");
+            uart_nl();
+        }
+
+        proc_save_cwd(0);
+    } else {
+        uart_puts("Work directory not found!");
+        uart_nl();
+    }
+}
+
 void shell_cmd_mkdir(void) {
     u16 err = 0;
     if (getbyte(sh_arg, 0) == 0) {
@@ -1117,6 +1137,8 @@ void shell_exec_simple(void) {
         shell_cmd_pwd();
     } else if (str_eq(sh_cmd, "cd") == 1) {
         shell_cmd_cd();
+    } else if (str_eq(sh_cmd, "xyzzy") == 1) {
+        shell_cmd_home(true);
     } else if (str_eq(sh_cmd, "ls") == 1) {
         shell_cmd_ls();
     } else if (str_eq(sh_cmd, "mkdir") == 1) {

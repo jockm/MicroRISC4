@@ -76,7 +76,25 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - **`Mixed-Vt` (`RVT+LVT+SLVT`, `sramDiv=3`):** **`4,552.12 MHz` (`4.552 GHz`)**, `219.68 ps`, `49.4 mW` total (`0.209 mW` leak = `0.42%`), `5,464 µm²` (`+20.4%` Fmax; critical path moved out to top port `debug_pc[7]`).
     - **`Full SLVT` (`sramDiv=3`):** **`5,288.36 MHz` (`5.288 GHz`!!)**, `189.09 ps`, `62.7 mW` total (`0.278 mW` leak = `0.44%`), `5,442 µm²` (**`+68.0%`** vs Phase 4's `3.148 GHz` — right inside our `5.2–5.8 GHz` theoretical hard ceiling!).
 - [ ] **Q.4 Multi-GHz 2D Mesh & 256-Core Node Timing Closure**
-  - Apply Q.1–Q.3 improvements + pipelined inter-supertile boundary hops and balanced top-level CTS to close 7 nm `mr4_supertile_4x4` and `mr4_node256_top` at **`>= 2.5 – 3.5 GHz`** (targeting **`> 1.0 TIPS`** aggregate on a single 256-core MR4 Node!).
+  - Apply Q.1–Q.3 improvements (`8-stage`, `sramDiv=3`, multi-Vt, `TNS_END_PERCENT=100`) + pipelined inter-supertile boundary hops and balanced top-level CTS to close 7 nm `mr4_supertile_4x4` and `mr4_node256_top` at **`>= 2.5 – 3.5 GHz`** (targeting **`> 1.0 TIPS`** aggregate on a single 256-core MR4 Node!).
+  - **Overnight Docker ORFS Run Commands** *(run from repo root; preflight + all 3 hierarchical levels sequentially + final metric reports — note: current `generate_asic_node256.dart` still uses Phase 4's 4-stage `sram1p` tile until Q.4 RTL/config updates are landed)*:
+    ```bash
+    # Optional on Windows if Docker Desktop is stopped:
+    # docker desktop start
+
+    # 1. Generate RTL, run Yosys structural check, and validate ORFS configs
+    make asic-node256-check
+
+    # 2. Run all 3 hierarchical ASAP7 7 nm ORFS stages sequentially (Level-0 tile -> Level-1 4x4 supertile -> Level-2 256-core node)
+    make asap7-node256-tile-flow \
+      && make asap7-supertile16-flow \
+      && make asap7-node256-flow
+
+    # 3. Summarize timing, power, area, and DRC for all 3 levels
+    make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_node256_tile_asap7
+    make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_supertile16_asap7
+    make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_node256_asap7
+    ```
 
 ---
 
@@ -205,10 +223,14 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ### Track V: ACT4 Language Evolution, Standard Library & Selective Code Inclusion
 *Goal: Mature ACT4 from a systems-bringup language into a polished, ergonomic language with a reusable standard library that never wastes a single word of 64K worker RAM on unused functions.*
 
-- [ ] **V.1 Whole-Program Dead-Code Elimination (DCE) & Selective Library Linking**
-  - Audit and tighten reachability pruning in **both** `tools/act4c.py` and resident `ACT4C.PRG` so importing any standard library module only emits transitively reachable functions, globals, and string literals (starting from `main`, `@ trap(N)` ISRs, and address-taken function pointers).
-  - Add selective routine emission for `M4R_LIB.asm` / `M4R_SYS.asm` (emitting only actually called `_ACT4_*` / `_sys_*` stubs rather than the entire runtime file — reclaiming kilobytes of binary & BSS in every `.PRG`!).
-  - Add a compiler size report flag (`--size-report`) showing per-function word counts and BSS usage vs `0xFAFF` stack ceiling.
+- [x] **V.1 Whole-Program Dead-Code Elimination (DCE) & Selective Library Linking**
+  - Added `; @SEC <TAG>` section markers to `lib/M4R_LIB.asm` (15 sections) and `lib/M4R_SYS.asm` (20 sections) with 100% backwards compatibility.
+  - Upgraded **both** host `tools/act4c.py` and resident `mr4src/act4/apps/act4c.a4` (`ACT4C.PRG`) to full whole-program DCE & selective library linking:
+    - Transitive reachability pruning over functions, globals (`.data` + `.bss`, following initializer chains and inline `asm` `_sym` labels), string literals, and scratch slots (`_act4_arg*`/`_act4_t*`) — verified 100% host == resident declaration parity.
+    - Selective `M4R_LIB.asm` (host + resident) and `M4R_SYS.asm` (resident fast-path) emission with automatic inter-section dependency closure (`DIV`/`MOD` → `DIVMOD_CORE`, `_CMP_GE` → `_CMP_LE` → `_CMP_LT` → `_CMP_RET`, string syscalls → `_str_word_len`, full-mask `.include` fast path + fallback), shrinking binaries across `/BIN/` (`REBOOT.PRG` `1,230 B → 206 B` **-83.3%**, `PS.PRG` **-31.8%**, `CAT.PRG` **-21.7%**, `FIBERS.PRG` **-17.2%**, `LS.PRG` **-15.7%**, `WC.PRG` **-12.3%**, `FIND.PRG` **-12.1%**).
+    - Reclaimed `ACT4C.PRG` BSS headroom (`_act4_bss_end` dropped from `0xFB4C` → **`0xF72D`**, restoring **`+978` words** of headroom below `ASP = 0xFAFF`) and bumped `PROC_ARG_WORDS` (`20 → 24` words = 48 B) in `mr4src/act4/os/os_proc.a4` (`os_main.lst` `_act4_bss_end = 0xFACF`).
+    - Added `--size-report` CLI flag in `tools/act4c.py` reporting emitted/pruned functions/globals/strings, `M4R_LIB` sections, per-function code+BSS estimates, and `ASP = 0xFAFF` headroom.
+  - Verified **`make test-act4c` (`9/9` PASS)**, **`make test-act4c-opt` (`2/2` PASS)**, **`test_os.py --filter resident_compiler` (`4/4` PASS)**, **`test_os.py --filter resident_toolchain_e2e` (`1/1` PASS)**, **`test_os.py --filter os_scripts` (`1/1` PASS)**, **`make test-shell2` (`9/9` PASS)**, **`make test-thinsrv` (`8/8` PASS)**, and `tools/test_fp4.py` (`6/6` compiler/sim tests PASS).
 - [ ] **V.2 Modular ACT4 Standard Library (`lib/std_*.a4` & `/LIB/`)**
   - Build a clean, zero-bloat standard library usable identically on host `act4c.py` and resident `ACT4C.PRG`:
     - `std_str.a4` — `str_len`, `str_cmp`, `str_icmp`, `str_cpy`, `str_cat`, `str_chr`, `str_find`, `str_prefix`, `mem_cpy`, `mem_set`,

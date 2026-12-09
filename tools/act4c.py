@@ -2323,7 +2323,7 @@ class CodeGen:
                  string_literals: List[Tuple[str, str]], org: int = 0x0200, no_preamble: bool = False,
                  hw_math: bool = False, hw_fpu: bool = False, hw_fp4: bool = False, optimize: bool = True,
                  f16_constants: Optional[set] = None, fp4_constants: Optional[set] = None,
-                 fp4x4_constants: Optional[set] = None):
+                 fp4x4_constants: Optional[set] = None, include_dirs: Optional[List[str]] = None):
         self.ast = ast
         self.structs = structs
         self.constants = constants
@@ -2337,8 +2337,11 @@ class CodeGen:
         self.hw_fpu = hw_fpu
         self.hw_fp4 = hw_fp4
         self.optimize = optimize
+        self.include_dirs: List[str] = list(include_dirs) if include_dirs else []
         self.asm: List[str] = []
         self.label_counter = 0
+        self.func_metrics: List[Tuple[str, int, int]] = []
+        self.size_stats: Dict[str, Any] = {}
 
         self.global_vars: Dict[str, VarDecl] = {}
         self.functions: Dict[str, FunctionDef] = {}
@@ -2437,11 +2440,21 @@ class CodeGen:
         reachable = self.compute_reachable_functions()
         self.safe_cache_syms = self.compute_safe_cache_syms()
 
-        # Generate Functions
+        # Generate Functions (recording per-function size metrics for --size-report)
+        emitted_funcs = 0
+        pruned_funcs = 0
         for node in self.ast:
             if isinstance(node, FunctionDef):
                 if reachable is None or node.name in reachable:
+                    asm_s = len(self.asm)
+                    bss_s = len(self.bss_entries)
                     self.gen_function(node)
+                    fn_code_w = self._estimate_asm_words(self.asm[asm_s:])
+                    fn_bss_w = sum(sz for _, sz in self.bss_entries[bss_s:])
+                    self.func_metrics.append((node.name, fn_code_w, fn_bss_w))
+                    emitted_funcs += 1
+                else:
+                    pruned_funcs += 1
 
         # Self-contained runtime .bss zero-fill helper (called once at _main entry)
         if "main" in self.functions:
@@ -3012,10 +3025,33 @@ class CodeGen:
             self.emit("RRET")
             self.emit_raw("")
 
+        # Collect all symbols referenced in emitted code (comments stripped) for
+        # whole-program DCE of globals, string literals, scratch slots, and M4R_LIB.asm.
+        referenced_syms = self._collect_asm_symbol_refs(self.asm)
+
+        # Fixed-point closure over reachable global initializers (e.g. pointer tables)
+        if reachable is not None:
+            changed = True
+            while changed:
+                changed = False
+                for gname, decl in self.global_vars.items():
+                    if decl.is_const or decl.address is not None:
+                        continue
+                    glbl = f"_{gname}"
+                    if glbl not in referenced_syms:
+                        continue
+                    for init_e in (decl.array_inits or []) + ([decl.init_expr] if decl.init_expr is not None else []):
+                        sym, _ = self.eval_global_init_word(init_e)
+                        if sym is not None and sym not in referenced_syms:
+                            referenced_syms.add(sym)
+                            changed = True
+
         self.emit_raw("; ==============================================================================")
-        self.emit_raw("; Standard Runtime Library (placed before .bss so trailing zeros trim cleanly)")
+        self.emit_raw("; Standard Runtime Library (selective linking; placed before .bss)")
         self.emit_raw("; ==============================================================================")
-        self.emit_raw('.include "M4R_LIB.asm"')
+        lib_asm_start = len(self.asm)
+        lib_emitted, lib_total = self._emit_selective_m4r_lib(referenced_syms, prune=(reachable is not None))
+        lib_words = self._estimate_asm_words(self.asm[lib_asm_start:])
         self.emit_raw("")
 
         # Initialized Non-Zero Global Data (.data) + String Literals (.rodata)
@@ -3025,19 +3061,31 @@ class CodeGen:
 
         bss_globals: List[Tuple[str, int]] = []
         for i in range(8):
-            bss_globals.append((f"_act4_arg{i}", 1))
+            lbl = f"_act4_arg{i}"
+            if reachable is None or lbl in referenced_syms:
+                bss_globals.append((lbl, 1))
         for i in range(8):
-            bss_globals.append((f"_act4_t{i}", 1))
+            lbl = f"_act4_t{i}"
+            if reachable is None or lbl in referenced_syms:
+                bss_globals.append((lbl, 1))
 
+        data_words = 0
+        emitted_globals = 0
+        pruned_globals = 0
         for name, decl in self.global_vars.items():
             if decl.is_const or decl.address is not None:
                 continue
             lbl = f"_{name}"
+            if reachable is not None and lbl not in referenced_syms:
+                pruned_globals += 1
+                continue
+            emitted_globals += 1
             if decl.array_inits is not None:
                 items = [self.eval_global_init_word(e) for e in decl.array_inits]
                 if any(sym is not None or v != 0 for sym, v in items):
                     inits = [sym if sym is not None else f"0x{v:04X}" for sym, v in items]
                     self.emit_raw(f"{lbl}: .word " + ", ".join(inits))
+                    data_words += len(items)
                 else:
                     bss_globals.append((lbl, len(items)))
             elif decl.typ.array_size is not None:
@@ -3047,26 +3095,41 @@ class CodeGen:
                 sym, v = self.eval_global_init_word(decl.init_expr)
                 if sym is not None:
                     self.emit_raw(f"{lbl}: .word {sym}")
+                    data_words += 1
                 elif v != 0:
                     self.emit_raw(f"{lbl}: .word 0x{v:04X}")
+                    data_words += 1
                 else:
                     bss_globals.append((lbl, 1))
             else:
                 sz = decl.typ.word_size(self.structs)
                 bss_globals.append((lbl, sz))
 
-        if self.string_literals or ((self.hw_math or self.hw_fpu or self.hw_fp4) and "main" in self.functions):
+        live_strings: List[Tuple[str, str]] = []
+        pruned_strings = 0
+        for lbl, s in self.string_literals:
+            if reachable is None or lbl in referenced_syms:
+                live_strings.append((lbl, s))
+            else:
+                pruned_strings += 1
+
+        rodata_words = 0
+        if live_strings or ((self.hw_math or self.hw_fpu or self.hw_fp4) and "main" in self.functions):
             self.emit_raw("")
             self.emit_raw("; --- String Literals ---")
-            for lbl, s in self.string_literals:
+            for lbl, s in live_strings:
                 clean_s = s.replace('"', '\\"')
                 self.emit_raw(f'{lbl}: .asciz "{clean_s}"')
+                rodata_words += (len(s) // 2) + 1
             if self.hw_math and "main" in self.functions:
                 self.emit_raw('_act4_hw_math_err_msg: .asciz "\\r\\nERR: CPU lacks HW Math Accelerator (CPU_CAPS.b3=0)\\r\\n"')
+                rodata_words += 29
             if self.hw_fpu and "main" in self.functions:
                 self.emit_raw('_act4_hw_fpu_err_msg: .asciz "\\r\\nERR: CPU lacks HW FPU16 Accelerator (CPU_CAPS.b4=0)\\r\\n"')
+                rodata_words += 30
             if self.hw_fp4 and "main" in self.functions:
                 self.emit_raw('_act4_hw_fp4_err_msg: .asciz "\\r\\nERR: CPU lacks HW FP4x4 Accelerator (CPU_CAPS.b11=0)\\r\\n"')
+                rodata_words += 31
 
         # Trailing Zero-Initialized Storage (.bss) via .resw (trimmed from binary on disk!)
         self.emit_raw("")
@@ -3075,12 +3138,207 @@ class CodeGen:
         self.emit_raw("; ==============================================================================")
         self.emit(".align")
         self.emit_raw("_act4_bss_start:")
+        bss_global_words = 0
         for lbl, sz in bss_globals:
             self.emit_raw(f"{lbl}: .resw {sz}")
+            bss_global_words += sz
+        bss_local_words = 0
         for lbl, sz in self.bss_entries:
             self.emit_raw(f"{lbl}: .resw {sz}")
+            bss_local_words += sz
         self.emit_raw("_act4_bss_end:")
+
+        total_code_words = sum(cw for _, cw, _ in self.func_metrics) + lib_words
+        total_bss_words = bss_global_words + bss_local_words
+        self.size_stats = {
+            "org": self.org,
+            "emitted_funcs": emitted_funcs,
+            "pruned_funcs": pruned_funcs,
+            "emitted_globals": emitted_globals,
+            "pruned_globals": pruned_globals,
+            "emitted_strings": len(live_strings),
+            "pruned_strings": pruned_strings,
+            "lib_emitted": lib_emitted,
+            "lib_total": lib_total,
+            "code_words": total_code_words,
+            "lib_words": lib_words,
+            "data_words": data_words,
+            "rodata_words": rodata_words,
+            "bss_global_words": bss_global_words,
+            "bss_local_words": bss_local_words,
+            "bss_words": total_bss_words,
+            "est_end": self.org + total_code_words + data_words + rodata_words + total_bss_words,
+        }
         return "\n".join(self.asm) + "\n"
+
+    @staticmethod
+    def _collect_asm_symbol_refs(lines: List[str]) -> set:
+        refs: set = set()
+        ident_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+        for raw in lines:
+            code = raw.split(";", 1)[0]
+            if not code.strip():
+                continue
+            # Strip label definition prefix (e.g. `_foo:`) so definitions alone don't count as uses
+            s = code.strip()
+            if s.endswith(":") and " " not in s and "\t" not in s:
+                continue
+            if ":" in code:
+                lhs, rhs = code.split(":", 1)
+                if re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*$", lhs):
+                    code = rhs
+            for m in ident_re.findall(code):
+                refs.add(m)
+        return refs
+
+    def _find_lib_file(self, filename: str) -> Optional[str]:
+        candidates = list(self.include_dirs)
+        repo_lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        if repo_lib not in candidates:
+            candidates.append(repo_lib)
+        for d in candidates:
+            p = os.path.join(d, filename)
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _emit_selective_m4r_lib(self, referenced_syms: set, prune: bool = True) -> Tuple[List[str], int]:
+        lib_path = self._find_lib_file("M4R_LIB.asm")
+        if not prune or lib_path is None:
+            self.emit_raw('.include "M4R_LIB.asm"')
+            return (["ALL"], 1)
+
+        with open(lib_path, "r", encoding="utf-8") as fh:
+            raw_lines = fh.read().splitlines()
+
+        sections: List[Tuple[str, List[str]]] = []
+        cur_sec: Optional[str] = None
+        cur_lines: List[str] = []
+        for ln in raw_lines:
+            m = re.match(r"^\s*;\s*@SEC\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", ln)
+            if m:
+                if cur_sec is not None:
+                    sections.append((cur_sec, cur_lines))
+                cur_sec = m.group(1)
+                cur_lines = []
+            elif cur_sec is not None:
+                # Keep non-comment instructions/labels (drop comment banners for lean output)
+                code_part = ln.split(";", 1)[0].rstrip()
+                if code_part.strip():
+                    cur_lines.append(code_part)
+        if cur_sec is not None:
+            sections.append((cur_sec, cur_lines))
+
+        if not sections:
+            self.emit_raw('.include "M4R_LIB.asm"')
+            return (["ALL"], 1)
+
+        # Map every defined label inside M4R_LIB.asm to its owning section
+        label_to_sec: Dict[str, str] = {}
+        sec_map: Dict[str, List[str]] = {}
+        for sec_name, slines in sections:
+            sec_map[sec_name] = slines
+            for sl in slines:
+                lm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*):", sl)
+                if lm:
+                    label_to_sec[lm.group(1)] = sec_name
+
+        # Compute exact transitive closure of needed sections
+        needed: set = set()
+        worklist: List[str] = []
+        for sym in referenced_syms:
+            owner = label_to_sec.get(sym)
+            if owner is not None and owner not in needed:
+                needed.add(owner)
+                worklist.append(owner)
+
+        while worklist:
+            sec_name = worklist.pop()
+            sec_refs = self._collect_asm_symbol_refs(sec_map[sec_name])
+            for sym in sec_refs:
+                owner = label_to_sec.get(sym)
+                if owner is not None and owner not in needed:
+                    needed.add(owner)
+                    worklist.append(owner)
+
+        emitted_names: List[str] = []
+        if needed:
+            self.emit_raw(".align")
+            for sec_name, slines in sections:
+                if sec_name in needed:
+                    emitted_names.append(sec_name)
+                    self.emit_raw(f"; @SEC {sec_name}")
+                    for sl in slines:
+                        self.emit_raw(sl)
+        else:
+            self.emit_raw("; (no M4R_LIB routines referenced)")
+        return (emitted_names, len(sections))
+
+    @staticmethod
+    def _estimate_asm_words(lines: List[str]) -> int:
+        # Word-aligned instruction byte estimator for MicroRISC4 assembly (for --size-report)
+        pos = 0
+        for raw in lines:
+            s = raw.split(";", 1)[0].strip()
+            if not s:
+                continue
+            if s.endswith(":") or s.startswith(".align"):
+                if pos & 1:
+                    pos += 1
+                continue
+            if s.startswith("."):
+                continue
+            op = s.split(None, 1)[0].upper()
+            if op in ("LOAD16",):
+                if pos & 1:
+                    pos += 1
+                pos += 4
+            elif op in ("PUSH8", "TRAP", "LINK"):
+                if pos & 1:
+                    pos += 1
+                pos += 2
+            elif op in ("RCALL",):
+                if pos & 1:
+                    pos += 1
+                pos += 6
+            elif op in ("RPUSH", "RPOP", "APUSH", "APOP"):
+                pos += 10
+            elif op in ("RRET",):
+                pos += 11
+            elif op in ("NOT",):
+                pos += 5
+            elif op in ("NEG",):
+                pos += 6
+            elif op in ("SWAP",):
+                pos += 3
+            elif op in ("BYTE_GET_LO", "BYTE_GET_HI", "BYTE_SET_LO", "BYTE_SET_HI"):
+                pos += 7
+            else:
+                pos += 1
+        return (pos + 1) // 2
+
+    def format_size_report(self) -> str:
+        st = self.size_stats
+        if not st:
+            return ""
+        asp_limit = 0xFAFF
+        headroom = asp_limit - st["est_end"]
+        out = [
+            "=== ACT4C Size Report ===",
+            f"  Functions : {st['emitted_funcs']} emitted, {st['pruned_funcs']} pruned",
+            f"  Globals   : {st['emitted_globals']} emitted, {st['pruned_globals']} pruned",
+            f"  Strings   : {st['emitted_strings']} emitted, {st['pruned_strings']} pruned",
+            f"  M4R_LIB   : {len(st['lib_emitted'])}/{st['lib_total']} sections ({', '.join(st['lib_emitted']) or 'none'})",
+            f"  Est. Words: code~{st['code_words']}w (M4R_LIB~{st['lib_words']}w), "
+            f"data={st['data_words']}w, rodata={st['rodata_words']}w, "
+            f"bss={st['bss_words']}w (globals={st['bss_global_words']}w, locals={st['bss_local_words']}w)",
+            f"  Est. End  : ~0x{st['est_end']:04X} (ASP 0xFAFF headroom ~{headroom:+d}w)",
+            "  Top functions (est. code + local BSS words):",
+        ]
+        ranked = sorted(self.func_metrics, key=lambda x: x[1] + x[2], reverse=True)[:12]
+        for fname, cw, bw in ranked:
+            out.append(f"    {cw + bw:5d}w  (code~{cw:4d}w, bss={bw:3d}w)  {fname}")
+        return "\n".join(out)
 
     def compute_reachable_functions(self) -> Optional[set]:
         if "main" not in self.functions:
@@ -4938,6 +5196,8 @@ def main():
                         help="Disable optimizing backend (register tracking, value numbering & peephole passes)")
     parser.add_argument("-I", "-i", "--include", action="append", default=[],
                         help="Add directory to import search path")
+    parser.add_argument("--size-report", action="store_true",
+                        help="Print function/global/BSS size and DCE pruning report to stderr")
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
@@ -5007,7 +5267,7 @@ def main():
                       org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math,
                       hw_fpu=args.hw_fpu, hw_fp4=args.hw_fp4, optimize=not args.no_opt,
                       f16_constants=f16_constants, fp4_constants=fp4_constants,
-                      fp4x4_constants=fp4x4_constants)
+                      fp4x4_constants=fp4x4_constants, include_dirs=search_dirs)
     asm_output = codegen.generate()
 
     out_file = args.output
@@ -5018,6 +5278,8 @@ def main():
     with open(out_file, "w", encoding="utf-8") as f:
         f.write(asm_output)
 
+    if args.size_report:
+        print(codegen.format_size_report(), file=sys.stderr)
     print(f"Successfully compiled '{args.input}' -> '{out_file}'")
 
 if __name__ == "__main__":

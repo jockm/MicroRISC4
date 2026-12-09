@@ -33,17 +33,17 @@ const u16 ACT4C_IO_WORDS             = 64;
 const u16 ACT4C_SOURCE_BYTES         = 16384;
 const u16 ACT4C_MAX_TOKENS           = 1792;
 const u16 ACT4C_MAX_FILES            = 16;
-const u16 ACT4C_MAX_SYMBOLS          = 255;
-const u16 ACT4C_SYMBOL_HASH_SLOTS    = 512;
+const u16 ACT4C_MAX_SYMBOLS          = 191;
+const u16 ACT4C_SYMBOL_HASH_SLOTS    = 256;
 const u16 ACT4C_NAME_BYTES           = 32;
-const u16 ACT4C_MAX_INITIALIZERS     = 512;
+const u16 ACT4C_MAX_INITIALIZERS     = 256;
 const u16 ACT4C_MAX_STRINGS          = 64;
 const u16 ACT4C_EXPR_DEPTH           = 32;
 const u16 ACT4C_OUTPUT_BYTES         = 128;
 const u16 ACT4C_MAX_PARAMS           = 8;
-const u16 ACT4C_MAX_PARAM_ARENA      = 256;
-const u16 ACT4C_MAX_LOCALS           = 256;
-const u16 ACT4C_MAX_AGGREGATE_FIELDS = 256;
+const u16 ACT4C_MAX_PARAM_ARENA      = 192;
+const u16 ACT4C_MAX_LOCALS           = 192;
+const u16 ACT4C_MAX_AGGREGATE_FIELDS = 128;
 const u16 ACT4C_MAX_LOOP_DEPTH       = 16;
 const u16 ACT4C_MAX_CONTROL_DEPTH    = 16;
 const u16 ACT4C_MAX_EXPR_FRAMES      = 8;
@@ -318,6 +318,7 @@ u16 act4c_initializer_values[ACT4C_MAX_INITIALIZERS];
 // 2 bits per initializer entry (8 entries per word -> 64 words for 512 entries).
 u16 act4c_initializer_kind[ACT4C_MAX_INITIALIZERS >> 3];
 u16 act4c_string_tokens[ACT4C_MAX_STRINGS];
+u16 act4c_string_used[4];
 u16 act4c_expr_values[ACT4C_EXPR_DEPTH];
 u16 act4c_expr_ops[ACT4C_EXPR_DEPTH];
 u16 act4c_expr_logic_short[ACT4C_EXPR_DEPTH];
@@ -390,6 +391,9 @@ u16 act4c_uses_csp_send = 0;
 u16 act4c_uses_csp_recv = 0;
 u16 act4c_uses_csp_try_recv = 0;
 u16 act4c_uses_csp_spawn = 0;
+u16 act4c_lib_mask = 0;
+u16 act4c_sys_mask_lo = 0;
+u16 act4c_sys_mask_hi = 0;
 u16 act4c_parse_pos = 0;
 u16 act4c_parse_type_kind = 0;
 u16 act4c_parse_type_size = 0;
@@ -2038,6 +2042,15 @@ void act4c_mark_reachable(u16 sym_id) {
         act4c_function_reachable[sym_id >> 4] | (1 << (sym_id & 15));
 }
 
+u16 act4c_is_string_used(u16 str_id) {
+    return (act4c_string_used[str_id >> 4] & (1 << (str_id & 15))) != 0;
+}
+
+void act4c_mark_string_used(u16 str_id) {
+    act4c_string_used[str_id >> 4] =
+        act4c_string_used[str_id >> 4] | (1 << (str_id & 15));
+}
+
 // Append the most recently parsed initializer entry to `act4c_initializer_*`.
 void act4c_store_initializer(void) {
     if (act4c_initializer_count >= ACT4C_MAX_INITIALIZERS) {
@@ -2650,10 +2663,12 @@ void act4c_emit_symbol_name(u16 symbol_id) {
 
 // Shared assembly micro-sequence helpers to keep codegen compact & uniform.
 void act4c_emit_push_r1(void) {
+    act4c_lib_mask = act4c_lib_mask | 0x0400;
     act4c_emit_text("RCALL   _ACT4_APUSH_R1\r\n");
 }
 
 void act4c_emit_pop_r1(void) {
+    act4c_lib_mask = act4c_lib_mask | 0x0800;
     act4c_emit_text("RCALL   _ACT4_APOP_R1\r\n");
 }
 
@@ -2879,9 +2894,9 @@ void act4c_codegen_collect_locals(u16 symbol_id) {
     act4c_parse_pos = saved_pos;
 }
 
-// Breadth-first reachability analysis from `main`, trap ISRs, and global
-// initializers (including function-pointer references) for dead-function
-// elimination. If no `main` exists, all functions remain reachable.
+// Breadth-first reachability analysis from `main`, trap ISRs, and reachable
+// global initializers for dead-function, dead-global, and dead-string
+// elimination. If no `main` exists, all functions, globals, and strings remain.
 void act4c_codegen_find_reachable(void) {
     u16 i = 0;
     u16 j = 0;
@@ -2889,20 +2904,31 @@ void act4c_codegen_find_reachable(void) {
     u16 queue_pos = 0;
     u16 symbol_id = 0;
     u16 token_end = 0;
+    u16 init_idx = 0;
+    u16 changed = 1;
     while (i < 16) {
         act4c_function_reachable[i] = 0;
         i++;
     }
+    act4c_string_used[0] = 0;
+    act4c_string_used[1] = 0;
+    act4c_string_used[2] = 0;
+    act4c_string_used[3] = 0;
     symbol_id = act4c_find_symbol_name("main");
     if (symbol_id == ACT4C_NONE
         || act4c_symbol_kind[symbol_id] != ACT4C_SYM_FUNC) {
         i = 0;
         while (i < act4c_symbol_count) {
-            if (act4c_symbol_kind[i] == ACT4C_SYM_FUNC) {
+            if (act4c_symbol_kind[i] == ACT4C_SYM_FUNC
+                || act4c_symbol_kind[i] == ACT4C_SYM_GLOBAL) {
                 act4c_mark_reachable(i);
             }
             i++;
         }
+        act4c_string_used[0] = 0xFFFF;
+        act4c_string_used[1] = 0xFFFF;
+        act4c_string_used[2] = 0xFFFF;
+        act4c_string_used[3] = 0xFFFF;
         return;
     }
     act4c_function_queue[0] = symbol_id;
@@ -2919,19 +2945,6 @@ void act4c_codegen_find_reachable(void) {
         }
         i++;
     }
-    i = 0;
-    while (i < act4c_initializer_count) {
-        if (act4c_get_init_kind(i) == ACT4C_INIT_SYMBOL) {
-            j = act4c_initializer_values[i];
-            if (act4c_symbol_kind[j] == ACT4C_SYM_FUNC
-                && act4c_is_reachable(j) == 0) {
-                act4c_mark_reachable(j);
-                act4c_function_queue[queue_count] = j;
-                queue_count++;
-            }
-        }
-        i++;
-    }
     if (act4c_opt_hw_math != 0 && act4c_opt_nopreamble != 0) {
         j = act4c_find_symbol_name("sys_puts");
         if (j != ACT4C_NONE && act4c_symbol_kind[j] == ACT4C_SYM_FUNC
@@ -2942,32 +2955,73 @@ void act4c_codegen_find_reachable(void) {
             queue_count++;
         }
     }
-    while (queue_pos < queue_count) {
-        symbol_id = act4c_function_queue[queue_pos];
-        i = act4c_symbol_init_start[symbol_id];
-        token_end = act4c_symbol_init_count[symbol_id];
-        while (i < token_end) {
-            if (act4c_token_type_of(i) == ACT4C_T_IDENT) {
-                j = act4c_find_symbol(i);
-                if (j != ACT4C_NONE
-                    && act4c_symbol_kind[j] == ACT4C_SYM_FUNC
-                    && act4c_is_reachable(j) == 0) {
-                    act4c_mark_reachable(j);
-                    act4c_function_queue[queue_count] = j;
-                    queue_count++;
+    while (changed != 0) {
+        changed = 0;
+        while (queue_pos < queue_count) {
+            symbol_id = act4c_function_queue[queue_pos];
+            i = act4c_symbol_init_start[symbol_id];
+            token_end = act4c_symbol_init_count[symbol_id];
+            while (i < token_end) {
+                if (act4c_token_type_of(i) == ACT4C_T_IDENT) {
+                    j = act4c_find_symbol(i);
+                    if (j == ACT4C_NONE && act4c_token_length[i] > 1
+                        && act4c_source_char(act4c_token_start[i]) == 95) {
+                        act4c_token_start[i]++;
+                        act4c_token_length[i]--;
+                        j = act4c_find_symbol(i);
+                        act4c_token_start[i]--;
+                        act4c_token_length[i]++;
+                    }
+                    if (j != ACT4C_NONE && act4c_is_reachable(j) == 0) {
+                        if (act4c_symbol_kind[j] == ACT4C_SYM_FUNC) {
+                            act4c_mark_reachable(j);
+                            act4c_function_queue[queue_count] = j;
+                            queue_count++;
+                        } else if (act4c_symbol_kind[j] == ACT4C_SYM_GLOBAL) {
+                            act4c_mark_reachable(j);
+                            changed = 1;
+                        }
+                    }
+                } else if (act4c_token_type_of(i) == ACT4C_T_STRING) {
+                    act4c_mark_string_used(act4c_intern_string(i));
+                } else if (act4c_token_equals(i, "spawn") != 0) {
+                    j = act4c_find_symbol_name("fiber_spawn");
+                    if (j != ACT4C_NONE && act4c_symbol_kind[j] == ACT4C_SYM_FUNC
+                        && act4c_is_reachable(j) == 0) {
+                        act4c_mark_reachable(j);
+                        act4c_function_queue[queue_count] = j;
+                        queue_count++;
+                    }
                 }
-            } else if (act4c_token_equals(i, "spawn") != 0) {
-                j = act4c_find_symbol_name("fiber_spawn");
-                if (j != ACT4C_NONE && act4c_symbol_kind[j] == ACT4C_SYM_FUNC
-                    && act4c_is_reachable(j) == 0) {
-                    act4c_mark_reachable(j);
-                    act4c_function_queue[queue_count] = j;
-                    queue_count++;
+                i++;
+            }
+            queue_pos++;
+        }
+        i = 0;
+        while (i < act4c_symbol_count) {
+            if (act4c_symbol_kind[i] == ACT4C_SYM_GLOBAL
+                && act4c_is_reachable(i) != 0) {
+                init_idx = act4c_symbol_init_start[i];
+                token_end = init_idx + act4c_symbol_init_count[i];
+                while (init_idx < token_end) {
+                    if (act4c_get_init_kind(init_idx) == ACT4C_INIT_SYMBOL) {
+                        j = act4c_initializer_values[init_idx];
+                        if (act4c_is_reachable(j) == 0) {
+                            act4c_mark_reachable(j);
+                            if (act4c_symbol_kind[j] == ACT4C_SYM_FUNC) {
+                                act4c_function_queue[queue_count] = j;
+                                queue_count++;
+                            }
+                            changed = 1;
+                        }
+                    } else if (act4c_get_init_kind(init_idx) == ACT4C_INIT_STRING) {
+                        act4c_mark_string_used(act4c_initializer_values[init_idx]);
+                    }
+                    init_idx++;
                 }
             }
             i++;
         }
-        queue_pos++;
     }
 }
 
@@ -3125,6 +3179,7 @@ void act4c_codegen_scale_r1(u16 elem_words) {
     }
     act4c_emit_push_r1();
     act4c_emit_load16_hex("LOAD16  R2, ", elem_words);
+    act4c_lib_mask = act4c_lib_mask | 0x0001;
     act4c_emit_text("APUSH   R2\r\nRCALL   MULT\r\n");
     act4c_emit_pop_r1();
 }
@@ -3231,6 +3286,7 @@ void act4c_codegen_lvalue_chain(u16 base_token) {
             act4c_lval_is_array = act4c_lval_stack_arr[depth];
             act4c_lval_elem_words = act4c_lval_stack_elem[depth];
             act4c_codegen_scale_r1(act4c_lval_elem_words);
+            act4c_lib_mask = act4c_lib_mask | 0x1000;
             act4c_emit_text("RCALL   _ACT4_APOP_R2\r\nADD     R1, R2\r\n");
             if (act4c_lval_is_array != 0) {
                 act4c_lval_is_array = 0;
@@ -3349,10 +3405,13 @@ void act4c_codegen_mult_div_mod(u16 op) {
     act4c_emit_push_r1();
     act4c_emit_text("APUSH   R2\r\n");
     if (op == ACT4C_OP_MUL) {
+        act4c_lib_mask = act4c_lib_mask | 0x0001;
         act4c_emit_text("RCALL   MULT\r\n");
     } else if (op == ACT4C_OP_DIV) {
+        act4c_lib_mask = act4c_lib_mask | 0x0004;
         act4c_emit_text("RCALL   DIV\r\n");
     } else {
+        act4c_lib_mask = act4c_lib_mask | 0x0008;
         act4c_emit_text("RCALL   MOD\r\n");
     }
     act4c_emit_pop_r1();
@@ -3509,17 +3568,45 @@ void act4c_codegen_reduce_top(void) {
         act4c_emit_text("SUB     R1, R2\r\n");
         act4c_codegen_emit_bool(op == ACT4C_OP_EQ);
     } else if (op == ACT4C_OP_LT) {
+        act4c_lib_mask = act4c_lib_mask | 0x0010;
         act4c_emit_text("RCALL   _CMP_LT\r\n");
     } else if (op == ACT4C_OP_GT) {
+        act4c_lib_mask = act4c_lib_mask | 0x0040;
         act4c_emit_text("RCALL   _CMP_GT\r\n");
     } else if (op == ACT4C_OP_LE) {
+        act4c_lib_mask = act4c_lib_mask | 0x0020;
         act4c_emit_text("RCALL   _CMP_LE\r\n");
     } else if (op == ACT4C_OP_GE) {
+        act4c_lib_mask = act4c_lib_mask | 0x0080;
         act4c_emit_text("RCALL   _CMP_GE\r\n");
     } else {
         act4c_parse_fail("unsupported binary operator");
     }
     act4c_emit_push_r1();
+}
+
+// Map fast-path `sys_*` intrinsic name to its `M4R_SYS.asm` `@SEC` index (0..18).
+u16 act4c_find_sys_id(u16 tok) {
+    if (act4c_token_equals(tok, "str_word_len") != 0) { return 0; }
+    if (act4c_token_equals(tok, "sys_exit") != 0) { return 1; }
+    if (act4c_token_equals(tok, "sys_putc") != 0) { return 2; }
+    if (act4c_token_equals(tok, "sys_getc") != 0) { return 3; }
+    if (act4c_token_equals(tok, "sys_close") != 0) { return 4; }
+    if (act4c_token_equals(tok, "sys_puts") != 0) { return 5; }
+    if (act4c_token_equals(tok, "sys_spawn") != 0) { return 6; }
+    if (act4c_token_equals(tok, "sys_open") != 0) { return 7; }
+    if (act4c_token_equals(tok, "sys_write") != 0) { return 8; }
+    if (act4c_token_equals(tok, "sys_opendir") != 0) { return 9; }
+    if (act4c_token_equals(tok, "sys_unlink") != 0) { return 10; }
+    if (act4c_token_equals(tok, "sys_mkdir") != 0) { return 11; }
+    if (act4c_token_equals(tok, "sys_rmdir") != 0) { return 12; }
+    if (act4c_token_equals(tok, "sys_chdir") != 0) { return 13; }
+    if (act4c_token_equals(tok, "sys_read") != 0) { return 14; }
+    if (act4c_token_equals(tok, "sys_readdir") != 0) { return 15; }
+    if (act4c_token_equals(tok, "sys_ps") != 0) { return 16; }
+    if (act4c_token_equals(tok, "sys_getargs") != 0) { return 17; }
+    if (act4c_token_equals(tok, "sys_getcwd") != 0) { return 18; }
+    return ACT4C_NONE;
 }
 
 // Emit direct function call `fn(args...)` or indirect function-pointer call
@@ -3559,39 +3646,25 @@ void act4c_codegen_call(void) {
             sym = act4c_find_symbol(call_token);
             if (sym == ACT4C_NONE) {
                 if (act4c_use_sys != 0) {
-                    if (act4c_token_equals(call_token, "sys_exit") != 0
-                        || act4c_token_equals(call_token, "sys_putc") != 0
-                        || act4c_token_equals(call_token, "sys_getc") != 0
-                        || act4c_token_equals(call_token, "sys_puts") != 0
-                        || act4c_token_equals(call_token, "sys_close") != 0
-                        || act4c_token_equals(call_token, "sys_unlink") != 0
-                        || act4c_token_equals(call_token, "sys_mkdir") != 0
-                        || act4c_token_equals(call_token, "sys_rmdir") != 0
-                        || act4c_token_equals(call_token, "sys_chdir") != 0
-                        || act4c_token_equals(call_token, "str_word_len") != 0) {
-                        is_indirect = 2;
-                        expected_args = 1;
-                        sym = call_token;
-                    } else if (act4c_token_equals(call_token, "sys_opendir") != 0
-                        || act4c_token_equals(call_token, "sys_readdir") != 0
-                        || act4c_token_equals(call_token, "sys_spawn") != 0
-                        || act4c_token_equals(call_token, "sys_ps") != 0
-                        || act4c_token_equals(call_token, "sys_getargs") != 0
-                        || act4c_token_equals(call_token, "sys_getcwd") != 0) {
-                        is_indirect = 2;
-                        expected_args = 2;
-                        sym = call_token;
-                    } else if (act4c_token_equals(call_token, "sys_open") != 0) {
-                        is_indirect = 2;
-                        expected_args = 3;
-                        sym = call_token;
-                    } else if (act4c_token_equals(call_token, "sys_read") != 0
-                        || act4c_token_equals(call_token, "sys_write") != 0) {
-                        is_indirect = 2;
-                        expected_args = 4;
-                        sym = call_token;
-                    } else {
+                    idx = act4c_find_sys_id(call_token);
+                    if (idx == ACT4C_NONE) {
                         act4c_parse_fail("unknown function");
+                    }
+                    is_indirect = 2;
+                    sym = call_token;
+                    if (idx < 16) {
+                        act4c_sys_mask_lo = act4c_sys_mask_lo | (1 << idx);
+                    } else {
+                        act4c_sys_mask_hi = act4c_sys_mask_hi | (1 << (idx - 16));
+                    }
+                    if (idx == 8 || idx == 14) {
+                        expected_args = 4;
+                    } else if (idx == 7) {
+                        expected_args = 3;
+                    } else if (idx == 6 || idx == 9 || idx >= 15) {
+                        expected_args = 2;
+                    } else {
+                        expected_args = 1;
                     }
                 } else {
                     act4c_parse_fail("unknown function");
@@ -3698,6 +3771,7 @@ void act4c_codegen_getbyte(void) {
     act4c_emit_text("LD      R2, R1\r\n");
     act4c_emit_pop_r1();
     act4c_expect_text(")");
+    act4c_lib_mask = act4c_lib_mask | 0x2000;
     act4c_emit_text("RCALL   _ACT4_GETBYTE\r\n");
 }
 
@@ -3714,6 +3788,7 @@ void act4c_codegen_setbyte(void) {
     act4c_codegen_expression();
     act4c_emit_text("LD      R3, R1\r\n");
     act4c_expect_text(")");
+    act4c_lib_mask = act4c_lib_mask | 0x5000;
     act4c_emit_text("RCALL   _ACT4_APOP_R2\r\n");
     act4c_emit_pop_r1();
     act4c_emit_text("RCALL   _ACT4_SETBYTE\r\n");
@@ -4114,6 +4189,9 @@ void act4c_codegen_inline_asm(void) {
     u16 end = 0;
     u16 i = 0;
     u16 last_ch = ACT4C_CH_LF;
+    act4c_lib_mask = 0x7FFF;
+    act4c_sys_mask_lo = 0xFFFF;
+    act4c_sys_mask_hi = 0x000F;
     act4c_expect_text("asm");
     act4c_expect_text("{");
     start = act4c_token_start[act4c_parse_pos - 1]
@@ -4482,6 +4560,7 @@ void act4c_codegen_statement(void) {
                 act4c_emit_symbol_name(act4c_codegen_function_id);
                 act4c_emit_text("_iret\r\nJMP     R0\r\n");
             } else {
+                act4c_lib_mask = act4c_lib_mask | 0x0200;
                 act4c_emit_text("LOAD16  R0, _ACT4_RET\r\nJMP     R0\r\n");
             }
         } else if (act4c_at_text("break") != 0
@@ -4707,6 +4786,7 @@ void act4c_codegen_function(u16 symbol_id) {
         act4c_emit_symbol_name(symbol_id);
         act4c_emit_text("_iret:\r\nRPOP    R3\r\nRPOP    R2\r\nRPOP    R1\r\nRRET\r\n");
     } else {
+        act4c_lib_mask = act4c_lib_mask | 0x0200;
         act4c_emit_text("LOAD16  R0, _ACT4_RET\r\nJMP     R0\r\n");
     }
     act4c_codegen_function_id = 0;
@@ -4782,6 +4862,7 @@ u16 act4c_emit_hw_math_runtime(void) {
             return 0;
         }
         if (act4c_opt_nopreamble != 0) {
+            act4c_lib_mask = act4c_lib_mask | 0x0200;
             if (act4c_append_text("_act4_hw_math_exit:\nRPOP R0\nLD R0, 1\nLD R1, R0\nLOAD16 R0, _ACT4_RET\nJMP R0\n") == 0) {
                 return 0;
             }
@@ -4820,9 +4901,103 @@ u16 act4c_emit_csp_runtime(void) {
     return 1;
 }
 
+// Stream only referenced `; @SEC` sections from `/LIB/M4R_LIB.asm` or
+// `/LIB/M4R_SYS.asm`, stripping full-line comments. Falls back to `.include`
+// if the library file cannot be opened on disk.
+u16 act4c_emit_filtered_lib(u16 *path, u16 mask_lo, u16 mask_hi, u16 all_lo, u16 all_hi, u16 *fallback_inc) {
+    u16 fd = 0;
+    u16 rem = 0;
+    u16 words = 0;
+    u16 st = 0;
+    u16 i = 0;
+    u16 nbytes = 0;
+    u16 ch = 0;
+    u16 sec_idx = 0;
+    u16 emitting = 0;
+    u16 at_sol = 1;
+    u16 in_comment = 0;
+    u16 match_pos = 0;
+    u16 expected = 0;
+    if (mask_lo == 0 && mask_hi == 0) {
+        return 1;
+    }
+    if ((mask_lo == all_lo && mask_hi == all_hi)
+        || sys_stat(path, &act4c_source_stat) != 0
+        || act4c_source_stat.size_hi != 0
+        || sys_open(path, O_RDONLY, &fd) != 0) {
+        return act4c_append_text(".include ") != 0
+            && act4c_append_char(ACT4C_CH_DQUOTE) != 0
+            && act4c_append_text(fallback_inc) != 0
+            && act4c_append_char(ACT4C_CH_DQUOTE) != 0
+            && act4c_append_text("\r\n") != 0;
+    }
+    rem = act4c_source_stat.size_lo;
+    if (act4c_append_text(".align\r\n") == 0) {
+        sys_close(fd);
+        return 0;
+    }
+    while (rem != 0) {
+        words = 0;
+        st = sys_read(fd, act4c_read_buf, ACT4C_IO_WORDS, &words);
+        if (st == ACT4C_SYS_EOF || st != 0 || words == 0) {
+            break;
+        }
+        nbytes = words << 1;
+        if (nbytes > rem) {
+            nbytes = rem;
+        }
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(act4c_read_buf, i);
+            if (in_comment != 0) {
+                if (ch == ACT4C_CH_LF) {
+                    in_comment = 0;
+                    at_sol = 1;
+                    match_pos = 0;
+                } else if (match_pos < 7) {
+                    expected = getbyte("; @SEC ", match_pos);
+                    if (ch == expected) {
+                        match_pos++;
+                        if (match_pos == 7) {
+                            if (sec_idx < 16) {
+                                emitting = (mask_lo & (1 << sec_idx)) != 0;
+                            } else {
+                                emitting = (mask_hi & (1 << (sec_idx - 16))) != 0;
+                            }
+                            sec_idx++;
+                            match_pos = 8;
+                        }
+                    } else {
+                        match_pos = 8;
+                    }
+                }
+            } else if (at_sol != 0 && ch == 59) {
+                in_comment = 1;
+                match_pos = 1;
+            } else if (at_sol != 0 && (ch == ACT4C_CH_LF || ch == ACT4C_CH_CR)) {
+                // Skip empty lines to keep emitted assembly compact
+            } else {
+                if (emitting != 0 && act4c_append_char(ch) == 0) {
+                    sys_close(fd);
+                    return 0;
+                }
+                if (ch == ACT4C_CH_LF) {
+                    at_sol = 1;
+                } else if (ch != ACT4C_CH_CR) {
+                    at_sol = 0;
+                }
+            }
+            i++;
+        }
+        rem -= nbytes;
+    }
+    sys_close(fd);
+    return act4c_append_text("\r\n");
+}
+
 // Emit complete assembly file: header, optional vector table, entry, constants,
 // initialized data, interned strings, reachable functions, optional hw-math/CSP
-// runtime helpers, runtime include, and BSS storage.
+// runtime helpers, selective runtime routines, and BSS storage.
 u16 act4c_build_output(void) {
     u16 i = 0;
     u16 j = 0;
@@ -4837,6 +5012,9 @@ u16 act4c_build_output(void) {
     act4c_uses_csp_recv = 0;
     act4c_uses_csp_try_recv = 0;
     act4c_uses_csp_spawn = 0;
+    act4c_lib_mask = 0;
+    act4c_sys_mask_lo = 0;
+    act4c_sys_mask_hi = 0;
     act4c_expr_frame_depth = 0;
     act4c_call_frame_depth = 0;
     act4c_lval_depth = 0;
@@ -4916,7 +5094,8 @@ u16 act4c_build_output(void) {
                     || act4c_append_text("\r\n") == 0) {
                     return 0;
                 }
-            } else if ((flags & ACT4C_FLAG_ALL_ZERO) == 0
+            } else if (act4c_is_reachable(i) != 0
+                && (flags & ACT4C_FLAG_ALL_ZERO) == 0
                 && act4c_symbol_init_count[i] != 0) {
                 if (act4c_append_text(".align\r\n_") == 0
                     || act4c_append_symbol_name(i) == 0
@@ -4974,12 +5153,14 @@ u16 act4c_build_output(void) {
     }
     i = 0;
     while (i < act4c_string_count) {
-        if (act4c_append_text(".align\r\n") == 0
-            || act4c_append_string_label(i) == 0
-            || act4c_append_text(": .asciz ") == 0
-            || act4c_append_token_text(act4c_string_tokens[i]) == 0
-            || act4c_append_text("\r\n") == 0) {
-            return 0;
+        if (act4c_is_string_used(i) != 0) {
+            if (act4c_append_text(".align\r\n") == 0
+                || act4c_append_string_label(i) == 0
+                || act4c_append_text(": .asciz ") == 0
+                || act4c_append_token_text(act4c_string_tokens[i]) == 0
+                || act4c_append_text("\r\n") == 0) {
+                return 0;
+            }
         }
         i++;
     }
@@ -5002,19 +5183,32 @@ u16 act4c_build_output(void) {
     if (act4c_emit_csp_runtime() == 0) {
         return 0;
     }
-    if (act4c_append_text(".include ") == 0
-        || act4c_append_char(ACT4C_CH_DQUOTE) == 0
-        || act4c_append_text("M4R_LIB.asm") == 0
-        || act4c_append_char(ACT4C_CH_DQUOTE) == 0
-        || act4c_append_text("\r\n") == 0) {
+    // Transitive closure for referenced M4R_LIB sections
+    if ((act4c_lib_mask & 0x000C) != 0) {
+        act4c_lib_mask = act4c_lib_mask | 0x0002;
+    }
+    if ((act4c_lib_mask & 0x0080) != 0) {
+        act4c_lib_mask = act4c_lib_mask | 0x0020;
+    }
+    if ((act4c_lib_mask & 0x0060) != 0) {
+        act4c_lib_mask = act4c_lib_mask | 0x0010;
+    }
+    if ((act4c_lib_mask & 0x0010) != 0) {
+        act4c_lib_mask = act4c_lib_mask | 0x0100;
+    }
+    if (act4c_emit_filtered_lib("/LIB/M4R_LIB.asm", act4c_lib_mask, 0,
+            0x7FFF, 0, "M4R_LIB.asm") == 0) {
         return 0;
     }
     if (act4c_use_sys != 0) {
-        if (act4c_append_text(".include ") == 0
-            || act4c_append_char(ACT4C_CH_DQUOTE) == 0
-            || act4c_append_text("M4R_SYS.asm") == 0
-            || act4c_append_char(ACT4C_CH_DQUOTE) == 0
-            || act4c_append_text("\r\n") == 0) {
+        if ((act4c_sys_mask_lo & 0x3EE0) != 0) {
+            act4c_sys_mask_lo = act4c_sys_mask_lo | 0x0001;
+        }
+        if (act4c_sys_mask_lo != 0 || act4c_sys_mask_hi != 0) {
+            act4c_sys_mask_hi = act4c_sys_mask_hi | 0x0008;
+        }
+        if (act4c_emit_filtered_lib("/LIB/M4R_SYS.asm", act4c_sys_mask_lo,
+                act4c_sys_mask_hi, 0xFFFF, 0x000F, "M4R_SYS.asm") == 0) {
             return 0;
         }
     }
@@ -5037,6 +5231,7 @@ u16 act4c_build_output(void) {
         sym_kind = act4c_symbol_kind[i];
         flags = act4c_symbol_flags[i];
         if (sym_kind == ACT4C_SYM_GLOBAL
+            && act4c_is_reachable(i) != 0
             && (flags & ACT4C_FLAG_FIXED_ADDR) == 0
             && ((flags & ACT4C_FLAG_ALL_ZERO) != 0
                 || act4c_symbol_init_count[i] == 0)) {

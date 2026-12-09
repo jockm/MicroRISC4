@@ -69,6 +69,7 @@
 ;   R3 = Product Accumulator (caller R3 preserved in shadow_r[3])
 ;   shadow_r[0] = 16-step loop counter
 ; ==============================================================================
+; @SEC MULT
 MULT:
     RPUSH   R0                  ; Save subroutine return address onto Return Stack (0x0004)
 
@@ -132,6 +133,7 @@ _MULT_DONE:
 ; Special Cases:
 ;   Division by Zero: If D == 0, returns Quotient = 0xFFFF, Remainder = Dividend (N).
 ; ==============================================================================
+; @SEC DIVMOD_CORE
 DIVMOD_CORE:
     RPUSH   R0                  ; Save return link onto Return Stack (0x0004)
 
@@ -230,6 +232,7 @@ _DIV_ZERO:
 ; Stack Out: [ASP]   = Quotient (N / D)
 ; Register : R1 = Quotient
 ; ==============================================================================
+; @SEC DIV
 DIV:
     RPUSH   R0                  ; Preserve return address on Return Stack
     APOP    R2                  ; R2 = Divisor (D)
@@ -252,6 +255,7 @@ DIV:
 ; Stack Out: [ASP]   = Remainder (N % D)
 ; Register : R1 = Remainder
 ; ==============================================================================
+; @SEC MOD
 MOD:
     RPUSH   R0                  ; Preserve return address on Return Stack
     APOP    R2                  ; R2 = Divisor (D)
@@ -282,6 +286,7 @@ MOD:
 ; ==============================================================================
 ; SUBROUTINE: _CMP_LT  (Unsigned Less-Than: A < B)
 ; ==============================================================================
+; @SEC _CMP_LT
 _CMP_LT:
     RPUSH   R0                  ; Preserve return address on Return Stack
 
@@ -313,6 +318,7 @@ _CMP_LT_DIFF_SIGNS:
 ; ==============================================================================
 ; SUBROUTINE: _CMP_LE  (Unsigned Less-Than-or-Equal: A <= B)
 ; ==============================================================================
+; @SEC _CMP_LE
 _CMP_LE:
     RPUSH   R0                  ; Preserve return address on Return Stack
 
@@ -337,6 +343,7 @@ _CMP_LE_EQUAL:
 ; SUBROUTINE: _CMP_GT  (Unsigned Greater-Than: A > B)
 ; Note: A > B is logically equivalent to B < A
 ; ==============================================================================
+; @SEC _CMP_GT
 _CMP_GT:
     RPUSH   R0                  ; Preserve return address on Return Stack
     SWAP    R1, R2              ; Swap operands so test becomes: B < A
@@ -347,6 +354,7 @@ _CMP_GT:
 ; SUBROUTINE: _CMP_GE  (Unsigned Greater-Than-or-Equal: A >= B)
 ; Note: A >= B is logically equivalent to B <= A
 ; ==============================================================================
+; @SEC _CMP_GE
 _CMP_GE:
     RPUSH   R0                  ; Preserve return address on Return Stack
     SWAP    R1, R2              ; Swap operands so test becomes: B <= A
@@ -356,6 +364,7 @@ _CMP_GE:
 ; ==============================================================================
 ; Boolean Return Exit Points
 ; ==============================================================================
+; @SEC _CMP_RET
 _CMP_RET_TRUE:
     LOAD16  R1, 1               ; Return boolean 1 (True)
     RRET
@@ -368,22 +377,27 @@ _CMP_RET_FALSE:
 ; ==============================================================================
 ; SECTION 6: Compact ACT4 Runtime Helpers (Shared Return, Stack & Byte Ops)
 ; ==============================================================================
+; @SEC _ACT4_RET
 _ACT4_RET:
     RRET
 
+; @SEC _ACT4_APUSH_R1
 _ACT4_APUSH_R1:
     APUSH   R1
     JMP     R0
 
+; @SEC _ACT4_APOP_R1
 _ACT4_APOP_R1:
     APOP    R1
     JMP     R0
 
+; @SEC _ACT4_APOP_R2
 _ACT4_APOP_R2:
     APOP    R2
     JMP     R0
 
 ; R1 = base word address, R2 = byte index -> R1 = unsigned byte (0..255)
+; @SEC _ACT4_GETBYTE
 _ACT4_GETBYTE:
     RPUSH   R0
     LD      R3, R2
@@ -402,6 +416,7 @@ _ACT4_GB_LO:
     RRET
 
 ; R1 = base word address, R2 = byte index, R3 = byte value
+; @SEC _ACT4_SETBYTE
 _ACT4_SETBYTE:
     RPUSH   R0
     LD      R0, R2

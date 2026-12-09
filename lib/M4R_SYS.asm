@@ -6,6 +6,7 @@
 ; Arguments are passed in _sys_a0.._sys_a3; primary return value in R1.
 ; ==============================================================================
 
+; @SEC _str_word_len
 .align
 ; _str_word_len(_sys_a0 = s) -> R1 = (strlen(s) >> 1) + 1
 _str_word_len:
@@ -37,6 +38,7 @@ _sys_swl_done:
 ; Helper: _sys_str_trap (R2 = extra, R3 = syscall_id; _sys_a0 = str) -> R1=stat, R2=res
 ; Note: called via inline stubs below since TRAP imm8 is immediate.
 
+; @SEC _sys_exit
 .align
 ; void sys_exit(u16 code)
 _sys_exit:
@@ -48,6 +50,7 @@ _sys_exit:
     TRAP    R0, 0x01
     RRET
 
+; @SEC _sys_putc
 .align
 ; u16 sys_putc(u16 ch)
 _sys_putc:
@@ -60,6 +63,7 @@ _sys_putc:
     TRAP    R0, 0x02
     RRET
 
+; @SEC _sys_getc
 .align
 ; u16 sys_getc(u16 *out_ch)
 _sys_getc:
@@ -74,6 +78,7 @@ _sys_getc:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_close
 .align
 ; u16 sys_close(u16 fd)
 _sys_close:
@@ -86,6 +91,7 @@ _sys_close:
     TRAP    R0, 0x05
     RRET
 
+; @SEC _sys_puts
 .align
 ; u16 sys_puts(u16 *s)
 _sys_puts:
@@ -100,6 +106,7 @@ _sys_puts:
     TRAP    R0, 0x10
     RRET
 
+; @SEC _sys_spawn
 .align
 ; u16 sys_spawn(u16 *filename, u16 *out_pid)
 _sys_spawn:
@@ -117,6 +124,7 @@ _sys_spawn:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_open
 .align
 ; u16 sys_open(u16 *path, u16 mode, u16 *out_fd)
 _sys_open:
@@ -135,6 +143,7 @@ _sys_open:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_write
 .align
 ; u16 sys_write(u16 fd, u16 *src_buf, u16 byte_len, u16 *out_written)
 _sys_write:
@@ -174,6 +183,7 @@ _sys_wr_pack:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_opendir
 .align
 ; u16 sys_opendir(u16 *path, u16 *out_fd)
 _sys_opendir:
@@ -191,6 +201,7 @@ _sys_opendir:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_unlink
 .align
 ; u16 sys_unlink(u16 *path)
 _sys_unlink:
@@ -205,6 +216,7 @@ _sys_unlink:
     TRAP    R0, 0x15
     RRET
 
+; @SEC _sys_mkdir
 .align
 ; u16 sys_mkdir(u16 *path)
 _sys_mkdir:
@@ -219,6 +231,7 @@ _sys_mkdir:
     TRAP    R0, 0x16
     RRET
 
+; @SEC _sys_rmdir
 .align
 ; u16 sys_rmdir(u16 *path)
 _sys_rmdir:
@@ -233,6 +246,7 @@ _sys_rmdir:
     TRAP    R0, 0x17
     RRET
 
+; @SEC _sys_chdir
 .align
 ; u16 sys_chdir(u16 *path)
 _sys_chdir:
@@ -247,6 +261,7 @@ _sys_chdir:
     TRAP    R0, 0x18
     RRET
 
+; @SEC _sys_read
 .align
 ; u16 sys_read(u16 fd, u16 *dst_buf, u16 max_words, u16 *out_words)
 _sys_read:
@@ -265,6 +280,7 @@ _sys_read:
     LD      (R0), R2
     RRET
 
+; @SEC _sys_readdir
 .align
 ; u16 sys_readdir(u16 dir_fd, DirEntry *ent)
 _sys_readdir:
@@ -279,6 +295,7 @@ _sys_readdir:
     TRAP    R0, 0x21
     RRET
 
+; @SEC _sys_ps
 .align
 ; u16 sys_ps(u16 idx, ProcEntry *out_proc)
 _sys_ps:
@@ -293,6 +310,7 @@ _sys_ps:
     TRAP    R0, 0x22
     RRET
 
+; @SEC _sys_getargs
 .align
 ; u16 sys_getargs(u16 *dst_buf, u16 max_words)
 _sys_getargs:
@@ -307,6 +325,7 @@ _sys_getargs:
     TRAP    R0, 0x23
     RRET
 
+; @SEC _sys_getcwd
 .align
 ; u16 sys_getcwd(u16 *dst_buf, u16 max_words)
 _sys_getcwd:
@@ -321,6 +340,7 @@ _sys_getcwd:
     TRAP    R0, 0x25
     RRET
 
+; @SEC _sys_bss
 .align
 _sys_a0: .resw 1
 _sys_a1: .resw 1

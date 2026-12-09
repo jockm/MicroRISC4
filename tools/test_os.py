@@ -1063,6 +1063,7 @@ def test_os_resident_compiler_shell(_args):
             "u16 data[2] = {1, 2};\r\n"
             "u16 letter = 'A';\r\n"
             "u16 zeros[3] = {0, 0, 0};\r\n"
+            "u16 unused_dead = 0xBEEF;\r\n"
             "u16 add_values(u16 left, u16 right) {\r\n"
             "  return left + right;\r\n"
             "}\r\n"
@@ -1120,6 +1121,7 @@ def test_os_resident_compiler_shell(_args):
             "    total = add_values(total, 1);\r\n"
             "    if (total == 85) { continue; } else { break; }\r\n"
             "  }\r\n"
+            "  pair.left = letter + zeros[0];\r\n"
             '  consume("body");\r\n'
             "}\r\n"
             "// " + ("boundary-token-" * 10) + "\r\n"
@@ -1306,6 +1308,7 @@ def test_os_resident_compiler_shell(_args):
             '_act4_str_0000: .asciz "body"',
         ):
             assert expected_line in assembly, f"missing {expected_line!r} in {assembly!r}"
+        assert "_unused_dead:" not in assembly, "Resident ACT4C failed to prune unused global"
         assert len(actual) > 128, f"Expected output to span multiple writes: {len(actual)}"
 
         host_source = source_text.replace(

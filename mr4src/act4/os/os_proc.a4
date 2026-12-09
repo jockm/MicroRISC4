@@ -30,7 +30,7 @@ const u16 NOC_STAT_MBOX_V = 0x0010;
 const u16 FG_RX_CAP      = 16;      // Power-of-2 ring buffer for fg SYS_GETC
 const u16 FG_RX_MASK     = FG_RX_CAP - 1;
 
-const u16 PROC_ARG_WORDS = 20;      // 40-byte packed command-line arg per core
+const u16 PROC_ARG_WORDS = 24;      // 48-byte packed command-line arg per core
 const u16 PROC_ARG_TOTAL = MAX_CORES * PROC_ARG_WORDS;
 
 const u16 SPAWN_OK       = 0;

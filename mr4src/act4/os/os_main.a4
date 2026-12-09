@@ -7,6 +7,7 @@ const u16 MAX_CORES          = 16;      // ULX3S-85F supports up to 16 cores (4x
 const u16 THINS_FD_MAX       = 8;       // 8 concurrent remote ThinServer FDs (8..15)
 const u16 THINS_PKT_WORDS    = 272;     // 544B packets (512B file chunks + headers)
 const u16 THINS_IO_MAX_BYTES = 512;
+const u16 PIPE_MAX           = 4;       // 4 concurrent kernel ring-buffer pipes
 
 import "os_uart.a4";
 import "os_fs_types.a4";
@@ -14,6 +15,7 @@ import "os_sd.a4";
 import "os_fat32.a4";
 import "os_thinserver.a4";
 import "os_vfs.a4";
+import "os_stdio.a4";
 import "os_proc.a4";
 import "os_shell.a4";
 import "os_syscall.a4";
@@ -21,6 +23,7 @@ import "os_syscall.a4";
 void main(void) {
     proc_init();
     thins_init();
+    stdio_init();
 
     uart_puts("\r\nMicroRISC4 OS v0.1 (Core 0)\r\n");
     if (fat32_mount() == 0) {

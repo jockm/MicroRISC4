@@ -13,6 +13,8 @@ const u16 SYS_UPTIME    = 0x06;
 const u16 SYS_SLEEP_MS  = 0x07;
 const u16 SYS_CON_MODE  = 0x08;
 const u16 SYS_UI_POLL   = 0x09;
+const u16 SYS_DUP2      = 0x0A;
+const u16 SYS_PIPE      = 0x0B;
 
 const u16 SYS_WRITE_CON = 0x10;
 const u16 SYS_SPAWN     = 0x11;
@@ -39,6 +41,18 @@ const u16 SYS_UI_RECV   = 0x27;
 const u16 CON_LOCAL     = 0;
 const u16 CON_REMOTE    = 1;
 const u16 CON_QUERY     = 0xFFFF;
+
+const u16 ERR_OK        = 0x0000;
+const u16 ERR_EMPTY     = 0x0001;
+const u16 ERR_IO        = 0x0002;
+const u16 ERR_EOF       = 0x0003;
+const u16 ERR_BUSY      = 0x0004;
+
+const u16 STDIO_CON     = 0xFFFF;
+const u16 DUP2_STDIN    = 0;
+const u16 DUP2_STDOUT   = 1;
+const u16 DUP2_SPAWN_IN = 2;
+const u16 DUP2_SPAWN_OUT = 3;
 
 const u16 O_RDONLY      = 0;
 const u16 O_WRONLY      = 1;
@@ -74,6 +88,7 @@ u16 _sys_r2 = 0;
 u16 _sys_i  = 0;
 u16 _sys_c  = 0;
 u16 _sys_w  = 0;
+u16 _sys_chunk[17];
 
 u16 str_word_len(u16 *s) {
     _sys_p1 = s;
@@ -102,15 +117,20 @@ void sys_exit(u16 code) {
 
 u16 sys_putc(u16 ch) {
     _sys_p1 = ch;
-    asm {
-        LOAD16  R0, __sys_p1
-        LD      R1, (R0)
-        LD0     R2
-        LD0     R0
-        INC     R0
-        TRAP    R0, 0x02
-        LOAD16  R0, __sys_r1
-        LD      (R0), R1
+    while (true) {
+        asm {
+            LOAD16  R0, __sys_p1
+            LD      R1, (R0)
+            LD0     R2
+            LD0     R0
+            INC     R0
+            TRAP    R0, 0x02
+            LOAD16  R0, __sys_r1
+            LD      (R0), R1
+        }
+        if (_sys_r1 != ERR_BUSY) {
+            return _sys_r1;
+        }
     }
     return _sys_r1;
 }
@@ -132,24 +152,74 @@ u16 sys_getc(u16 *out_ch) {
     return _sys_r1;
 }
 
-u16 sys_puts(u16 *s) {
+// Blocking stdin read: retries while ERR_EMPTY, returns ERR_OK (0) on char or ERR_EOF (3) on EOF.
+u16 sys_getchar(u16 *out_ch) {
+    u16 rc = ERR_EMPTY;
+    while (rc == ERR_EMPTY) {
+        rc = sys_getc(out_ch);
+    }
+    return rc;
+}
+
+u16 _sys_puts_chunk(u16 *s, u16 wlen) {
     _sys_p1 = s;
-    _sys_p2 = str_word_len(s);
+    _sys_p2 = wlen;
     _sys_p3 = 0;
-    asm {
-        LOAD16  R0, __sys_p1
-        LD      R1, (R0)
-        LOAD16  R0, __sys_p2
-        LD      R2, (R0)
-        LOAD16  R0, __sys_p3
-        LD      R3, (R0)
-        LD0     R0
-        INC     R0
-        TRAP    R0, 0x10
-        LOAD16  R0, __sys_r1
-        LD      (R0), R1
+    while (true) {
+        asm {
+            LOAD16  R0, __sys_p1
+            LD      R1, (R0)
+            LOAD16  R0, __sys_p2
+            LD      R2, (R0)
+            LOAD16  R0, __sys_p3
+            LD      R3, (R0)
+            LD0     R0
+            INC     R0
+            TRAP    R0, 0x10
+            LOAD16  R0, __sys_r1
+            LD      (R0), R1
+        }
+        if (_sys_r1 != ERR_BUSY) {
+            return _sys_r1;
+        }
     }
     return _sys_r1;
+}
+
+u16 sys_puts(u16 *s) {
+    u16 wlen = str_word_len(s);
+    u16 off  = 0;
+    u16 k    = 0;
+    u16 ch   = 0;
+    u16 rc   = 0;
+
+    if (wlen <= 17) {
+        return _sys_puts_chunk(s, wlen);
+    }
+    while (true) {
+        k = 0;
+        while (k < 32) {
+            ch = getbyte(s, off);
+            setbyte(_sys_chunk, k, ch);
+            if (ch == 0) {
+                break;
+            }
+            off++;
+            k++;
+        }
+        if (k == 0) {
+            return 0;
+        }
+        setbyte(_sys_chunk, k, 0);
+        rc = _sys_puts_chunk(_sys_chunk, (k >> 1) + 1);
+        if (rc != 0) {
+            return rc;
+        }
+        if (ch == 0) {
+            return 0;
+        }
+    }
+    return 0;
 }
 
 u16 sys_close(u16 fd) {
@@ -653,5 +723,49 @@ u16 sys_ui_recv(u16 *dst_words, u16 max_words, u16 *out_words) {
     }
     _sys_w = out_words;
     _sys_w[0] = _sys_r2;
+    return _sys_r1;
+}
+
+u16 sys_dup2(u16 fd, u16 target) {
+    _sys_p1 = fd;
+    _sys_p2 = target;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LOAD16  R0, __sys_p2
+        LD      R2, (R0)
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0A
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    return _sys_r1;
+}
+
+// Returns 1 if slot (0=stdin, 1=stdout) is redirected to a file or pipe, 0 if console.
+u16 sys_stdio_is_redir(u16 slot) {
+    sys_dup2(0xFFFE, slot);
+    return _sys_r2;
+}
+
+u16 sys_pipe(u16 *out_rd_fd, u16 *out_wr_fd) {
+    asm {
+        LD0     R1
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0B
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    _sys_w = out_rd_fd;
+    _sys_w[0] = _sys_r2 & 0x00FF;
+    _sys_w = out_wr_fd;
+    _sys_w[0] = _sys_r2 >> 8;
     return _sys_r1;
 }

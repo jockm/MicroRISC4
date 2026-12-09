@@ -7,6 +7,7 @@ u16 uart_rx @ 0x000E;
 u16 uart_tx @ 0x000F;
 
 u16 con_remote_mode = 0;                // 0 = local UART ASCII, 1 = ThinServer CONSOLE_TX/RX
+u16 con_redir_active = 0;               // 1 = Core 0 built-in stdout redirected to con_out_fd
 
 void uart_raw_putc(u16 ch) {
     while (uart_tx != 0) {
@@ -24,6 +25,10 @@ u16 uart_raw_poll_getc(void) {
 }
 
 void uart_putc(u16 ch) {
+    if (con_redir_active != 0) {
+        con_redir_putc(ch);
+        return;
+    }
     if (con_remote_mode != 0) {
         thins_con_putc(ch);
         return;
@@ -37,6 +42,10 @@ void uart_puts(u16 *s) {
     u16 *p = s;
     u16 w = 0;
     u16 ch = 0;
+    if (con_redir_active != 0) {
+        con_redir_puts(s);
+        return;
+    }
     if (con_remote_mode != 0) {
         thins_con_puts(s);
         return;

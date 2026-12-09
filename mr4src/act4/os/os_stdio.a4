@@ -1,0 +1,365 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_stdio.a4
+// Core 0 Per-PID Standard I/O Descriptors & Multi-Core Ring-Buffer Pipes
+//
+// Descriptor Encoding (u16):
+//   0xFFFF        : STDIO_CON  (default UART / ThinServer console)
+//   0x0000..0x000F: VFS file descriptor (0..7 FAT32, 8..15 ThinServer)
+//   0x0080..0x0087: Kernel Pipe Read end  (STDIO_PIPE_RD_BASE | pipe_id)
+//   0x0090..0x0097: Kernel Pipe Write end (STDIO_PIPE_WR_BASE | pipe_id)
+// ==============================================================================
+
+const u16 STDIO_CON          = 0xFFFF;
+const u16 STDIO_PIPE_RD_BASE = 0x0080;
+const u16 STDIO_PIPE_WR_BASE = 0x0090;
+const u16 STDIO_PIPE_MASK    = 0x0007;
+
+const u16 PIPE_CAP           = 64;          // Power-of-2 bytes per kernel pipe
+const u16 PIPE_MASK          = PIPE_CAP - 1;
+const u16 PIPE_WORDS         = PIPE_CAP >> 1;
+
+const u16 STDIN_CACHE_BYTES  = 16;          // Buffered file-stdin prefetch per worker
+const u16 STDIN_CACHE_WORDS  = STDIN_CACHE_BYTES >> 1;
+
+// Kernel ring-buffer pipe table (PIPE_MAX defined per kernel: 4 ULX3S, 2 Colorlight)
+u16 pipe_buf[PIPE_MAX * PIPE_WORDS];
+u16 pipe_head[PIPE_MAX];                    // Write byte cursor (0..PIPE_CAP-1)
+u16 pipe_tail[PIPE_MAX];                    // Read byte cursor (0..PIPE_CAP-1)
+u16 pipe_count[PIPE_MAX];                   // Bytes currently buffered (0..PIPE_CAP)
+u16 pipe_rd_open[PIPE_MAX];                 // 1 = reader end still open
+u16 pipe_wr_open[PIPE_MAX];                 // 1 = writer end still open
+
+// Per-PID stdin / stdout descriptors & buffered file-stdin cache
+u16 proc_stdin_fd[MAX_CORES];
+u16 proc_stdout_fd[MAX_CORES];
+u16 proc_in_buf[MAX_CORES * STDIN_CACHE_WORDS];
+u16 proc_in_pos[MAX_CORES];
+u16 proc_in_len[MAX_CORES];
+
+// Pending child stdio bindings applied on the next proc_spawn_from_file()
+u16 spawn_next_stdin  = STDIO_CON;
+u16 spawn_next_stdout = STDIO_CON;
+
+// Core 0 shell built-in output redirection descriptor (STDIO_CON = normal UART/remote)
+u16 con_out_fd        = STDIO_CON;
+u16 con_out_buf[16];                        // 32-byte write coalescing buffer for Core 0 file redir
+u16 con_out_len       = 0;
+
+void stdio_init(void) {
+    u16 i = 0;
+    while (i < PIPE_MAX) {
+        pipe_head[i]    = 0;
+        pipe_tail[i]    = 0;
+        pipe_count[i]   = 0;
+        pipe_rd_open[i] = 0;
+        pipe_wr_open[i] = 0;
+        i++;
+    }
+    i = 0;
+    while (i < MAX_CORES) {
+        proc_stdin_fd[i]  = STDIO_CON;
+        proc_stdout_fd[i] = STDIO_CON;
+        proc_in_pos[i]    = 0;
+        proc_in_len[i]    = 0;
+        i++;
+    }
+    spawn_next_stdin  = STDIO_CON;
+    spawn_next_stdout = STDIO_CON;
+    con_out_fd        = STDIO_CON;
+    con_out_len       = 0;
+}
+
+// Allocate a free kernel pipe (returns 0..PIPE_MAX-1, or 0xFFFF if full).
+u16 pipe_alloc(void) {
+    u16 i = 0;
+    while (i < PIPE_MAX) {
+        if (pipe_rd_open[i] == 0 && pipe_wr_open[i] == 0) {
+            pipe_head[i]    = 0;
+            pipe_tail[i]    = 0;
+            pipe_count[i]   = 0;
+            pipe_rd_open[i] = 1;
+            pipe_wr_open[i] = 1;
+            return i;
+        }
+        i++;
+    }
+    return 0xFFFF;
+}
+
+u16 pipe_free_space(u16 pidx) {
+    if (pidx >= PIPE_MAX) {
+        return 0;
+    }
+    return PIPE_CAP - pipe_count[pidx];
+}
+
+// Push 1 byte into pipe `pidx`. Returns 0 = OK, 1 = full, 2 = broken pipe (no reader).
+u16 pipe_write_byte(u16 pidx, u16 ch) {
+    u16 base = 0;
+    if (pidx >= PIPE_MAX || pipe_rd_open[pidx] == 0) {
+        return 2;
+    }
+    if (pipe_count[pidx] >= PIPE_CAP) {
+        return 1;
+    }
+    base = pidx * PIPE_WORDS;
+    setbyte(&pipe_buf[base], pipe_head[pidx], ch & 0x00FF);
+    pipe_head[pidx] = (pipe_head[pidx] + 1) & PIPE_MASK;
+    pipe_count[pidx]++;
+    return 0;
+}
+
+// Pop 1 byte from pipe `pidx`.
+// Returns 0x0000..0x00FF = byte, 0xFFFE = empty (writer still open), 0xFFFF = EOF.
+u16 pipe_read_byte(u16 pidx) {
+    u16 base = 0;
+    u16 ch   = 0;
+    if (pidx >= PIPE_MAX) {
+        return 0xFFFF;
+    }
+    if (pipe_count[pidx] == 0) {
+        if (pipe_wr_open[pidx] == 0) {
+            return 0xFFFF;
+        }
+        return 0xFFFE;
+    }
+    base = pidx * PIPE_WORDS;
+    ch = getbyte(&pipe_buf[base], pipe_tail[pidx]);
+    pipe_tail[pidx] = (pipe_tail[pidx] + 1) & PIPE_MASK;
+    pipe_count[pidx]--;
+    return ch;
+}
+
+void pipe_close_rd(u16 pidx) {
+    if (pidx < PIPE_MAX) {
+        pipe_rd_open[pidx] = 0;
+    }
+}
+
+void pipe_close_wr(u16 pidx) {
+    if (pidx < PIPE_MAX) {
+        pipe_wr_open[pidx] = 0;
+    }
+}
+
+// Close any non-console stdio descriptor (VFS file or kernel pipe end).
+void stdio_close_fd(u16 fd) {
+    if (fd == STDIO_CON) {
+        return;
+    }
+    if ((fd & 0xFFF0) == STDIO_PIPE_RD_BASE) {
+        pipe_close_rd(fd & STDIO_PIPE_MASK);
+        return;
+    }
+    if ((fd & 0xFFF0) == STDIO_PIPE_WR_BASE) {
+        pipe_close_wr(fd & STDIO_PIPE_MASK);
+        return;
+    }
+    vfs_close(fd);
+}
+
+// Release a worker core's stdin/stdout descriptors cleanly on exit or kill.
+void stdio_cleanup_proc(u16 pid) {
+    if (pid >= MAX_CORES) {
+        return;
+    }
+    if (proc_stdin_fd[pid] != STDIO_CON) {
+        stdio_close_fd(proc_stdin_fd[pid]);
+        proc_stdin_fd[pid] = STDIO_CON;
+    }
+    if (proc_stdout_fd[pid] != STDIO_CON) {
+        stdio_close_fd(proc_stdout_fd[pid]);
+        proc_stdout_fd[pid] = STDIO_CON;
+    }
+    proc_in_pos[pid] = 0;
+    proc_in_len[pid] = 0;
+}
+
+// Attach pending spawn_next_stdin / spawn_next_stdout to `pid` and reset pending slots.
+void stdio_attach_spawn(u16 pid) {
+    if (pid < MAX_CORES) {
+        proc_stdin_fd[pid]  = spawn_next_stdin;
+        proc_stdout_fd[pid] = spawn_next_stdout;
+        proc_in_pos[pid]    = 0;
+        proc_in_len[pid]    = 0;
+    }
+    spawn_next_stdin  = STDIO_CON;
+    spawn_next_stdout = STDIO_CON;
+}
+
+// Close pending spawn_next_* descriptors if a spawn failed before attaching.
+void stdio_abort_spawn(void) {
+    if (spawn_next_stdin != STDIO_CON) {
+        stdio_close_fd(spawn_next_stdin);
+        spawn_next_stdin = STDIO_CON;
+    }
+    if (spawn_next_stdout != STDIO_CON) {
+        stdio_close_fd(spawn_next_stdout);
+        spawn_next_stdout = STDIO_CON;
+    }
+}
+
+// Read 1 byte from worker `pid`'s redirected file stdin (buffered in proc_in_buf).
+// Returns 0x0000..0x00FF = byte, 0xFFFF = EOF.
+u16 stdio_proc_file_getc(u16 pid) {
+    u16 base = 0;
+    u16 ch   = 0;
+    u16 n    = 0;
+
+    if (pid >= MAX_CORES) {
+        return 0xFFFF;
+    }
+    base = pid * STDIN_CACHE_WORDS;
+    if (proc_in_pos[pid] >= proc_in_len[pid]) {
+        n = vfs_read_bytes(proc_stdin_fd[pid], &proc_in_buf[base], STDIN_CACHE_BYTES);
+        proc_in_pos[pid] = 0;
+        proc_in_len[pid] = n;
+        if (n == 0) {
+            return 0xFFFF;
+        }
+    }
+    ch = getbyte(&proc_in_buf[base], proc_in_pos[pid]);
+    proc_in_pos[pid]++;
+    return ch;
+}
+
+// Write 1 byte to worker `pid`'s stdout descriptor.
+// Returns: 0 = ERR_OK, 4 = ERR_BUSY (pipe full -> caller retries), 2 = ERR_IO, 3 = ERR_EOF (broken pipe).
+u16 stdio_proc_putc(u16 pid, u16 ch) {
+    u16 fd = STDIO_CON;
+    u16 w  = 0;
+    u16 rc = 0;
+
+    if (pid < MAX_CORES) {
+        fd = proc_stdout_fd[pid];
+    }
+    if (fd == STDIO_CON) {
+        if (pid < MAX_CORES && proc_con_out[pid] != 0) {
+            uart_putc(ch);
+        }
+        return 0;
+    }
+    if ((fd & 0xFFF0) == STDIO_PIPE_WR_BASE) {
+        rc = pipe_write_byte(fd & STDIO_PIPE_MASK, ch);
+        if (rc == 0) {
+            return 0;
+        }
+        if (rc == 1) {
+            return 4;                       // ERR_BUSY
+        }
+        return 3;                           // ERR_EOF (broken pipe)
+    }
+    w = ch & 0x00FF;
+    if (vfs_write_bytes(fd, &w, 1) != 1) {
+        return 2;                           // ERR_IO
+    }
+    return 0;
+}
+
+// Write NUL-terminated string `s` to worker `pid`'s stdout descriptor.
+// Returns: 0 = ERR_OK, 4 = ERR_BUSY (pipe full -> caller retries without advancing), 2 = ERR_IO, 3 = ERR_EOF.
+u16 stdio_proc_puts(u16 pid, u16 *s) {
+    u16 fd   = STDIO_CON;
+    u16 len  = 0;
+    u16 pidx = 0;
+    u16 i    = 0;
+
+    if (pid < MAX_CORES) {
+        fd = proc_stdout_fd[pid];
+    }
+    if (fd == STDIO_CON) {
+        if (pid < MAX_CORES && proc_con_out[pid] != 0) {
+            uart_puts(s);
+        }
+        return 0;
+    }
+    len = thins_strlen(s);
+    if (len == 0) {
+        return 0;
+    }
+    if ((fd & 0xFFF0) == STDIO_PIPE_WR_BASE) {
+        pidx = fd & STDIO_PIPE_MASK;
+        if (pipe_rd_open[pidx] == 0) {
+            return 3;                       // ERR_EOF (broken pipe)
+        }
+        if (pipe_free_space(pidx) < len) {
+            return 4;                       // ERR_BUSY: let reader drain pipe
+        }
+        while (i < len) {
+            pipe_write_byte(pidx, getbyte(s, i));
+            i++;
+        }
+        return 0;
+    }
+    if (vfs_write_bytes(fd, s, len) != len) {
+        return 2;                           // ERR_IO
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// Core 0 Built-In Output Redirection (called from os_uart.a4 when con_out_fd != STDIO_CON)
+// ------------------------------------------------------------------------------
+void con_redir_flush(void) {
+    u16 n = con_out_len;
+    if (n == 0) {
+        return;
+    }
+    con_out_len = 0;
+    if (con_out_fd != STDIO_CON && (con_out_fd & 0xFFF0) != STDIO_PIPE_WR_BASE) {
+        vfs_write_bytes(con_out_fd, con_out_buf, n);
+    }
+}
+
+void con_redir_putc(u16 ch) {
+    u16 pidx = 0;
+    u16 rc   = 0;
+
+    if (con_out_fd == STDIO_CON) {
+        return;
+    }
+    if ((con_out_fd & 0xFFF0) == STDIO_PIPE_WR_BASE) {
+        pidx = con_out_fd & STDIO_PIPE_MASK;
+        while (true) {
+            rc = pipe_write_byte(pidx, ch);
+            if (rc != 1) {
+                return;                     // Written (0) or broken pipe (2)
+            }
+            // Core 0 is outside handle_syscall: pump worker syscalls so downstream core drains pipe!
+            noc_poll_syscalls();
+        }
+    }
+    setbyte(con_out_buf, con_out_len, ch & 0x00FF);
+    con_out_len++;
+    if (con_out_len >= 32) {
+        con_redir_flush();
+    }
+}
+
+void con_redir_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        con_redir_putc(ch);
+        i++;
+    }
+}
+
+void con_redir_begin(u16 fd) {
+    con_out_fd       = fd;
+    con_out_len      = 0;
+    con_redir_active = 1;
+}
+
+void con_redir_end(void) {
+    con_redir_flush();
+    con_redir_active = 0;
+    if (con_out_fd != STDIO_CON) {
+        stdio_close_fd(con_out_fd);
+        con_out_fd = STDIO_CON;
+    }
+}

@@ -14,6 +14,8 @@ const u16 SYS_UPTIME    = 0x06;
 const u16 SYS_SLEEP_MS  = 0x07;
 const u16 SYS_CON_MODE  = 0x08;
 const u16 SYS_UI_POLL   = 0x09;
+const u16 SYS_DUP2      = 0x0A;
+const u16 SYS_PIPE      = 0x0B;
 
 // Class B: Buffer Out (0x10..0x1F)
 const u16 SYS_WRITE_CON = 0x10;
@@ -44,6 +46,7 @@ const u16 ERR_OK          = 0x0000;
 const u16 ERR_EMPTY       = 0x0001;
 const u16 ERR_IO          = 0x0002;
 const u16 ERR_EOF         = 0x0003;
+const u16 ERR_BUSY        = 0x0004;
 const u16 ERR_UNKNOWN     = 0xFFFF;
 
 const u16 FAULT_CODE_MASK = 0xFFF0;
@@ -125,10 +128,8 @@ void handle_syscall(void) {
     if (id == SYS_PUTC) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        if (pid < MAX_CORES && proc_con_out[pid] != 0) {
-            uart_putc(arg1);
-        }
-        noc_tx_word(ERR_OK);
+        arg2 = stdio_proc_putc(pid, arg1);
+        noc_tx_word(arg2);
         noc_tx_word(0);
         return;
     }
@@ -136,6 +137,32 @@ void handle_syscall(void) {
     if (id == SYS_GETC) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
+        if (pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
+            fd = proc_stdin_fd[pid];
+            if ((fd & 0xFFF0) == STDIO_PIPE_RD_BASE) {
+                ch = pipe_read_byte(fd & STDIO_PIPE_MASK);
+                if (ch == 0xFFFF) {
+                    noc_tx_word(ERR_EOF);
+                    noc_tx_word(0);
+                } else if (ch == 0xFFFE) {
+                    noc_tx_word(ERR_EMPTY);
+                    noc_tx_word(0);
+                } else {
+                    noc_tx_word(ERR_OK);
+                    noc_tx_word(ch);
+                }
+            } else {
+                ch = stdio_proc_file_getc(pid);
+                if (ch == 0xFFFF) {
+                    noc_tx_word(ERR_EOF);
+                    noc_tx_word(0);
+                } else {
+                    noc_tx_word(ERR_OK);
+                    noc_tx_word(ch);
+                }
+            }
+            return;
+        }
         if (pid != fg_pid) {
             noc_tx_word(ERR_EMPTY);
             noc_tx_word(0);
@@ -165,7 +192,7 @@ void handle_syscall(void) {
     if (id == SYS_CLOSE) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        vfs_close(arg1);
+        stdio_close_fd(arg1);
         noc_tx_word(ERR_OK);
         noc_tx_word(0);
         return;
@@ -215,14 +242,78 @@ void handle_syscall(void) {
         return;
     }
 
+    if (id == SYS_DUP2) {
+        arg1 = noc_rx_word();           // fd (VFS fd, pipe fd, STDIO_CON=0xFFFF, or 0xFFFE=query)
+        arg2 = noc_rx_word();           // target: 0=self stdin, 1=self stdout, 2=spawn stdin, 3=spawn stdout
+        if (arg1 == 0xFFFE) {
+            fd = 0;
+            if (arg2 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
+                fd = 1;
+            } else if (arg2 == 1 && pid < MAX_CORES && proc_stdout_fd[pid] != STDIO_CON) {
+                fd = 1;
+            }
+            noc_tx_word(ERR_OK);
+            noc_tx_word(fd);
+            return;
+        }
+        if (arg1 != STDIO_CON && arg1 < 16) {
+            vfs_set_owner(arg1, 0);     // Owned by stdio slot -> closed on exit/kill
+        }
+        if (arg2 == 0 && pid < MAX_CORES) {
+            if (proc_stdin_fd[pid] != STDIO_CON) {
+                stdio_close_fd(proc_stdin_fd[pid]);
+            }
+            proc_stdin_fd[pid] = arg1;
+            proc_in_pos[pid] = 0;
+            proc_in_len[pid] = 0;
+            noc_tx_word(ERR_OK);
+        } else if (arg2 == 1 && pid < MAX_CORES) {
+            if (proc_stdout_fd[pid] != STDIO_CON) {
+                stdio_close_fd(proc_stdout_fd[pid]);
+            }
+            proc_stdout_fd[pid] = arg1;
+            noc_tx_word(ERR_OK);
+        } else if (arg2 == 2) {
+            if (spawn_next_stdin != STDIO_CON) {
+                stdio_close_fd(spawn_next_stdin);
+            }
+            spawn_next_stdin = arg1;
+            noc_tx_word(ERR_OK);
+        } else if (arg2 == 3) {
+            if (spawn_next_stdout != STDIO_CON) {
+                stdio_close_fd(spawn_next_stdout);
+            }
+            spawn_next_stdout = arg1;
+            noc_tx_word(ERR_OK);
+        } else {
+            noc_tx_word(ERR_IO);
+        }
+        noc_tx_word(0);
+        return;
+    }
+
+    if (id == SYS_PIPE) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        arg1 = pipe_alloc();
+        if (arg1 == 0xFFFF) {
+            noc_tx_word(ERR_IO);
+            noc_tx_word(0);
+        } else {
+            // Return packed (wr_fd << 8) | rd_fd in R2
+            arg2 = ((STDIO_PIPE_WR_BASE | arg1) << 8) | (STDIO_PIPE_RD_BASE | arg1);
+            noc_tx_word(ERR_OK);
+            noc_tx_word(arg2);
+        }
+        return;
+    }
+
     if (id == SYS_WRITE_CON) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
-        if (pid < MAX_CORES && proc_con_out[pid] != 0) {
-            uart_puts(sys_buf);
-        }
-        noc_tx_word(ERR_OK);
+        arg1 = stdio_proc_puts(pid, sys_buf);
+        noc_tx_word(arg1);
         noc_tx_word(wlen);
         return;
     }

@@ -149,9 +149,11 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ### Track T: MR4OS Shell 2.0 (Redirection, Pipelines & Scripting Control Flow)
 *Goal: Upgrade `os_shell.a4` from a simple command launcher into a genuinely composable UNIX-style shell with I/O redirection, pipelines, variables, expressions, and control flow.*
 
-- [ ] **T.1 Kernel Per-PID Standard I/O Descriptors & Redirection ABI**
-  - Give every worker PID a `stdin_fd` / `stdout_fd` slot in the process table (defaulting to console UART) and route `SYS_PUTS`, `SYS_PUTC`, and `SYS_GETC` through the process's active descriptors.
-  - Extend `sys_spawn` (or add `sys_spawn_io` / `sys_dup2`) so the shell can attach open file or pipe descriptors to child `stdin`/`stdout` cleanly, with automatic close on child exit/kill.
+- [x] **T.1 Kernel Per-PID Standard I/O Descriptors & Redirection ABI**
+  - Implemented `mr4src/act4/os/os_stdio.a4` with per-PID `proc_stdin_fd`/`proc_stdout_fd` (default `STDIO_CON = 0xFFFF`, buffered 16 B file-stdin prefetch), bounded 64 B kernel ring-buffer pipes (`PIPE_MAX = 4` ULX3S / `2` Colorlight), Core 0 built-in output redirection (`con_redir_begin`/`end` with non-blocking NoC pump), and automatic FD/pipe cleanup on worker exit and `kill`.
+  - Routed `SYS_PUTC`, `SYS_WRITE_CON`, `SYS_GETC`, and `SYS_CLOSE` through `os_stdio.a4` in `os_syscall.a4` and added `SYS_DUP2 (0x0A)` (with `0xFFFE` `isatty` query + `DUP2_STDIN/STDOUT/SPAWN_IN/SPAWN_OUT`) and `SYS_PIPE (0x0B)` (zero `worker_stub.asm` changes).
+  - Updated `lib/sys.a4` with automatic `ERR_BUSY` flow-control retry + 32 B chunking in `sys_putc`/`sys_puts`, blocking `sys_getchar()`, `sys_dup2()`, `sys_stdio_is_redir()`, and `sys_pipe()`; updated `mr4src/act4/apps/cat.a4` to stream `stdin` → `stdout` when redirected or given `-` (preserving `README.TXT` default on interactive console).
+  - Verified **`make test-shell2` (`3/3` PASS)**: per-PID file `<`/`>`/`>>` via `SYS_DUP2`, true concurrent 3-core ring-buffer pipeline (`Core 2 PROD → Core 3 UPPER → Core 4 COUNT`, 240 B across two 64 B pipes with `ERR_BUSY` backpressure & exact `ERR_EOF`), and broken-pipe early-exit cleanup with zero FD/pipe leaks, plus `test_os.py` regression checks (`os_multicore_apps`, `os_spawn_multiworker`).
 - [ ] **T.2 Shell Redirection (`<`, `>`, `>>`) & Multi-Stage Pipelines (`|`)**
   - Parse `< infile`, `> outfile`, and `>> outfile` on both shell built-ins and spawned `.PRG` apps (`!CAT HI.A4 > OUT.TXT`, `!WC < README.TXT`, `!LS >> LOG.TXT`).
   - Implement pipelines (`cmd1 | cmd2 | cmd3`):

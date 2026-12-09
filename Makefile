@@ -1926,7 +1926,7 @@ $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv clean-os
+.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv test-shell2 clean-os
 
 $(OS_BUILD):
 	mkdir -p $(OS_BUILD)
@@ -1987,6 +1987,9 @@ test-os: os-build sd-img test-act4c
 
 test-thinsrv: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_thinsrv.py --sd-image $(SD_IMG)
+
+test-shell2: os-build sd-img
+	$(PYTHON) $(TOOLS_DIR)/test_shell2.py --sd-image $(SD_IMG)
 
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR)

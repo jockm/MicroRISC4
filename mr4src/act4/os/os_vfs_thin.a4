@@ -160,6 +160,12 @@ void vfs_close_owner(u16 owner) {
     thins_close_owner(owner);
 }
 
+void vfs_set_owner(u16 fd, u16 owner) {
+    if (fd >= THINS_FD_BASE && (fd - THINS_FD_BASE) < THINS_FD_MAX) {
+        thins_fds[fd - THINS_FD_BASE].owner_core = owner;
+    }
+}
+
 u16 vfs_fd_size_lo(u16 fd) {
     return thins_fds[fd - THINS_FD_BASE].size_lo;
 }

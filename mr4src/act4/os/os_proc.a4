@@ -345,6 +345,7 @@ u16 proc_mark_exited(u16 pid, u16 code) {
         was_fg = 1;
     }
     procs[pid].exit_code = code;
+    stdio_cleanup_proc(pid);
     vfs_close_owner(pid);
     procs[pid].state = PROC_FREE;
     return was_fg;
@@ -370,6 +371,7 @@ u16 proc_kill(u16 pid) {
         fg_rx_clear();
     }
     procs[pid].exit_code = 0xFFFF;
+    stdio_cleanup_proc(pid);
     vfs_close_owner(pid);
     procs[pid].state = PROC_FREE;
     return 0;
@@ -394,6 +396,7 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
 
     fd = vfs_open(0, path);
     if (fd == 0xFFFF) {
+        stdio_abort_spawn();
         return 0;
     }
 
@@ -401,12 +404,14 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
     sz_hi = vfs_fd_size_hi(fd);
     if ((sz_hi == 0 && sz_lo == 0) || sz_hi > 1) {
         vfs_close(fd);
+        stdio_abort_spawn();
         return 0;
     }
     word_count = (sz_lo >> 1) + (sz_lo & 0x0001);
     if (sz_hi == 1) {
         if (word_count > (APP_MAX_WORDS - 0x8000)) {
             vfs_close(fd);
+            stdio_abort_spawn();
             return 0;
         }
         word_count = word_count + 0x8000;
@@ -415,6 +420,7 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
     pid = proc_alloc_core();
     if (pid == 0) {
         vfs_close(fd);
+        stdio_abort_spawn();
         proc_last_err = SPAWN_ERR_CORE;
         return 0;
     }
@@ -423,6 +429,7 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
     str_copy(procs[pid].name, path, 16);
     proc_set_args_from(pid, arg_src, arg_off);
     vfs_inherit_cwd(parent_pid, pid);
+    stdio_attach_spawn(pid);
 
     if (con_mode == 2) {
         proc_clear_worker_con_out();

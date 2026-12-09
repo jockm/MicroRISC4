@@ -7,7 +7,7 @@
 import "sys.a4";
 
 void main(void) {
-    // TODO JEM print message
+    sys_puts("Dive! Dive! Dive! User requested reboot!\r\n")l
     sys_reboot();
     sys_exit(0);
 }

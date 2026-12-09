@@ -1,0 +1,271 @@
+// ==============================================================================
+// FILE: lib/net.a4
+// MicroRISC4 OS User-Space ThinServer Network Proxy Client Library (/LIB/NET.A4)
+//
+// Requires: `import "sys.a4";` before `import "net.a4";`.
+// Speaks ThinServer v1 Network Proxy opcodes (0x70..0x76) via Core 0 Trap-1
+// syscalls (SYS_NET_OPEN 0x1C, SYS_NET_CLOSE 0x0D, SYS_NET_WRITE 0x1D,
+// SYS_NET_READ 0x28). Unused helpers are automatically pruned by V.1 DCE.
+// ==============================================================================
+
+const u16 NET_PROTO_TCP       = 1;
+const u16 NET_PROTO_UDP       = 2;
+const u16 NET_IO_MAX_BYTES    = 256;
+
+// ThinServer protocol status codes (available via net_last_error())
+const u16 NET_ERR_OK          = 0;
+const u16 NET_ERR_BAD_PACKET  = 1;
+const u16 NET_ERR_UNSUPPORTED = 3;
+const u16 NET_ERR_NO_SESSION  = 5;
+const u16 NET_ERR_QUOTA       = 7;
+const u16 NET_ERR_BAD_HANDLE  = 9;
+const u16 NET_ERR_DENIED      = 10;
+const u16 NET_ERR_NOT_FOUND   = 11;
+const u16 NET_ERR_IO          = 12;
+
+u16 _net_last_err = 0;
+u16 _net_req_buf[66];                   // [proto, port, host_bytes (up to 128B)]
+u16 _net_rx_buf[129];                   // [nbytes, data_bytes (up to 256B)]
+u16 _net_tx_chunk[128];                 // 256-byte staging chunk for net_write_all
+
+u16 net_last_error(void) {
+    return _net_last_err;
+}
+
+// Open an outbound TCP (NET_PROTO_TCP=1) or connected UDP (NET_PROTO_UDP=2)
+// proxy socket to `(host, port)`. Returns ERR_OK (0) and writes socket slot
+// `0..3` to `*out_sock`, or ERR_IO (2) with ThinServer status in net_last_error().
+u16 net_open(u16 proto, u16 *host, u16 port, u16 *out_sock) {
+    u16 hlen = 0;
+    u16 ch   = 0;
+    u16 nw   = 0;
+
+    _net_last_err = 0;
+    while (hlen < 128) {
+        ch = getbyte(host, hlen);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(&_net_req_buf[2], hlen, ch);
+        hlen++;
+    }
+    if (hlen == 0 || port == 0) {
+        _net_last_err = NET_ERR_BAD_PACKET;
+        return ERR_IO;
+    }
+    if ((hlen & 1) != 0) {
+        setbyte(&_net_req_buf[2], hlen, 0);
+    }
+    _net_req_buf[0] = proto;
+    _net_req_buf[1] = port;
+    nw = 2 + ((hlen + 1) >> 1);
+
+    _sys_p1 = _net_req_buf;
+    _sys_p2 = nw;
+    _sys_p3 = hlen;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LOAD16  R0, __sys_p2
+        LD      R2, (R0)
+        LOAD16  R0, __sys_p3
+        LD      R3, (R0)
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x1C
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK) {
+        _net_last_err = _sys_r2;
+        return _sys_r1;
+    }
+    _sys_w = out_sock;
+    _sys_w[0] = _sys_r2;
+    return ERR_OK;
+}
+
+u16 net_tcp_open(u16 *host, u16 port, u16 *out_sock) {
+    return net_open(NET_PROTO_TCP, host, port, out_sock);
+}
+
+u16 net_udp_open(u16 *host, u16 port, u16 *out_sock) {
+    return net_open(NET_PROTO_UDP, host, port, out_sock);
+}
+
+// Close proxy socket `sock`. Returns ERR_OK (0) or ERR_IO (2).
+u16 net_close(u16 sock) {
+    _net_last_err = 0;
+    _sys_p1 = sock;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0D
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK) {
+        _net_last_err = _sys_r2;
+    }
+    return _sys_r1;
+}
+
+// Non-blocking write of up to 256 bytes from packed buffer `src_buf`.
+// Returns ERR_OK (0) with bytes written in `*out_written` (0 on WouldBlock),
+// or ERR_IO (2) with ThinServer status in net_last_error().
+u16 net_write(u16 sock, u16 *src_buf, u16 byte_len, u16 *out_written) {
+    u16 n = byte_len;
+
+    _net_last_err = 0;
+    if (n > NET_IO_MAX_BYTES) {
+        n = NET_IO_MAX_BYTES;
+    }
+    _sys_p1 = src_buf;
+    _sys_p2 = (n + 1) >> 1;
+    _sys_p3 = (n << 4) | (sock & 0x000F);
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LOAD16  R0, __sys_p2
+        LD      R2, (R0)
+        LOAD16  R0, __sys_p3
+        LD      R3, (R0)
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x1D
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK) {
+        _net_last_err = _sys_r2;
+        _sys_w = out_written;
+        _sys_w[0] = 0;
+        return _sys_r1;
+    }
+    _sys_w = out_written;
+    _sys_w[0] = _sys_r2;
+    return ERR_OK;
+}
+
+// Write all `byte_len` bytes from `src_buf`, chunking at 256B and retrying WouldBlock.
+u16 net_write_all(u16 sock, u16 *src_buf, u16 byte_len) {
+    u16 sent    = 0;
+    u16 chunk   = 0;
+    u16 i       = 0;
+    u16 written = 0;
+    u16 rc      = 0;
+    u16 retries = 0;
+
+    while (sent < byte_len) {
+        chunk = byte_len - sent;
+        if (chunk > NET_IO_MAX_BYTES) {
+            chunk = NET_IO_MAX_BYTES;
+        }
+        i = 0;
+        while (i < chunk) {
+            setbyte(_net_tx_chunk, i, getbyte(src_buf, sent + i));
+            i++;
+        }
+        rc = net_write(sock, _net_tx_chunk, chunk, &written);
+        if (rc != ERR_OK) {
+            return rc;
+        }
+        if (written == 0) {
+            retries++;
+            if (retries > 200) {
+                return ERR_IO;
+            }
+        } else {
+            sent = sent + written;
+            retries = 0;
+        }
+    }
+    return ERR_OK;
+}
+
+// Write a NUL-terminated packed ASCII string to `sock`.
+u16 net_puts(u16 sock, u16 *s) {
+    u16 slen = 0;
+    while (getbyte(s, slen) != 0) {
+        slen++;
+    }
+    return net_write_all(sock, s, slen);
+}
+
+// Non-blocking read of up to `max_bytes` (clamped to 256) into `dst_buf`.
+// Returns:
+//   ERR_OK    (0): `*out_nbytes` bytes (> 0) copied into `dst_buf`
+//   ERR_EMPTY (1): WouldBlock (no data ready yet, `*out_nbytes = 0`)
+//   ERR_EOF   (3): TCP peer closed (`*out_nbytes = 0`)
+//   ERR_IO    (2): Error (`*out_nbytes = 0`)
+u16 net_read(u16 sock, u16 *dst_buf, u16 max_bytes, u16 *out_nbytes) {
+    u16 cap    = max_bytes;
+    u16 nbytes = 0;
+    u16 nw     = 0;
+    u16 i      = 0;
+    u16 *dst   = dst_buf;
+
+    _net_last_err = 0;
+    if (cap > NET_IO_MAX_BYTES) {
+        cap = NET_IO_MAX_BYTES;
+    }
+    _sys_p1 = _net_rx_buf;
+    _sys_p2 = cap;
+    _sys_p3 = sock & 0x000F;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LOAD16  R0, __sys_p2
+        LD      R2, (R0)
+        LOAD16  R0, __sys_p3
+        LD      R3, (R0)
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x28
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK || _sys_r2 == 0) {
+        _sys_w = out_nbytes;
+        _sys_w[0] = 0;
+        return _sys_r1;
+    }
+    nbytes = _net_rx_buf[0];
+    if (nbytes > cap) {
+        nbytes = cap;
+    }
+    nw = (nbytes + 1) >> 1;
+    while (i < nw) {
+        dst[i] = _net_rx_buf[1 + i];
+        i++;
+    }
+    _sys_w = out_nbytes;
+    _sys_w[0] = nbytes;
+    return ERR_OK;
+}
+
+// Poll `net_read` up to `max_polls` times while ERR_EMPTY (WouldBlock).
+u16 net_read_wait(u16 sock, u16 *dst_buf, u16 max_bytes, u16 *out_nbytes, u16 max_polls) {
+    u16 tries = 0;
+    u16 rc    = ERR_EMPTY;
+
+    while (tries < max_polls) {
+        rc = net_read(sock, dst_buf, max_bytes, out_nbytes);
+        if (rc != ERR_EMPTY) {
+            return rc;
+        }
+        tries++;
+    }
+    return ERR_EMPTY;
+}

@@ -23,6 +23,7 @@ ROFF [-w N] [-n] [file]       Classic runoff text formatter
 MAN [-N] [topic]              Formatted on-board manual viewer
 MBUILD [-f F] [-B] [-n]       Native incremental ACT4/ASM builder
 XI [file]                     Full-screen ANSI text editor
+FETCH [-t|-u] <host> <p> [m]  ThinServer TCP/UDP/HTTP client
 REBOOT                        Kill all workers and reboot MR4OS
 G2048 [seed]                  Classic 2048 ANSI puzzle game
 CHECKERS                      8x8 Checkers with alpha-beta AI

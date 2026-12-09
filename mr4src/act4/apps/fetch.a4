@@ -1,0 +1,245 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/fetch.a4
+// ThinServer Network Proxy Client Utility (/BIN/FETCH.PRG)
+//
+// Usage:
+//   FETCH <host> <port> [path]       HTTP/1.0 GET over TCP (default path "/")
+//   FETCH -t <host> <port> <msg>     Raw TCP send (<msg>\r\n) & print reply
+//   FETCH -u <host> <port> <msg>     UDP datagram send & print reply
+//   FETCH -h | --help                Show usage
+// ==============================================================================
+
+import "sys.a4";
+import "net.a4";
+import "std_str.a4";
+import "std_fmt.a4";
+
+const u16 MODE_HTTP = 0;
+const u16 MODE_TCP  = 1;
+const u16 MODE_UDP  = 2;
+
+u16 args_buf[32];
+u16 tok_buf[24];
+u16 host_buf[24];
+u16 payload_buf[32];
+u16 rx_buf[129];
+u16 out_chunk[17];
+u16 num_buf[6];
+
+void print_usage(void) {
+    sys_puts("Usage:\r\n");
+    sys_puts("  FETCH <host> <port> [path]     HTTP/1.0 GET\r\n");
+    sys_puts("  FETCH -t <host> <port> <msg>   TCP send/recv\r\n");
+    sys_puts("  FETCH -u <host> <port> <msg>   UDP send/recv\r\n");
+}
+
+// Parse next whitespace-delimited token from args_buf starting at *pos into dst.
+// Returns token byte length (0 if end of args).
+u16 next_tok(u16 *pos, u16 *dst, u16 max_bytes) {
+    u16 p  = pos[0];
+    u16 n  = 0;
+    u16 ch = 0;
+
+    while (true) {
+        ch = getbyte(args_buf, p);
+        if (ch != 32 && ch != 9) {
+            break;
+        }
+        p++;
+    }
+    while (n < (max_bytes - 1)) {
+        ch = getbyte(args_buf, p);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, n, ch);
+        n++;
+        p++;
+    }
+    setbyte(dst, n, 0);
+    pos[0] = p;
+    return n;
+}
+
+// Emit `nbytes` of binary/text payload from `buf` to stdout in 32-byte chunks.
+void write_stdout_bytes(u16 *buf, u16 nbytes) {
+    u16 i  = 0;
+    u16 k  = 0;
+    u16 ch = 0;
+
+    while (i < nbytes) {
+        k = 0;
+        while (i < nbytes && k < 32) {
+            ch = getbyte(buf, i);
+            if (ch == 0) {
+                break;
+            }
+            setbyte(out_chunk, k, ch);
+            k++;
+            i++;
+        }
+        if (k > 0) {
+            setbyte(out_chunk, k, 0);
+            sys_puts(out_chunk);
+        }
+        if (i < nbytes && getbyte(buf, i) == 0) {
+            sys_putc(0);
+            i++;
+        }
+    }
+}
+
+void main(void) {
+    u16 pos     = 0;
+    u16 mode    = MODE_HTTP;
+    u16 proto   = NET_PROTO_TCP;
+    u16 port    = 0;
+    u16 sock    = 0;
+    u16 rc      = 0;
+    u16 nbytes  = 0;
+    u16 has_pay = 0;
+    u16 ch      = 0;
+    u16 i       = 0;
+    u16 polls   = 0;
+
+    args_buf[0] = 0;
+    sys_getargs(args_buf, 32);
+
+    if (next_tok(&pos, tok_buf, 48) == 0) {
+        print_usage();
+        sys_exit(1);
+    }
+    if (str_cmp(tok_buf, "-h") == 0 || str_cmp(tok_buf, "--help") == 0) {
+        print_usage();
+        sys_exit(0);
+    }
+
+    if (str_cmp(tok_buf, "-u") == 0 || str_cmp(tok_buf, "-U") == 0) {
+        mode  = MODE_UDP;
+        proto = NET_PROTO_UDP;
+        if (next_tok(&pos, host_buf, 48) == 0) {
+            print_usage();
+            sys_exit(1);
+        }
+    } else if (str_cmp(tok_buf, "-t") == 0 || str_cmp(tok_buf, "-T") == 0) {
+        mode  = MODE_TCP;
+        proto = NET_PROTO_TCP;
+        if (next_tok(&pos, host_buf, 48) == 0) {
+            print_usage();
+            sys_exit(1);
+        }
+    } else {
+        str_cpy(host_buf, tok_buf, 48);
+    }
+
+    if (next_tok(&pos, tok_buf, 48) == 0 || parse_u16(tok_buf, &port) == 0 || port == 0) {
+        sys_puts("FETCH: invalid port\r\n");
+        sys_exit(1);
+    }
+
+    // Remaining text on command line is path (HTTP) or message (TCP/UDP)
+    while (getbyte(args_buf, pos) == 32 || getbyte(args_buf, pos) == 9) {
+        pos++;
+    }
+    i = 0;
+    while (i < 63) {
+        ch = getbyte(args_buf, pos + i);
+        setbyte(payload_buf, i, ch);
+        if (ch == 0) {
+            break;
+        }
+        i++;
+    }
+    setbyte(payload_buf, i, 0);
+    has_pay = i;
+
+    rc = net_open(proto, host_buf, port, &sock);
+    if (rc != ERR_OK) {
+        sys_puts("FETCH: connect failed (status=");
+        fmt_u16(net_last_error(), num_buf, 12);
+        sys_puts(num_buf);
+        sys_puts(")\r\n");
+        sys_exit(2);
+    }
+
+    if (mode == MODE_HTTP) {
+        rc = net_puts(sock, "GET ");
+        if (rc == ERR_OK) {
+            if (has_pay > 0) {
+                rc = net_puts(sock, payload_buf);
+            } else {
+                rc = net_puts(sock, "/");
+            }
+        }
+        if (rc == ERR_OK) {
+            rc = net_puts(sock, " HTTP/1.0\r\nHost: ");
+        }
+        if (rc == ERR_OK) {
+            rc = net_puts(sock, host_buf);
+        }
+        if (rc == ERR_OK) {
+            rc = net_puts(sock, "\r\nConnection: close\r\n\r\n");
+        }
+    } else if (mode == MODE_TCP) {
+        if (has_pay > 0) {
+            rc = net_puts(sock, payload_buf);
+        }
+        if (rc == ERR_OK) {
+            rc = net_puts(sock, "\r\n");
+        }
+    } else {
+        if (has_pay > 0) {
+            rc = net_puts(sock, payload_buf);
+        } else {
+            rc = net_puts(sock, "PING");
+        }
+    }
+
+    if (rc != ERR_OK) {
+        net_close(sock);
+        sys_puts("FETCH: send failed (status=");
+        fmt_u16(net_last_error(), num_buf, 12);
+        sys_puts(num_buf);
+        sys_puts(")\r\n");
+        sys_exit(3);
+    }
+
+    if (mode == MODE_UDP) {
+        rc = net_read_wait(sock, rx_buf, NET_IO_MAX_BYTES, &nbytes, 200);
+        if (rc == ERR_OK && nbytes > 0) {
+            write_stdout_bytes(rx_buf, nbytes);
+        } else if (rc == ERR_EMPTY) {
+            net_close(sock);
+            sys_puts("FETCH: UDP timeout\r\n");
+            sys_exit(4);
+        } else {
+            net_close(sock);
+            sys_puts("FETCH: recv failed\r\n");
+            sys_exit(4);
+        }
+    } else {
+        // TCP / HTTP: stream until ERR_EOF (retrying WouldBlock up to 200 consecutive polls)
+        polls = 0;
+        while (true) {
+            rc = net_read(sock, rx_buf, NET_IO_MAX_BYTES, &nbytes);
+            if (rc == ERR_OK) {
+                write_stdout_bytes(rx_buf, nbytes);
+                polls = 0;
+            } else if (rc == ERR_EOF) {
+                break;
+            } else if (rc == ERR_EMPTY) {
+                polls++;
+                if (polls >= 200) {
+                    break;
+                }
+            } else {
+                net_close(sock);
+                sys_puts("FETCH: recv failed\r\n");
+                sys_exit(4);
+            }
+        }
+    }
+
+    net_close(sock);
+    sys_exit(0);
+}

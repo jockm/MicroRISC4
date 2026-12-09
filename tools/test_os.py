@@ -1742,7 +1742,7 @@ void main(void) {{
         assert "".join(uart_out).count("Userland write OK!") >= 2
 
         fds_addr = os_sim.sym_to_addr["_fds"]
-        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0]
+        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0]
         assert not open_fds, f"Leaked open FDs: {open_fds}"
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
         assert os_sim.mem[0x0005] == 0xFAFF, f"Core 0 ASP leaked: 0x{os_sim.mem[0x0005]:04X}"
@@ -1889,7 +1889,7 @@ def test_os_mul(_args):
         assert os_sim.mem[procs_addr + 10] == 0, "MuL worker did not exit"
         assert os_sim.mem[procs_addr + 11] == 0, "MuL returned a nonzero exit code"
         fds_addr = os_sim.sym_to_addr["_fds"]
-        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0]
+        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0]
         assert not open_fds, f"MuL leaked open FDs: {open_fds}"
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
         assert worker_sim.mem[0x0004] == 0xFEFF, "MuL leaked the return stack"
@@ -2100,8 +2100,8 @@ void main(void) {
 
         long_line = "echo " + ("A" * 80) + "\r"
         out_long = send_cmd(long_line)
-        # LINE_MAX = 64 -> max 63 chars: "echo " (5) + 58 'A's
-        assert ("A" * 58) in out_long and ("A" * 59) not in out_long, f"Line clamp failed: {out_long!r}"
+        # LINE_MAX = 80 -> max 79 chars: "echo " (5) + 74 'A's
+        assert ("A" * 74) in out_long and ("A" * 75) not in out_long, f"Line clamp failed: {out_long!r}"
 
         out_unk = send_cmd("boguscmd\r")
         assert "Unknown command: boguscmd" in out_unk
@@ -2116,7 +2116,7 @@ void main(void) {
         fds_addr = os_sim.sym_to_addr["_fds"]
         assert step_all(
             2000000,
-            lambda: sum(1 for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0) == 3,
+            lambda: sum(1 for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0) == 3,
         ), "Expected all 3 runaway workers to hold open FDs"
 
         out_ps = send_cmd("ps\r")
@@ -2133,7 +2133,7 @@ void main(void) {
         assert "kill failed" in send_cmd("kill 1\r")
 
         # Verify all 3 leaked FDs were reclaimed by fat32_close_owner
-        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0]
+        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0]
         assert not open_fds, f"Leaked FDs after kill: {open_fds}"
 
         # 4. Verify killed worker Core 1 cleanly resets and executes CAT.PRG in foreground
@@ -2358,7 +2358,7 @@ void main(void) {
 
         # Verify ALL 8 leaked FDs were auto-reclaimed on exit
         fds_addr = os_sim.sym_to_addr["_fds"]
-        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0]
+        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0]
         assert not open_fds, f"Leaked FDs after STRESS.PRG exit: {open_fds}"
 
         # Verify multi-cluster BIG.TXT freed BOTH clusters cleanly in FAT1 & FAT2
@@ -2652,7 +2652,7 @@ void main(void) {
 
         # Verify no FD/stack leaks and zero bad low-memory writes
         fds_addr = os_sim.sym_to_addr["_fds"]
-        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0]
+        open_fds = [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0]
         assert not open_fds, f"Leaked open FDs: {open_fds}"
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
         assert os_sim.mem[0x0005] == 0xFAFF, f"Core 0 ASP leaked: 0x{os_sim.mem[0x0005]:04X}"
@@ -2952,7 +2952,7 @@ void main(void) {
         assert "[FAULT] PID 1 (ALIGNBAD.PRG): align fault (0xFF0F)" in out_align, f"Missing Trap 15 notice:\n{out_align}"
         assert os_sim.mem[pid1_state] == 0
         assert os_sim.mem[pid1_state + 1] == 0xFF0F
-        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0], "Leaked FD after Trap 15"
+        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0], "Leaked FD after Trap 15"
 
         # 2. Background unhandled Trap 5 -> Core 0 still reports fault & reclaims PID + FD
         bg_start = len(uart_out)
@@ -2966,7 +2966,7 @@ void main(void) {
                 break
         assert done, f"Missing background Trap 5 fault report:\n{''.join(uart_out[bg_start:])}"
         assert os_sim.mem[pid1_state + 1] == 0xFF05
-        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0], "Leaked FD after Trap 5"
+        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0], "Leaked FD after Trap 5"
 
         # 3. Worker Core 1 cleanly runs CAT.PRG after both crashes
         out_cat = send_cmd("! CAT.PRG\r")
@@ -3127,7 +3127,7 @@ void main(void) {
         assert os_sim.mem[pid1_state] == 0 and os_sim.mem[pid1_state + 1] == 0
 
         fds_addr = os_sim.sym_to_addr["_fds"]
-        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 15] != 0], "Leaked FDs"
+        assert not [i for i in range(8) if os_sim.mem[fds_addr + i * 16] != 0], "Leaked FDs"
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
         assert os_sim.mem[0x0005] == 0xFAFF
         assert worker_sim.mem[0x0004] == 0xFEFF
@@ -3520,7 +3520,7 @@ void main(void) {
 
         # Verify no FDs leaked
         fds_addr = os_sim.sym_to_addr["_fds"]
-        open_fds = [slot for slot in range(8) if os_sim.mem[fds_addr + slot * 15] != 0]
+        open_fds = [slot for slot in range(8) if os_sim.mem[fds_addr + slot * 16] != 0]
         assert not open_fds, f"Leaked FDs after scripts: {open_fds}"
         assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
         assert os_sim.mem[0x0005] == 0xFAFF

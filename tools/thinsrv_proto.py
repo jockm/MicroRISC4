@@ -35,6 +35,7 @@ THINS_HEADER_BYTES = 12
 THINS_MAX_PAYLOAD_BYTES = 1024
 THINS_MAX_NAME_BYTES = 128
 THINS_MAX_PATH_BYTES = 256
+THINS_MAX_HOST_BYTES = 255
 THINS_MAX_TEXT_BYTES = 128
 THINS_MAX_TOOLTIP_BYTES = 128
 THINS_MAX_ALT_TEXT_BYTES = 128
@@ -92,6 +93,19 @@ THINS_MSG_FILE_SETMETA = 0x4E
 THINS_MSG_TIME_GET = 0x50
 THINS_MSG_TIME_GET_RESP = 0x51
 
+THINS_MSG_NET_OPEN = 0x70
+THINS_MSG_NET_OPEN_RESP = 0x71
+THINS_MSG_NET_CLOSE = 0x72
+THINS_MSG_NET_READ = 0x73
+THINS_MSG_NET_READ_RESP = 0x74
+THINS_MSG_NET_WRITE = 0x75
+THINS_MSG_NET_WRITE_RESP = 0x76
+
+THINS_NET_PROTO_TCP = 1
+THINS_NET_PROTO_UDP = 2
+THINS_NET_IO_HDR_BYTES = 4
+THINS_NET_MAX_IO_BYTES = THINS_MAX_PAYLOAD_BYTES - THINS_NET_IO_HDR_BYTES  # 1020
+
 THINS_MSG_CONSOLE_ATTACH = 0x80
 THINS_MSG_CONSOLE_DETACH = 0x81
 THINS_MSG_CONSOLE_TX = 0x82
@@ -122,7 +136,8 @@ THINS_CAP_TIME = 1 << 1
 THINS_CAP_LONG_NAMES = 1 << 2
 THINS_CAP_META = 1 << 3
 THINS_CAP_HELLO = 1 << 4
-THINS_CAP_A11Y = 1 << 5
+THINS_CAP_NET_PROXY = 1 << 5
+THINS_CAP_A11Y = THINS_CAP_NET_PROXY  # legacy alias
 THINS_CAP_CONSOLE = 1 << 6
 
 # File open/entry/list/mutate flags
@@ -364,6 +379,20 @@ class _OpenHandle:
 
 
 @dataclass
+class _MockNetSocket:
+    session_id: int
+    proto: int
+    host: str
+    port: int
+    handler: Callable | None
+    rx_buf: bytearray = field(default_factory=bytearray)
+    udp_queue: list[bytes] = field(default_factory=list)
+    eof: bool = False
+    would_block_polls: int = 0
+    tx_log: bytearray = field(default_factory=bytearray)
+
+
+@dataclass
 class _UiElement:
     elem_id: int
     elem_type: int
@@ -403,6 +432,9 @@ class MockThinServer:
         tz_west: int = 1,
         tz_minutes: int = 480,
         dst: int = 0,
+        enable_net_proxy: bool = True,
+        max_open_sockets: int = 8,
+        net_endpoints: dict[tuple[int, str, int], Callable] | None = None,
     ):
         self.root = Path(root_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -413,16 +445,21 @@ class MockThinServer:
         self.tz_west = tz_west
         self.tz_minutes = tz_minutes
         self.dst = dst
+        self.enable_net_proxy = enable_net_proxy
+        self.max_open_sockets = max_open_sockets
+        self.net_endpoints: dict[tuple[int, str, int], Callable] = dict(net_endpoints or {})
 
         self.sessions: dict[int, _SessionState] = {}
         self.handles: dict[int, _OpenHandle] = {}
+        self.net_sockets: dict[int, _MockNetSocket] = {}
         self._next_handle = 1
+        self._next_net_handle = 1
         self._next_server_seq = 1
         self.packets_seen: list[tuple[int, int, int]] = []  # (msg_type, sid, seq)
 
     @property
     def capabilities(self) -> int:
-        return (
+        caps = (
             THINS_CAP_FILE_OPS
             | THINS_CAP_TIME
             | THINS_CAP_LONG_NAMES
@@ -430,6 +467,9 @@ class MockThinServer:
             | THINS_CAP_HELLO
             | THINS_CAP_CONSOLE
         )
+        if self.enable_net_proxy:
+            caps |= THINS_CAP_NET_PROXY
+        return caps
 
     def alloc_server_seq(self) -> int:
         seq = self._next_server_seq
@@ -445,6 +485,7 @@ class MockThinServer:
             except Exception:
                 pass
         self.handles.clear()
+        self.net_sockets.clear()
 
     def _resolve_path(self, rel_path: str, allow_missing_leaf: bool) -> Path:
         if (
@@ -624,6 +665,8 @@ class MockThinServer:
                 except Exception:
                     pass
                 del self.handles[hid]
+            for nhid in [k for k, v in self.net_sockets.items() if v.session_id == sid]:
+                del self.net_sockets[nhid]
             del self.sessions[sid]
             return [self._reply(THINS_MSG_ACK, sid, seq)]
 
@@ -1037,6 +1080,136 @@ class MockThinServer:
 
         if mtype == THINS_MSG_FILE_SETMETA:
             return [self._reply(THINS_MSG_ACK, sid, seq)]
+
+        # --- Network Proxy Operations (0x70..0x76) ---
+        if mtype == THINS_MSG_NET_OPEN:
+            if not self.enable_net_proxy:
+                return [self._error(sid, seq, THINS_ERR_UNSUPPORTED_MSG)]
+            if len(payload) < 8:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            proto, remote_port, net_flags, host_len = struct.unpack_from("<HHHH", payload, 0)
+            if (
+                net_flags != 0
+                or remote_port == 0
+                or host_len == 0
+                or host_len > THINS_MAX_HOST_BYTES
+                or proto not in (THINS_NET_PROTO_TCP, THINS_NET_PROTO_UDP)
+            ):
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            try:
+                host, _ = self._read_padded_str(payload, 8, host_len)
+            except ValueError:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            if "\x00" in host:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            open_cnt = sum(1 for s in self.net_sockets.values() if s.session_id == sid)
+            if open_cnt >= self.max_open_sockets:
+                return [self._error(sid, seq, THINS_ERR_QUOTA_EXCEEDED)]
+            handler = self.net_endpoints.get((proto, host, remote_port))
+            if handler is None:
+                return [self._error(sid, seq, THINS_ERR_NOT_FOUND)]
+            handle = self._next_net_handle
+            self._next_net_handle = (self._next_net_handle % 65534) + 1
+            self.net_sockets[handle] = _MockNetSocket(
+                session_id=sid,
+                proto=proto,
+                host=host,
+                port=remote_port,
+                handler=handler,
+            )
+            pl = struct.pack("<HH", handle, 0)
+            return [self._reply(THINS_MSG_NET_OPEN_RESP, sid, seq, pl)]
+
+        if mtype == THINS_MSG_NET_CLOSE:
+            if not self.enable_net_proxy:
+                return [self._error(sid, seq, THINS_ERR_UNSUPPORTED_MSG)]
+            if len(payload) < 2:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            (handle,) = struct.unpack_from("<H", payload, 0)
+            sock = self.net_sockets.get(handle)
+            if sock is None or sock.session_id != sid:
+                return [self._error(sid, seq, THINS_ERR_BAD_HANDLE)]
+            del self.net_sockets[handle]
+            return [self._reply(THINS_MSG_ACK, sid, seq)]
+
+        if mtype == THINS_MSG_NET_WRITE:
+            if not self.enable_net_proxy:
+                return [self._error(sid, seq, THINS_ERR_UNSUPPORTED_MSG)]
+            if len(payload) < 4:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            handle, dlen = struct.unpack_from("<HH", payload, 0)
+            if dlen > THINS_NET_MAX_IO_BYTES:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            padded = (dlen + 1) & ~1
+            if 4 + padded > len(payload):
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            sock = self.net_sockets.get(handle)
+            if sock is None or sock.session_id != sid:
+                return [self._error(sid, seq, THINS_ERR_BAD_HANDLE)]
+            data = payload[4 : 4 + dlen]
+            sock.tx_log.extend(data)
+            if sock.handler is not None and dlen > 0:
+                res = sock.handler(sock, data)
+                if isinstance(res, tuple):
+                    resp_bytes, set_eof = res
+                    if resp_bytes:
+                        if sock.proto == THINS_NET_PROTO_UDP:
+                            sock.udp_queue.append(resp_bytes)
+                        else:
+                            sock.rx_buf.extend(resp_bytes)
+                    if set_eof:
+                        sock.eof = True
+                elif isinstance(res, (bytes, bytearray)) and res:
+                    if sock.proto == THINS_NET_PROTO_UDP:
+                        sock.udp_queue.append(bytes(res))
+                    else:
+                        sock.rx_buf.extend(res)
+            pl = struct.pack("<HH", handle, dlen)
+            return [self._reply(THINS_MSG_NET_WRITE_RESP, sid, seq, pl)]
+
+        if mtype == THINS_MSG_NET_READ:
+            if not self.enable_net_proxy:
+                return [self._error(sid, seq, THINS_ERR_UNSUPPORTED_MSG)]
+            if len(payload) < 4:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
+            handle, max_bytes = struct.unpack_from("<HH", payload, 0)
+            sock = self.net_sockets.get(handle)
+            if sock is None or sock.session_id != sid:
+                return [self._error(sid, seq, THINS_ERR_BAD_HANDLE)]
+            cap = min(max_bytes, THINS_NET_MAX_IO_BYTES)
+            if cap == 0:
+                pl = struct.pack("<HH", handle, 0)
+                return [self._reply(THINS_MSG_NET_READ_RESP, sid, seq, pl)]
+            if sock.would_block_polls > 0:
+                sock.would_block_polls -= 1
+                pl = struct.pack("<HH", handle, 0)
+                return [self._reply(THINS_MSG_NET_READ_RESP, sid, seq, pl)]
+            if sock.proto == THINS_NET_PROTO_UDP:
+                if sock.udp_queue:
+                    chunk = sock.udp_queue.pop(0)[:cap]
+                else:
+                    chunk = b""
+                pl = struct.pack("<HH", handle, len(chunk)) + align2(chunk)
+                return [self._reply(THINS_MSG_NET_READ_RESP, sid, seq, pl)]
+            else:
+                if sock.rx_buf:
+                    chunk = bytes(sock.rx_buf[:cap])
+                    del sock.rx_buf[:cap]
+                    pl = struct.pack("<HH", handle, len(chunk)) + align2(chunk)
+                    return [self._reply(THINS_MSG_NET_READ_RESP, sid, seq, pl)]
+                if sock.eof:
+                    pl = struct.pack("<HH", handle, 0)
+                    return [
+                        self._reply(
+                            THINS_MSG_NET_READ_RESP,
+                            sid,
+                            seq,
+                            pl,
+                            extra_flags=THINS_FLAG_EOF,
+                        )
+                    ]
+                pl = struct.pack("<HH", handle, 0)
+                return [self._reply(THINS_MSG_NET_READ_RESP, sid, seq, pl)]
 
         return [self._error(sid, seq, THINS_ERR_UNSUPPORTED_MSG)]
 

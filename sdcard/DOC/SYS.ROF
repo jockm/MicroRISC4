@@ -8,7 +8,7 @@ SYS(2) - MR4OS Trap-1 Syscall & Library ABI
 Worker applications communicate with Core 0 over the Hardware Lean Ring
 NoC via Trap 1 (lib/sys.a4). All file syscalls work transparently on
 both local FAT32 SD (/) and remote ThinServer v1 (/NET).
-.sh CLASS A - SCALAR SYSCALLS (0x01..0x0C)
+.sh CLASS A - SCALAR SYSCALLS (0x01..0x0D)
 .in 4
 .nf
 0x01 SYS_EXIT      sys_exit(code)
@@ -23,14 +23,17 @@ both local FAT32 SD (/) and remote ThinServer v1 (/NET).
 0x0A SYS_DUP2      sys_dup2(fd, slot) / sys_stdio_is_redir(slot)
 0x0B SYS_PIPE      sys_pipe(&rd_fd, &wr_fd)
 0x0C SYS_REBOOT    sys_reboot()
+0x0D SYS_NET_CLOSE net_close(sock)      (ThinServer net proxy)
 .fi
-.sh CLASS B/C - VFS, PROCESS & UI SYSCALLS (0x10..0x27)
+.sh CLASS B/C - VFS, PROCESS, UI & NET SYSCALLS (0x10..0x28)
 .in 4
 .nf
 sys_puts, sys_spawn, sys_ps, sys_getargs, sys_getcwd
 sys_open, sys_read, sys_write, sys_opendir, sys_readdir
 sys_stat, sys_unlink, sys_mkdir, sys_rmdir, sys_chdir, sys_rename
 sys_time, sys_ui_send, sys_ui_recv (see lib/ui.a4)
+net_open, net_tcp_open, net_udp_open, net_read, net_write,
+net_write_all, net_puts, net_read_wait (see lib/net.a4)
 .fi
 .sh SEE ALSO
 .in 4

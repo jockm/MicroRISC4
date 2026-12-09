@@ -52,11 +52,13 @@ class ThinServerSimHarness:
         sd_image: Path | None = None,
         workers: int = 3,
         fixed_time_secs: int = 1770000000,
+        net_endpoints: dict | None = None,
     ):
         self.server = tp.MockThinServer(
             sandbox_root,
             server_name="TestThinServer",
             fixed_time_secs=fixed_time_secs,
+            net_endpoints=net_endpoints,
         )
         self.console_out: list[str] = []
         self.bad_writes: list[tuple[int, int, int, int]] = []
@@ -756,6 +758,196 @@ def test_s3_ui_mand() -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test 9: Track S.6 ThinServer Network Proxy (FETCH.PRG HTTP/TCP/UDP + Pipes)
+# ------------------------------------------------------------------------------
+def test_s6_net_proxy_fetch_thin() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    def http_handler(sock, data: bytes):
+        req = bytes(sock.tx_log)
+        if b"\r\n\r\n" not in req:
+            return b"", False
+        first_line = req.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        # Simulate 2 non-blocking WouldBlock polls before delivering a >256B odd-length reply
+        sock.would_block_polls = 2
+        body = (
+            f"HTTP/1.0 200 OK\r\n"
+            f"Content-Type: text/plain\r\n\r\n"
+            f"REQ={first_line}\r\n"
+            + ("X" * 240)
+            + "\r\nMR4_NET_OK!\r\n"
+        ).encode("ascii")
+        return body, True
+
+    def tcp_echo(sock, data: bytes):
+        sock.would_block_polls = 1
+        return b"ECHO:" + data, True
+
+    def udp_echo(sock, data: bytes):
+        sock.would_block_polls = 1
+        return b"PONG:" + data + b"\r\n"
+
+    endpoints = {
+        (tp.THINS_NET_PROTO_TCP, "mock.local", 80): http_handler,
+        (tp.THINS_NET_PROTO_TCP, "127.0.0.1", 7000): tcp_echo,
+        (tp.THINS_NET_PROTO_UDP, "127.0.0.1", 9001): udp_echo,
+    }
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "fetch.prg", root / "BIN" / "FETCH.PRG")
+        shutil.copy(OS_BUILD / "grep.prg", root / "BIN" / "GREP.PRG")
+
+        h = ThinServerSimHarness(
+            kernel, root, sd_image=None, workers=3, net_endpoints=endpoints
+        )
+        try:
+            boot_out = h.step_until("mr4:/WORK> ")
+            assert "caps=0x007F" in boot_out, f"Expected THINS_CAP_NET_PROXY in caps:\n{boot_out}"
+
+            # 1. --help prints usage cleanly
+            out = h.run_cmd("!FETCH --help", expect_prompt="mr4:/WORK> ")
+            assert "Usage:" in out and "HTTP/1.0 GET" in out, f"Bad usage:\n{out}"
+
+            # 2. HTTP/1.0 GET over TCP (>256B multi-chunk + WouldBlock retries + EOF)
+            out = h.run_cmd("!FETCH mock.local 80 /hello", expect_prompt="mr4:/WORK> ")
+            assert "HTTP/1.0 200 OK" in out, f"Missing HTTP 200:\n{out}"
+            assert "REQ=GET /hello HTTP/1.0" in out, f"Missing request echo:\n{out}"
+            assert "MR4_NET_OK!" in out, f"Missing tail marker:\n{out}"
+            assert len(h.server.net_sockets) == 0, "Expected HTTP socket closed"
+
+            # 3. Pipe live HTTP response directly into GREP!
+            out = h.run_cmd(
+                "!FETCH mock.local 80 /pipe | GREP MR4_NET_OK",
+                expect_prompt="mr4:/WORK> ",
+                max_steps=25_000_000,
+            )
+            assert "MR4_NET_OK!" in out, f"Expected piped GREP match:\n{out}"
+            assert "HTTP/1.0 200 OK" not in out, f"GREP should filter headers:\n{out}"
+
+            # 4. Raw TCP send/recv
+            out = h.run_cmd("!FETCH -t 127.0.0.1 7000 hi_tcp", expect_prompt="mr4:/WORK> ")
+            assert "ECHO:hi_tcp" in out, f"Unexpected TCP echo:\n{out}"
+
+            # 5. UDP datagram send/recv
+            out = h.run_cmd("!FETCH -u 127.0.0.1 9001 hi_udp", expect_prompt="mr4:/WORK> ")
+            assert "PONG:hi_udp" in out, f"Unexpected UDP reply:\n{out}"
+
+            # 6. Unknown host returns ThinServer THINS_ERR_NOT_FOUND (11)
+            out = h.run_cmd("!FETCH nope.invalid 80 /", expect_prompt="mr4:/WORK> ")
+            assert "status=11" in out, f"Expected status=11 on unknown host:\n{out}"
+
+            assert len(h.server.net_sockets) == 0, f"Leaked net sockets: {h.server.net_sockets}"
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 10: Track S.6 Dual-Backend (os_main.bin + SD) & Auto-Cleanup on Exit
+# ------------------------------------------------------------------------------
+def test_s6_net_proxy_dual_and_leak_cleanup(sd_image: Path) -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists()
+    assert sd_image.exists(), f"Missing SD image {sd_image}; run make sd-img"
+
+    def udp_echo(sock, data: bytes):
+        return b"DUAL:" + data + b"\r\n"
+
+    def tcp_stay_open(sock, data: bytes):
+        return b"LEAK_TEST_OK\r\n", False
+
+    endpoints = {
+        (tp.THINS_NET_PROTO_UDP, "127.0.0.1", 9001): udp_echo,
+        (tp.THINS_NET_PROTO_TCP, "127.0.0.1", 7777): tcp_stay_open,
+    }
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # Compile a custom user-space lib/net.a4 app that intentionally exits without net_close()
+        app_src = Path(td) / "netleak.a4"
+        app_asm = Path(td) / "netleak.asm"
+        app_prg = root / "LEAK.PRG"
+        app_src.write_text(
+            'import "sys.a4";\n'
+            'import "net.a4";\n'
+            "u16 buf[32];\n"
+            "void main(void) {\n"
+            "    u16 s = 0;\n"
+            "    u16 n = 0;\n"
+            "    u16 i = 0;\n"
+            '    if (net_tcp_open("127.0.0.1", 7777, &s) != ERR_OK) { sys_exit(1); }\n'
+            '    if (net_puts(s, "hi") != ERR_OK) { sys_exit(2); }\n'
+            "    if (net_read_wait(s, buf, 64, &n, 50) != ERR_OK) { sys_exit(3); }\n"
+            "    while (i < n) { sys_putc(getbyte(buf, i)); i++; }\n"
+            "    // Intentionally omit net_close(s) to test kernel exit cleanup\n"
+            "    sys_exit(0);\n"
+            "}\n",
+            encoding="ascii",
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "act4c.py"),
+                str(app_src),
+                "-o",
+                str(app_asm),
+                "-I",
+                str(LIB_DIR),
+                "--org",
+                "0x0400",
+                "--nopreamble",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mr4asm.py"),
+                "-I",
+                str(LIB_DIR),
+                "--sparsebin",
+                str(app_asm),
+                "-o",
+                str(app_prg),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        h = ThinServerSimHarness(
+            kernel, root, sd_image=sd_image, workers=2, net_endpoints=endpoints
+        )
+        try:
+            h.step_until("mr4:/WORK> ")
+            out = h.run_cmd("thinsrv connect", expect_prompt="mr4:/WORK> ")
+            assert "ThinServer connected" in out, f"Failed to connect:\n{out}"
+
+            # Run /BIN/FETCH.PRG from local FAT32 SD card talking over ThinServer net proxy
+            out = h.run_cmd("!FETCH -u 127.0.0.1 9001 sd_ok", expect_prompt="mr4:/WORK> ")
+            assert "DUAL:sd_ok" in out, f"Expected DUAL:sd_ok:\n{out}"
+
+            # Run /NET/LEAK.PRG which leaves its socket open on sys_exit(0)
+            out = h.run_cmd("!/NET/LEAK.PRG", expect_prompt="mr4:/WORK> ")
+            assert "LEAK_TEST_OK" in out, f"Expected LEAK_TEST_OK:\n{out}"
+            assert len(h.server.net_sockets) == 0, (
+                f"Kernel failed to auto-close leaked proxy sockets on exit: {h.server.net_sockets}"
+            )
+
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS ThinServer integration regression tests")
     ap.add_argument(
@@ -774,6 +966,8 @@ def main() -> int:
         ("s3_ui_demo", test_s3_ui_demo),
         ("s3_ui_mon", test_s3_ui_mon),
         ("s3_ui_mand", test_s3_ui_mand),
+        ("s6_net_proxy_fetch_thin", test_s6_net_proxy_fetch_thin),
+        ("s6_net_proxy_dual_and_leak_cleanup", lambda: test_s6_net_proxy_dual_and_leak_cleanup(Path(args.sd_image))),
     ]
 
     passed = 0

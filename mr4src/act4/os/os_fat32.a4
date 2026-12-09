@@ -60,6 +60,7 @@ type FileHandle {
     u16 dir_lba_lo;                     // Parent dir sector LBA for size sync
     u16 dir_lba_hi;
     u16 dir_off;                        // Byte offset (0..480) of 32-byte entry
+    u16 _pad;                           // Power-of-2 size (16w): shift-index fds[i] without MULT
 };
 
 FileHandle fds[FD_MAX];

@@ -53,6 +53,18 @@ const u16 THINS_MSG_DIR_CREATE   = 0x4D;
 const u16 THINS_MSG_TIME_GET     = 0x50;
 const u16 THINS_MSG_TIME_RESP    = 0x51;
 
+const u16 THINS_MSG_NET_OPEN     = 0x70;
+const u16 THINS_MSG_NET_OPEN_R   = 0x71;
+const u16 THINS_MSG_NET_CLOSE    = 0x72;
+const u16 THINS_MSG_NET_READ     = 0x73;
+const u16 THINS_MSG_NET_READ_R   = 0x74;
+const u16 THINS_MSG_NET_WRITE    = 0x75;
+const u16 THINS_MSG_NET_WRITE_R  = 0x76;
+
+const u16 THINS_NET_PROTO_TCP    = 1;
+const u16 THINS_NET_PROTO_UDP    = 2;
+const u16 THINS_NET_MAX          = 4;
+
 const u16 THINS_MSG_CON_ATTACH   = 0x80;
 const u16 THINS_MSG_CON_DETACH   = 0x81;
 const u16 THINS_MSG_CON_TX       = 0x82;
@@ -82,10 +94,13 @@ type ThinsFile {
     u16 size_lo;
     u16 size_hi;
     u16 dir_eof;
-    u16 dir_path[16];                       // 32-byte packed relative dir path
+    u16 dir_path[23];                       // 46-byte packed relative dir path (32w struct = shift index)
 };
 
 ThinsFile thins_fds[THINS_FD_MAX];
+u16 thins_net_handle[THINS_NET_MAX];        // 0 = free, nonzero = remote proxy socket handle
+u16 thins_net_owner[THINS_NET_MAX];         // owning worker core PID
+u16 thins_net_last_eof = 0;                 // 1 if last NET_READ_RESP had THINS_FLAG_EOF
 
 u16 thins_tx_pkt[THINS_PKT_WORDS];
 u16 thins_rx_pkt[THINS_PKT_WORDS];
@@ -485,6 +500,13 @@ void thins_init(void) {
         thins_fds[i].in_use = 0;
         i++;
     }
+    i = 0;
+    while (i < THINS_NET_MAX) {
+        thins_net_handle[i] = 0;
+        thins_net_owner[i] = 0;
+        i++;
+    }
+    thins_net_last_eof = 0;
 }
 
 // Resolve `raw_path` relative to `base_rel` into clean ThinServer relative path `out_rel`.
@@ -649,6 +671,13 @@ void thins_close_owner(u16 owner_core) {
     while (i < THINS_FD_MAX) {
         if (thins_fds[i].in_use != 0 && thins_fds[i].owner_core == owner_core) {
             thins_close(THINS_FD_BASE + i);
+        }
+        i++;
+    }
+    i = 0;
+    while (i < THINS_NET_MAX) {
+        if (thins_net_handle[i] != 0 && thins_net_owner[i] == owner_core) {
+            thins_net_close(i);
         }
         i++;
     }
@@ -1490,4 +1519,158 @@ u16 thins_ui_send(u16 msg_type, u16 flags, u16 *src_words, u16 wlen) {
         return 2;
     }
     return 0;
+}
+
+// ------------------------------------------------------------------------------
+// ThinServer Network Proxy Transport (Track S.6: opcodes 0x70..0x76)
+// ------------------------------------------------------------------------------
+// Open outbound TCP (proto=1) or connected UDP (proto=2) socket via ThinServer.
+// Returns local socket slot 0..THINS_NET_MAX-1 on success, or 0xFFFF on error
+// (detail in thins_last_status).
+u16 thins_net_open(u16 owner, u16 proto, u16 port, u16 *host_words, u16 host_len) {
+    u16 slot = 0;
+    u16 nw   = 0;
+    u16 i    = 0;
+
+    if (thins_connected == 0) {
+        thins_last_status = 5;              // THINS_ERR_NO_SESSION
+        return 0xFFFF;
+    }
+    while (slot < THINS_NET_MAX) {
+        if (thins_net_handle[slot] == 0) {
+            break;
+        }
+        slot++;
+    }
+    if (slot >= THINS_NET_MAX) {
+        thins_last_status = 7;              // THINS_ERR_QUOTA_EXCEEDED
+        return 0xFFFF;
+    }
+    if (host_len == 0 || host_len > 128 || port == 0) {
+        thins_last_status = 1;              // THINS_ERR_BAD_PACKET
+        return 0xFFFF;
+    }
+    nw = (host_len + 1) >> 1;
+    thins_tx_pkt[6] = proto;
+    thins_tx_pkt[7] = port;
+    thins_tx_pkt[8] = 0;                    // net_flags (reserved, must be 0)
+    thins_tx_pkt[9] = host_len;
+    while (i < nw) {
+        thins_tx_pkt[10 + i] = host_words[i];
+        i++;
+    }
+    if ((host_len & 1) != 0) {
+        thins_tx_pkt[10 + nw - 1] = thins_tx_pkt[10 + nw - 1] & 0x00FF;
+    }
+    if (thins_rpc(THINS_MSG_NET_OPEN, 0, thins_session_id, 8 + (nw << 1), 60) != 0) {
+        return 0xFFFF;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_NET_OPEN_R || thins_last_status != 0
+        || thins_rx_pkt[6] == 0) {
+        return 0xFFFF;
+    }
+    thins_net_handle[slot] = thins_rx_pkt[6];
+    thins_net_owner[slot]  = owner;
+    return slot;
+}
+
+// Close proxy socket slot (0..THINS_NET_MAX-1). Returns 0 on OK, 1 on error.
+u16 thins_net_close(u16 slot) {
+    u16 h = 0;
+    if (slot >= THINS_NET_MAX || thins_net_handle[slot] == 0) {
+        thins_last_status = 9;              // THINS_ERR_BAD_HANDLE
+        return 1;
+    }
+    h = thins_net_handle[slot];
+    thins_net_handle[slot] = 0;
+    thins_net_owner[slot]  = 0;
+    if (thins_connected == 0) {
+        return 0;
+    }
+    thins_tx_pkt[6] = h;
+    if (thins_rpc(THINS_MSG_NET_CLOSE, 0, thins_session_id, 2, 25) != 0) {
+        return 1;
+    }
+    if (thins_last_status != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+// Non-blocking read up to max_bytes (clamped to THINS_IO_MAX_BYTES) into dst_words.
+// Returns byte count (0..256; sets thins_net_last_eof=1 on TCP EOF), or 0xFFFF on error.
+u16 thins_net_read(u16 slot, u16 *dst_words, u16 max_bytes) {
+    u16 nbytes = 0;
+    u16 nw     = 0;
+    u16 i      = 0;
+
+    thins_net_last_eof = 0;
+    if (thins_connected == 0) {
+        thins_last_status = 5;
+        return 0xFFFF;
+    }
+    if (slot >= THINS_NET_MAX || thins_net_handle[slot] == 0) {
+        thins_last_status = 9;
+        return 0xFFFF;
+    }
+    if (max_bytes > THINS_IO_MAX_BYTES) {
+        max_bytes = THINS_IO_MAX_BYTES;
+    }
+    thins_tx_pkt[6] = thins_net_handle[slot];
+    thins_tx_pkt[7] = max_bytes;
+    if (thins_rpc(THINS_MSG_NET_READ, 0, thins_session_id, 4, 25) != 0) {
+        return 0xFFFF;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_NET_READ_R || thins_last_status != 0) {
+        return 0xFFFF;
+    }
+    if ((thins_rx_pkt[1] & THINS_FLAG_EOF) != 0) {
+        thins_net_last_eof = 1;
+    }
+    nbytes = thins_rx_pkt[7];
+    if (nbytes > max_bytes) {
+        nbytes = max_bytes;
+    }
+    nw = (nbytes + 1) >> 1;
+    while (i < nw) {
+        dst_words[i] = thins_rx_pkt[8 + i];
+        i++;
+    }
+    return nbytes;
+}
+
+// Non-blocking write of nbytes (clamped to THINS_IO_MAX_BYTES) from src_words.
+// Returns bytes written (0 on WouldBlock), or 0xFFFF on error.
+u16 thins_net_write(u16 slot, u16 *src_words, u16 nbytes) {
+    u16 nw = 0;
+    u16 i  = 0;
+
+    if (thins_connected == 0) {
+        thins_last_status = 5;
+        return 0xFFFF;
+    }
+    if (slot >= THINS_NET_MAX || thins_net_handle[slot] == 0) {
+        thins_last_status = 9;
+        return 0xFFFF;
+    }
+    if (nbytes > THINS_IO_MAX_BYTES) {
+        nbytes = THINS_IO_MAX_BYTES;
+    }
+    nw = (nbytes + 1) >> 1;
+    thins_tx_pkt[6] = thins_net_handle[slot];
+    thins_tx_pkt[7] = nbytes;
+    while (i < nw) {
+        thins_tx_pkt[8 + i] = src_words[i];
+        i++;
+    }
+    if ((nbytes & 1) != 0 && nw > 0) {
+        thins_tx_pkt[8 + nw - 1] = thins_tx_pkt[8 + nw - 1] & 0x00FF;
+    }
+    if (thins_rpc(THINS_MSG_NET_WRITE, 0, thins_session_id, 4 + (nw << 1), 25) != 0) {
+        return 0xFFFF;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_NET_WRITE_R || thins_last_status != 0) {
+        return 0xFFFF;
+    }
+    return thins_rx_pkt[7];
 }

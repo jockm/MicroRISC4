@@ -16,6 +16,7 @@ const u16 SYS_UI_POLL   = 0x09;
 const u16 SYS_DUP2      = 0x0A;
 const u16 SYS_PIPE      = 0x0B;
 const u16 SYS_REBOOT    = 0x0C;
+const u16 SYS_NET_CLOSE = 0x0D;
 
 const u16 SYS_WRITE_CON = 0x10;
 const u16 SYS_SPAWN     = 0x11;
@@ -29,6 +30,8 @@ const u16 SYS_CHDIR     = 0x18;
 const u16 SYS_RENAME    = 0x19;
 const u16 SYS_STAT_PATH = 0x1A;
 const u16 SYS_UI_SEND   = 0x1B;
+const u16 SYS_NET_OPEN  = 0x1C;
+const u16 SYS_NET_WRITE = 0x1D;
 
 const u16 SYS_READ      = 0x20;
 const u16 SYS_READDIR   = 0x21;
@@ -38,6 +41,7 @@ const u16 SYS_STAT_GET  = 0x24;
 const u16 SYS_GETCWD    = 0x25;
 const u16 SYS_TIME      = 0x26;
 const u16 SYS_UI_RECV   = 0x27;
+const u16 SYS_NET_READ  = 0x28;
 
 const u16 CON_LOCAL     = 0;
 const u16 CON_REMOTE    = 1;

@@ -17,6 +17,7 @@ const u16 SYS_UI_POLL   = 0x09;
 const u16 SYS_DUP2      = 0x0A;
 const u16 SYS_PIPE      = 0x0B;
 const u16 SYS_REBOOT    = 0x0C;
+const u16 SYS_NET_CLOSE = 0x0D;
 
 // Class B: Buffer Out (0x10..0x1F)
 const u16 SYS_WRITE_CON = 0x10;
@@ -31,6 +32,8 @@ const u16 SYS_CHDIR     = 0x18;
 const u16 SYS_RENAME    = 0x19;
 const u16 SYS_STAT_PATH = 0x1A;
 const u16 SYS_UI_SEND   = 0x1B;
+const u16 SYS_NET_OPEN  = 0x1C;
+const u16 SYS_NET_WRITE = 0x1D;
 
 // Class C: Buffer In (0x20..0x2F)
 const u16 SYS_READ      = 0x20;
@@ -41,6 +44,7 @@ const u16 SYS_STAT_GET  = 0x24;
 const u16 SYS_GETCWD    = 0x25;
 const u16 SYS_TIME      = 0x26;
 const u16 SYS_UI_RECV   = 0x27;
+const u16 SYS_NET_READ  = 0x28;
 
 // Error & Fault Exit Codes
 const u16 ERR_OK          = 0x0000;
@@ -80,6 +84,21 @@ void sys_reply_err(u16 err) {
     }
 }
 
+// Read up to SYS_BUF_WORDS binary words from Lean Ring RX into sys_buf, draining excess.
+u16 read_fifo_buf(u16 wlen) {
+    u16 keep = wlen;
+    if (keep > SYS_BUF_WORDS) {
+        keep = SYS_BUF_WORDS;
+    }
+    if (keep > 0) {
+        noc_rx_block(sys_buf, keep);
+    }
+    if (wlen > keep) {
+        drain_fifo(wlen - keep);
+    }
+    return keep;
+}
+
 // Read a Class B NUL-terminated packed string payload from Lean Ring RX into sys_buf
 void read_fifo_str(u16 wlen) {
     u16 keep = wlen;
@@ -114,7 +133,8 @@ void handle_syscall(void) {
     noc_dst_core = pid;
     proc_use_cwd(pid);
 
-    if (id == SYS_EXIT) {
+    switch (id) {
+    case SYS_EXIT:
         arg1 = noc_rx_word();
         if ((arg1 & FAULT_CODE_MASK) == FAULT_CODE_BASE && pid > 0 && pid < num_cores) {
             uart_puts("\r\n[FAULT] PID ");
@@ -140,16 +160,14 @@ void handle_syscall(void) {
             }
         }
         return;                         // No reply expected
-    }
 
-    if (id == SYS_PUTC) {
+    case SYS_PUTC:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         sys_reply(stdio_proc_putc(pid, arg1), 0);
         return;
-    }
 
-    if (id == SYS_GETC) {
+    case SYS_GETC:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         if (arg1 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
@@ -184,41 +202,36 @@ void handle_syscall(void) {
             }
         }
         return;
-    }
 
-    if (id == SYS_KILL) {
+    case SYS_KILL:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         arg2 = proc_kill(arg1);
         noc_dst_core = pid;
         sys_reply(arg2, 0);
         return;
-    }
 
-    if (id == SYS_CLOSE) {
+    case SYS_CLOSE:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         stdio_close_fd(arg1);
         sys_reply(ERR_OK, 0);
         return;
-    }
 
-    if (id == SYS_UPTIME) {
+    case SYS_UPTIME:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         sys_reply(ERR_OK, os_uptime_secs());
         return;
-    }
 
-    if (id == SYS_SLEEP_MS) {
+    case SYS_SLEEP_MS:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         os_sleep_ms(arg1);
         sys_reply(ERR_OK, 0);
         return;
-    }
 
-    if (id == SYS_CON_MODE) {
+    case SYS_CON_MODE:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         if (arg1 == 0xFFFF) {
@@ -231,16 +244,14 @@ void handle_syscall(void) {
             }
         }
         return;
-    }
 
-    if (id == SYS_UI_POLL) {
+    case SYS_UI_POLL:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         sys_reply(ERR_OK, thins_ui_poll_count());
         return;
-    }
 
-    if (id == SYS_DUP2) {
+    case SYS_DUP2:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         if (arg1 == 0xFFFE) {
@@ -286,9 +297,8 @@ void handle_syscall(void) {
             sys_reply(ERR_IO, 0);
         }
         return;
-    }
 
-    if (id == SYS_PIPE) {
+    case SYS_PIPE:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         arg1 = pipe_alloc();
@@ -298,9 +308,8 @@ void handle_syscall(void) {
             sys_reply(ERR_OK, ((STDIO_PIPE_WR_BASE | arg1) << 8) | (STDIO_PIPE_RD_BASE | arg1));
         }
         return;
-    }
 
-    if (id == SYS_REBOOT) {
+    case SYS_REBOOT:
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         con_redir_end();
@@ -322,17 +331,25 @@ void handle_syscall(void) {
             JMP     R0
         }
         return;
-    }
 
-    if (id == SYS_WRITE_CON) {
+    case SYS_NET_CLOSE:
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        if (thins_net_close(arg1) == 0) {
+            sys_reply(ERR_OK, 0);
+        } else {
+            sys_reply(ERR_IO, thins_last_status);
+        }
+        return;
+
+    case SYS_WRITE_CON:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply(stdio_proc_puts(pid, sys_buf), wlen);
         return;
-    }
 
-    if (id == SYS_SPAWN) {
+    case SYS_SPAWN:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -371,9 +388,8 @@ void handle_syscall(void) {
             sys_reply(ERR_OK, arg2);
         }
         return;
-    }
 
-    if (id == SYS_OPEN) {
+    case SYS_OPEN:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -390,21 +406,11 @@ void handle_syscall(void) {
             sys_reply(ERR_OK, fd);
         }
         return;
-    }
 
-    if (id == SYS_WRITE) {
+    case SYS_WRITE:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
-        i = wlen;
-        if (i > SYS_BUF_WORDS) {
-            i = SYS_BUF_WORDS;
-        }
-        if (i > 0) {
-            noc_rx_block(sys_buf, i);
-        }
-        if (wlen > i) {
-            drain_fifo(wlen - i);
-        }
+        i = read_fifo_buf(wlen);
         fd   = extra & 0x000F;
         arg2 = extra >> 4;
         if (arg2 == 0 || arg2 > (wlen << 1)) {
@@ -420,9 +426,8 @@ void handle_syscall(void) {
             sys_reply(ERR_OK, arg1);
         }
         return;
-    }
 
-    if (id == SYS_OPENDIR) {
+    case SYS_OPENDIR:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -433,33 +438,29 @@ void handle_syscall(void) {
             sys_reply(ERR_OK, fd);
         }
         return;
-    }
 
-    if (id == SYS_UNLINK) {
+    case SYS_UNLINK:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_unlink(sys_buf));
         return;
-    }
 
-    if (id == SYS_MKDIR) {
+    case SYS_MKDIR:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_mkdir(sys_buf));
         return;
-    }
 
-    if (id == SYS_RMDIR) {
+    case SYS_RMDIR:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_rmdir(sys_buf));
         return;
-    }
 
-    if (id == SYS_CHDIR) {
+    case SYS_CHDIR:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -469,9 +470,8 @@ void handle_syscall(void) {
         }
         sys_reply_err(arg2);
         return;
-    }
 
-    if (id == SYS_RENAME) {
+    case SYS_RENAME:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -510,9 +510,8 @@ void handle_syscall(void) {
         setbyte(&sys_buf[32], 63, 0);
         sys_reply_err(vfs_rename(sys_buf, &sys_buf[32]));
         return;
-    }
 
-    if (id == SYS_STAT_PATH) {
+    case SYS_STAT_PATH:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
@@ -527,30 +526,54 @@ void handle_syscall(void) {
             sys_reply(ERR_IO, arg2);
         }
         return;
-    }
 
-    if (id == SYS_UI_SEND) {
+    case SYS_UI_SEND:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
-        i = wlen;
-        if (i > SYS_BUF_WORDS) {
-            i = SYS_BUF_WORDS;
-        }
-        if (i > 0) {
-            noc_rx_block(sys_buf, i);
-        }
-        if (wlen > i) {
-            drain_fifo(wlen - i);
-        }
+        i = read_fifo_buf(wlen);
         if (thins_ui_send(extra & 0x00FF, extra >> 8, sys_buf, i) == 0) {
             sys_reply(ERR_OK, thins_last_status);
         } else {
             sys_reply(ERR_IO, thins_last_status);
         }
         return;
-    }
 
-    if (id == SYS_READ) {
+    case SYS_NET_OPEN:
+        // Buffer layout: sys_buf[0]=proto (1=TCP,2=UDP), sys_buf[1]=port, sys_buf[2..]=host bytes; extra=host_len
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+        i = read_fifo_buf(wlen);
+        if (i < 3) {
+            sys_reply(ERR_IO, 1);
+            return;
+        }
+        fd = thins_net_open(pid, sys_buf[0], sys_buf[1], &sys_buf[2], extra);
+        if (fd == 0xFFFF) {
+            sys_reply(ERR_IO, thins_last_status);
+        } else {
+            sys_reply(ERR_OK, fd);
+        }
+        return;
+
+    case SYS_NET_WRITE:
+        // extra = (byte_len << 4) | (sock_id & 0x0F)
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+        i = read_fifo_buf(wlen);
+        fd   = extra & 0x000F;
+        arg2 = extra >> 4;
+        if (arg2 > (i << 1)) {
+            arg2 = i << 1;
+        }
+        arg1 = thins_net_write(fd, sys_buf, arg2);
+        if (arg1 == 0xFFFF) {
+            sys_reply(ERR_IO, thins_last_status);
+        } else {
+            sys_reply(ERR_OK, arg1);
+        }
+        return;
+
+    case SYS_READ:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (wlen > SYS_BUF_WORDS) {
@@ -565,9 +588,8 @@ void handle_syscall(void) {
             noc_tx_block(sys_buf, arg2);
         }
         return;
-    }
 
-    if (id == SYS_READDIR) {
+    case SYS_READDIR:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (vfs_readdir(extra, &sys_ent) != 0) {
@@ -580,9 +602,8 @@ void handle_syscall(void) {
             noc_tx_block(sys_ent.name, 8);
         }
         return;
-    }
 
-    if (id == SYS_PS) {
+    case SYS_PS:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (extra >= num_cores) {
@@ -594,9 +615,8 @@ void handle_syscall(void) {
             noc_tx_block(procs[extra].name, 8);
         }
         return;
-    }
 
-    if (id == SYS_GETARGS) {
+    case SYS_GETARGS:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (pid >= MAX_CORES || wlen == 0) {
@@ -627,9 +647,8 @@ void handle_syscall(void) {
             extra++;
         }
         return;
-    }
 
-    if (id == SYS_STAT_GET) {
+    case SYS_STAT_GET:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (pid >= MAX_CORES) {
@@ -642,9 +661,8 @@ void handle_syscall(void) {
         noc_tx_word(stat_cache[pid].size_hi);
         noc_tx_block(stat_cache[pid].name, 8);
         return;
-    }
 
-    if (id == SYS_GETCWD) {
+    case SYS_GETCWD:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (wlen == 0) {
@@ -670,9 +688,8 @@ void handle_syscall(void) {
         sys_reply(ERR_OK, i);
         noc_tx_block(sys_buf, i);
         return;
-    }
 
-    if (id == SYS_TIME) {
+    case SYS_TIME:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (wlen > 6) {
@@ -691,9 +708,8 @@ void handle_syscall(void) {
         }
         noc_tx_block(sys_buf, wlen);
         return;
-    }
 
-    if (id == SYS_UI_RECV) {
+    case SYS_UI_RECV:
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (wlen > UI_EVT_WORDS) {
@@ -707,11 +723,34 @@ void handle_syscall(void) {
             noc_tx_block(sys_buf, arg1);
         }
         return;
-    }
 
-    // Unknown syscall: drain payload and return error
-    drain_fifo(len);
-    sys_reply(ERR_UNKNOWN, 0);
+    case SYS_NET_READ:
+        // extra = sock_id, wlen = max_bytes (1..256). Replies [ERR_OK, 1+nw] + [nbytes, data...],
+        // [ERR_EMPTY, 0] on WouldBlock, [ERR_EOF, 0] on TCP EOF, or [ERR_IO, thins_last_status].
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+        arg1 = thins_net_read(extra, &sys_buf[1], wlen);
+        if (arg1 == 0xFFFF) {
+            sys_reply(ERR_IO, 0);
+        } else if (arg1 == 0) {
+            if (thins_net_last_eof != 0) {
+                sys_reply(ERR_EOF, 0);
+            } else {
+                sys_reply(ERR_EMPTY, 0);
+            }
+        } else {
+            sys_buf[0] = arg1;
+            arg2 = 1 + ((arg1 + 1) >> 1);
+            sys_reply(ERR_OK, arg2);
+            noc_tx_block(sys_buf, arg2);
+        }
+        return;
+
+    default:
+        // Unknown syscall: drain payload and return error
+        drain_fifo(len);
+        sys_reply(ERR_UNKNOWN, 0);
+    }
 }
 
 // Arbitrate next pending worker doorbell round-robin, send "GO" grant, and dispatch

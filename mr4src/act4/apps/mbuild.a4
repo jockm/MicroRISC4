@@ -365,6 +365,7 @@ void db_save(void) {
     u16 i   = 0;
     u16 hx[4];
     u16 len = 0;
+    u16 wr  = 0;
 
     if (sys_open("MBUILD.DB", O_WRONLY, &fd) != 0) {
         return;
@@ -380,7 +381,7 @@ void db_save(void) {
         str_cat(line_buf, hx, 120);
         str_cat(line_buf, "\n", 120);
         len = str_len(line_buf);
-        sys_write(fd, line_buf, len);
+        sys_write(fd, line_buf, len, &wr);
         i++;
     }
     sys_close(fd);

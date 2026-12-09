@@ -19,12 +19,14 @@ import "os_vfs_thin.a4";
 import "os_stdio.a4";
 import "os_proc.a4";
 import "os_shell.a4";
+import "os_script.a4";
 import "os_syscall.a4";
 
 void main(void) {
     proc_init();
     thins_init();
     stdio_init();
+    script_init();
     proc_cwd_init_all();
 
     uart_puts("\r\nMicroRISC4 OS v0.1-Thin (Core 0)\r\n");

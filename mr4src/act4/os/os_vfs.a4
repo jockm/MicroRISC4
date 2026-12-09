@@ -13,7 +13,8 @@ u16 vfs_cwd_is_net = 0;                     // Active Core/Syscall CWD backend (
 u16 vfs_proc_cwd_hi[VFS_MAX_CORES];
 u16 vfs_proc_cwd_lo[VFS_MAX_CORES];
 u16 vfs_proc_cwd_net[VFS_MAX_CORES];
-u16 vfs_proc_net_rel[VFS_MAX_CORES * 16];   // 32-byte packed ThinServer relative CWD per core
+const u16 VFS_NET_REL_W = 10;               // 20-byte packed ThinServer relative CWD per core
+u16 vfs_proc_net_rel[VFS_MAX_CORES * VFS_NET_REL_W];
 
 // Return 1 if `p` is "/NET" or starts with "/NET/" (case-insensitive).
 u16 vfs_has_net_prefix(u16 *p) {
@@ -137,7 +138,7 @@ void vfs_cwd_init_all(void) {
         vfs_proc_cwd_hi[i]  = root_clus_hi;
         vfs_proc_cwd_lo[i]  = root_clus_lo;
         vfs_proc_cwd_net[i] = 0;
-        base = i * 16;
+        base = i * VFS_NET_REL_W;
         setbyte(&vfs_proc_net_rel[base], 0, 46);
         setbyte(&vfs_proc_net_rel[base], 1, 0);
         i++;
@@ -151,8 +152,8 @@ void vfs_use_cwd(u16 pid) {
     u16 base = 0;
     if (pid < VFS_MAX_CORES) {
         vfs_cwd_is_net = vfs_proc_cwd_net[pid];
-        base = pid * 16;
-        str_copy(thins_cwd_rel, &vfs_proc_net_rel[base], 32);
+        base = pid * VFS_NET_REL_W;
+        str_copy(thins_cwd_rel, &vfs_proc_net_rel[base], VFS_NET_REL_W << 1);
         if (vfs_proc_cwd_hi[pid] != 0 || vfs_proc_cwd_lo[pid] >= 2) {
             cwd_clus_hi = vfs_proc_cwd_hi[pid];
             cwd_clus_lo = vfs_proc_cwd_lo[pid];
@@ -173,8 +174,8 @@ void vfs_save_cwd(u16 pid) {
         vfs_proc_cwd_hi[pid]  = cwd_clus_hi;
         vfs_proc_cwd_lo[pid]  = cwd_clus_lo;
         vfs_proc_cwd_net[pid] = vfs_cwd_is_net;
-        base = pid * 16;
-        str_copy(&vfs_proc_net_rel[base], thins_cwd_rel, 32);
+        base = pid * VFS_NET_REL_W;
+        str_copy(&vfs_proc_net_rel[base], thins_cwd_rel, VFS_NET_REL_W << 1);
     }
 }
 
@@ -188,9 +189,9 @@ void vfs_inherit_cwd(u16 parent_pid, u16 child_pid) {
         vfs_proc_cwd_hi[child_pid]  = vfs_proc_cwd_hi[parent_pid];
         vfs_proc_cwd_lo[child_pid]  = vfs_proc_cwd_lo[parent_pid];
         vfs_proc_cwd_net[child_pid] = vfs_proc_cwd_net[parent_pid];
-        pb = parent_pid * 16;
-        cb = child_pid * 16;
-        str_copy(&vfs_proc_net_rel[cb], &vfs_proc_net_rel[pb], 32);
+        pb = parent_pid * VFS_NET_REL_W;
+        cb = child_pid * VFS_NET_REL_W;
+        str_copy(&vfs_proc_net_rel[cb], &vfs_proc_net_rel[pb], VFS_NET_REL_W << 1);
     }
 }
 
@@ -200,7 +201,7 @@ void vfs_reset_cwd(u16 pid) {
         vfs_proc_cwd_hi[pid]  = root_clus_hi;
         vfs_proc_cwd_lo[pid]  = root_clus_lo;
         vfs_proc_cwd_net[pid] = 0;
-        base = pid * 16;
+        base = pid * VFS_NET_REL_W;
         setbyte(&vfs_proc_net_rel[base], 0, 46);
         setbyte(&vfs_proc_net_rel[base], 1, 0);
     }

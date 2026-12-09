@@ -18,7 +18,7 @@ const u16 PIPE_CAP           = 64;          // Power-of-2 bytes per kernel pipe
 const u16 PIPE_MASK          = PIPE_CAP - 1;
 const u16 PIPE_WORDS         = PIPE_CAP >> 1;
 
-const u16 STDIN_CACHE_BYTES  = 16;          // Buffered file-stdin prefetch per worker
+const u16 STDIN_CACHE_BYTES  = 8;           // Buffered file-stdin prefetch per worker
 const u16 STDIN_CACHE_WORDS  = STDIN_CACHE_BYTES >> 1;
 
 // Kernel ring-buffer pipe table (PIPE_MAX defined per kernel: 4 ULX3S, 2 Colorlight)

@@ -32,8 +32,7 @@ u16 sh_arg_idx  = 0;    // Byte offset in sh_line where first arg starts
 u16 sh_rest_idx = 0;    // Byte offset in sh_line after first arg
 DirEntry sh_ent;
 
-u16 sh_script_fd = 0xFFFF;  // Active FAT32 FD for do/@ script (0xFFFF = idle)
-u16 sh_sc_buf[LINE_WORDS];  // 64-byte read-ahead buffer for script runner
+u16 sh_script_fd = 0xFFFF;  // Active .DO script flag (0xFFFF = idle, 1 = active)
 u16 sh_script_args[LINE_WORDS];
 u16 sh_sc_expand[LINE_WORDS];
 u16 sh_sc_pos    = 0;
@@ -685,12 +684,12 @@ u16 shell_resolve_exec_path(u16 *name, u16 *out) {
 }
 
 void shell_script_close(void) {
-    if (sh_script_fd != 0xFFFF) {
-        vfs_close(sh_script_fd);
-        sh_script_fd = 0xFFFF;
-    }
+    sh_script_fd = 0xFFFF;
     sh_sc_pos = 0;
     sh_sc_len = 0;
+    sh_sc_total = 0;
+    sh_if_sp = 0;
+    sh_wh_sp = 0;
     setbyte(sh_script_args, 0, 0);
 }
 
@@ -749,6 +748,7 @@ u16 shell_resolve_script_path(u16 *name, u16 *out) {
 
 void shell_cmd_do(u16 *path_arg, u16 arg_off) {
     u16 sc_path[16];
+    u16 fd = 0xFFFF;
     u16 i  = 0;
     u16 ch = 0;
 
@@ -765,8 +765,8 @@ void shell_cmd_do(u16 *path_arg, u16 arg_off) {
         return;
     }
     shell_resolve_script_path(path_arg, sc_path);
-    sh_script_fd = vfs_open(0, sc_path);
-    if (sh_script_fd == 0xFFFF) {
+    fd = vfs_open(0, sc_path);
+    if (fd == 0xFFFF) {
         uart_puts("Script not found: ");
         uart_puts(path_arg);
         uart_nl();
@@ -782,8 +782,8 @@ void shell_cmd_do(u16 *path_arg, u16 arg_off) {
         i++;
     }
     setbyte(sh_script_args, i, 0);
-    sh_sc_pos = 0;
-    sh_sc_len = 0;
+    script_load_do_file(fd);
+    sh_script_fd = 1;
 }
 
 void shell_cmd_run(u16 foreground, u16 arg_off) {
@@ -1094,7 +1094,7 @@ void shell_exec_simple(void) {
     }
 
     if (str_eq(sh_cmd, "help") == 1) {
-        uart_puts("Commands: ps, ! <file> [args], run/& <file> [args], do/@ <file> [args] ($1, $2, ...), fg [--fgoutput] <pid>, bg <pid>, kill <pid>, pwd, cd [dir], ls [-l] [dir], mkdir <dir>, rmdir <dir>, cat <file>, stat <path>, write/append <file> <text>, cp/mv <src> <dst>, rm <file>, df, date, time <cmd>, console [local|remote|status], thinsrv [connect|ping|status], echo <text>, clear\r\n");
+        uart_puts("Cmds: ps !/&/run do/@ fg bg kill pwd cd ls[-l] mkdir rmdir cat stat write/append cp/mv rm df date time console thinsrv set/unset expr [] if/else/endif while/endwhile echo clear\r\n");
     } else if (str_eq(sh_cmd, "do") == 1) {
         shell_cmd_do(sh_arg, sh_rest_idx);
     } else if (str_eq(sh_cmd, "ps") == 1) {
@@ -1149,6 +1149,14 @@ void shell_exec_simple(void) {
         shell_cmd_time();
     } else if (str_eq(sh_cmd, "console") == 1) {
         shell_cmd_console();
+    } else if (str_eq(sh_cmd, "set") == 1) {
+        shell_cmd_set();
+    } else if (str_eq(sh_cmd, "unset") == 1) {
+        shell_cmd_unset();
+    } else if (str_eq(sh_cmd, "expr") == 1) {
+        shell_cmd_expr();
+    } else if (str_eq(sh_cmd, "[") == 1 || str_eq(sh_cmd, "test") == 1) {
+        shell_cmd_test();
     } else if (str_eq(sh_cmd, "echo") == 1) {
         shell_cmd_echo();
     } else if (str_eq(sh_cmd, "clear") == 1) {
@@ -1166,11 +1174,34 @@ void shell_exec_simple(void) {
 
 // Return 1 if command token `cmd` is a Core 0 shell built-in eligible for redirection/stage 0.
 u16 shell_is_builtin(u16 *cmd) {
-    if (str_eq(cmd, "ls") == 1 || str_eq(cmd, "ps") == 1 || str_eq(cmd, "cat") == 1 ||
-        str_eq(cmd, "echo") == 1 || str_eq(cmd, "pwd") == 1 || str_eq(cmd, "stat") == 1 ||
-        str_eq(cmd, "df") == 1 || str_eq(cmd, "date") == 1 || str_eq(cmd, "help") == 1 ||
-        str_eq(cmd, "thinsrv") == 1 || str_eq(cmd, "console") == 1) {
-        return 1;
+    u16 *lst = "ls ps cat echo pwd stat df date help thinsrv console set expr";
+    u16 i    = 0;
+    u16 j    = 0;
+    u16 c    = 0;
+
+    while (true) {
+        j = 0;
+        while (true) {
+            c = getbyte(lst, i + j);
+            if (c == 0 || c == 32) {
+                if (getbyte(cmd, j) == 0 && j > 0) {
+                    return 1;
+                }
+                break;
+            }
+            if (getbyte(cmd, j) != c) {
+                while (getbyte(lst, i + j) != 0 && getbyte(lst, i + j) != 32) {
+                    j++;
+                }
+                break;
+            }
+            j++;
+        }
+        i = i + j;
+        if (getbyte(lst, i) == 0) {
+            return 0;
+        }
+        i++;
     }
     return 0;
 }
@@ -1886,61 +1917,6 @@ void shell_hist_load(u16 nav_back) {
     shell_redraw_line(&sh_hist[slot * LINE_WORDS]);
 }
 
-u16 shell_script_getc(void) {
-    u16 ch = 0;
-    if (sh_sc_pos >= sh_sc_len) {
-        sh_sc_len = vfs_read_bytes(sh_script_fd, sh_sc_buf, LINE_MAX);
-        sh_sc_pos = 0;
-        if (sh_sc_len == 0) {
-            return 0xFFFF;
-        }
-    }
-    ch = getbyte(sh_sc_buf, sh_sc_pos);
-    sh_sc_pos++;
-    return ch;
-}
-
-// Read next non-empty, non-comment command line from active script into sh_line.
-// Returns 1 if a command line is ready, 0 on EOF.
-u16 shell_script_read_line(void) {
-    u16 ch = 0;
-    u16 i  = 0;
-
-    while (true) {
-        sh_len = 0;
-        while (true) {
-            ch = shell_script_getc();
-            if (ch == 0xFFFF || ch == 10) {
-                break;
-            }
-            if (ch == 13) {
-                continue;
-            }
-            if (sh_len < (LINE_MAX - 1)) {
-                setbyte(sh_line, sh_len, ch);
-                sh_len++;
-            }
-        }
-        setbyte(sh_line, sh_len, 0);
-        if (sh_len == 0 && ch == 0xFFFF) {
-            return 0;
-        }
-        // Skip leading whitespace and ignore empty or '#' comment lines
-        i = 0;
-        while (i < sh_len) {
-            ch = getbyte(sh_line, i);
-            if (ch != 32 && ch != 9) {
-                break;
-            }
-            i++;
-        }
-        if (i < sh_len && getbyte(sh_line, i) != 35) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 u16 shell_script_append_char(u16 ch) {
     if (sh_sc_expand_len >= (LINE_MAX - 1)) {
         return 0;
@@ -1980,87 +1956,9 @@ u16 shell_script_append_arg(u16 arg_num) {
     return 1;
 }
 
-u16 shell_script_expand_line(void) {
-    u16 i = 0;
-    u16 ch = 0;
-    u16 next = 0;
-    u16 arg_num = 0;
-    u16 digit_start = 0;
-    u16 digit = 0;
-
-    sh_sc_expand_len = 0;
-    while (true) {
-        ch = getbyte(sh_line, i);
-        if (ch == 0) {
-            break;
-        }
-        next = getbyte(sh_line, i + 1);
-        if (ch == 36 && next >= 48 && next <= 57) {
-            i++;
-            digit_start = i;
-            arg_num = 0;
-            while (true) {
-                digit = getbyte(sh_line, i);
-                if (digit < 48 || digit > 57) {
-                    break;
-                }
-                if (arg_num < 64) {
-                    arg_num = (arg_num * 10) + digit - 48;
-                    if (arg_num > 63) {
-                        arg_num = 64;
-                    }
-                }
-                i++;
-            }
-            if (arg_num == 0) {
-                if (shell_script_append_char(36) == 0) {
-                    return 0;
-                }
-                while (digit_start < i) {
-                    if (shell_script_append_char(getbyte(sh_line, digit_start)) == 0) {
-                        return 0;
-                    }
-                    digit_start++;
-                }
-            } else if (shell_script_append_arg(arg_num) == 0) {
-                return 0;
-            }
-            continue;
-        }
-        if (shell_script_append_char(ch) == 0) {
-            return 0;
-        }
-        i++;
-    }
-    setbyte(sh_sc_expand, sh_sc_expand_len, 0);
-    i = 0;
-    while (i < sh_sc_expand_len) {
-        setbyte(sh_line, i, getbyte(sh_sc_expand, i));
-        i++;
-    }
-    setbyte(sh_line, i, 0);
-    sh_len = sh_sc_expand_len;
-    return 1;
-}
-
-// Execute one pending command from an active script whenever no fg worker is running.
+// Execute one pending command from an active .DO script / block whenever no fg worker is running.
 void shell_script_step(void) {
-    if (sh_script_fd == 0xFFFF || fg_pid != 0) {
-        return;
-    }
-    if (shell_script_read_line() == 0) {
-        shell_script_close();
-        sh_len = 0;
-        shell_prompt();
-        return;
-    }
-    if (shell_script_expand_line() == 0) {
-        uart_puts("Script expansion too long\r\n");
-        sh_len = 0;
-        return;
-    }
-    shell_exec();
-    sh_len = 0;
+    script_step_engine();
 }
 
 void shell_poll(void) {
@@ -2139,14 +2037,33 @@ void shell_poll(void) {
         return;
     }
 
+    if (ch == 3 && sh_rec_depth > 0) {
+        sh_rec_depth = 0;
+        sh_sc_total  = 0;
+        sh_len       = 0;
+        uart_puts("\r\n^C Block cancelled\r\n");
+        shell_prompt();
+        return;
+    }
+
     if (ch == 13 || ch == 10) {
         setbyte(sh_line, sh_len, 0);
-        shell_hist_push();
+        if (sh_rec_depth == 0) {
+            shell_hist_push();
+        }
         uart_nl();
-        shell_exec();
-        sh_len = 0;
-        if (fg_pid == 0 && sh_script_fd == 0xFFFF) {
-            shell_prompt();
+        if (script_handle_interactive_line() == 0) {
+            if (shell_expand_vars() != 0) {
+                shell_exec();
+            } else {
+                uart_puts("Line expansion too long\r\n");
+            }
+            sh_len = 0;
+            if (fg_pid == 0 && sh_script_fd == 0xFFFF && sh_rec_depth == 0) {
+                shell_prompt();
+            }
+        } else {
+            sh_len = 0;
         }
     } else if (ch == 8 || ch == 127) {
         sh_hist_nav = 0;

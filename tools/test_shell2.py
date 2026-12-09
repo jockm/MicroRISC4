@@ -65,9 +65,11 @@ def compile_prg(src_code: str, out_prg: Path) -> None:
     )
 
 
-def assert_no_pipe_leaks(h: ThinServerSimHarness, pipe_max: int = 4) -> None:
+def assert_no_pipe_leaks(h: ThinServerSimHarness, pipe_max: int | None = None) -> None:
     rd_addr = h.sim.sym_to_addr["_pipe_rd_open"]
     wr_addr = h.sim.sym_to_addr["_pipe_wr_open"]
+    if pipe_max is None:
+        pipe_max = wr_addr - rd_addr
     for i in range(pipe_max):
         assert h.sim.mem[rd_addr + i] == 0, f"Leaked pipe_rd_open[{i}]"
         assert h.sim.mem[wr_addr + i] == 0, f"Leaked pipe_wr_open[{i}]"
@@ -276,7 +278,7 @@ void main(void) {
             assert "ThinServer connected" in out
             out = h.run_cmd("!T1PIPE", expect_prompt="mr4:/> ", max_steps=20_000_000)
             assert "PIPE3_OK:BYTES=240:LINES=24:FIRST=H" in out, f"Unexpected 3-core pipe output:\n{out}"
-            assert_no_pipe_leaks(h, pipe_max=4)
+            assert_no_pipe_leaks(h)
             assert not h.bad_writes
         finally:
             h.close()
@@ -571,7 +573,7 @@ def test_t2_concurrent_pipelines() -> None:
             out_err = h.run_cmd("! CAT DATA.TXT | & WC", expect_prompt="mr4:/WORK> ")
             assert "cannot mix '&'" in out_err, f"Expected syntax rejection:\n{out_err}"
 
-            assert_no_pipe_leaks(h, pipe_max=4)
+            assert_no_pipe_leaks(h)
             assert not h.bad_writes
         finally:
             h.close()
@@ -617,7 +619,235 @@ def test_t2_single_worker_tempfile_fallback() -> None:
             assert "WC:2/16" in out, f"Unexpected 1-worker fallback console output:\n{out}"
             assert not (root / "__P0.TMP").exists()
             assert not (root / "__P1.TMP").exists()
-            assert_no_pipe_leaks(h, pipe_max=2)
+            assert_no_pipe_leaks(h)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test T.3a: Shell Variables, Expansion ($NAME/${NAME}/$?), expr & [ ... ]
+# ------------------------------------------------------------------------------
+def test_t3_vars_expr_and_test() -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        (root / "WORK" / "SUB").mkdir()
+        (root / "WORK" / "NOTE.TXT").write_text("hi\n", encoding="utf-8")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=2)
+        try:
+            h.step_until("mr4:/> ")
+            out = h.run_cmd("thinsrv connect", expect_prompt="mr4:/> ")
+            assert "ThinServer connected" in out
+            h.run_cmd("cd /WORK", expect_prompt="mr4:/WORK> ")
+
+            # set / $NAME / ${NAME} / set listing / unset
+            h.run_cmd("set FOO=micro", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set MSG = hello", expect_prompt="mr4:/WORK> ")
+            out = h.run_cmd("echo $FOO ${FOO}_risc4 $MSG", expect_prompt="mr4:/WORK> ")
+            assert "micro micro_risc4 hello" in out, f"Unexpected var expansion:\n{out}"
+
+            out = h.run_cmd("set", expect_prompt="mr4:/WORK> ")
+            assert "FOO=micro" in out and "MSG=hello" in out, f"Unexpected set listing:\n{out}"
+
+            h.run_cmd("unset MSG", expect_prompt="mr4:/WORK> ")
+            out = h.run_cmd("echo A${MSG}B", expect_prompt="mr4:/WORK> ")
+            assert "AB" in out, f"Unset variable still expanded:\n{out}"
+
+            # Arithmetic: set N = A OP B, set X=expr ..., signed negatives, expr
+            h.run_cmd("set N = 10", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set N = $N + 5", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set NEG = 3 - 10", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set PROD = $NEG * 2", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set QUOT = $PROD / 4", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set REM = $PROD % 4", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("set ANS=expr 6 * 7", expect_prompt="mr4:/WORK> ")
+            out = h.run_cmd(
+                "echo $N,$NEG,$PROD,$QUOT,$REM,$ANS",
+                expect_prompt="mr4:/WORK> ",
+            )
+            assert "15,-7,-14,-3,-2,42" in out, f"Arithmetic mismatch:\n{out}"
+
+            out = h.run_cmd("expr 10 == 10", expect_prompt="mr4:/WORK> ")
+            assert "\n1\r\n" in out or "1\r\n" in out
+            out = h.run_cmd("echo $?", expect_prompt="mr4:/WORK> ")
+            assert "\n0\r\n" in out or "\r\n0\r\n" in out
+
+            # [ ... ] condition tests & $? status
+            checks = [
+                ("[ -e NOTE.TXT ]", "0"),
+                ("[ -f NOTE.TXT ]", "0"),
+                ("[ -d NOTE.TXT ]", "1"),
+                ("[ -d SUB ]", "0"),
+                ("[ -f SUB ]", "1"),
+                ("[ ! -e MISSING.TXT ]", "0"),
+                ("[ -z $UNSET_VAR ]", "0"),
+                ("[ -n $UNSET_VAR ]", "1"),
+                ('[ -z "" ]', "0"),
+                ("[ -n $FOO ]", "0"),
+                ("[ $FOO == micro ]", "0"),
+                ("[ $FOO != other ]", "0"),
+                ("[ $NEG -lt 0 ]", "0"),
+                ("[ $NEG -gt 0 ]", "1"),
+                ("[ $N -ge 15 ]", "0"),
+                ("[ $N -le 14 ]", "1"),
+                ("[ $ANS -eq 42 ]", "0"),
+                ("[ $ANS -ne 42 ]", "1"),
+            ]
+            for cond, want in checks:
+                h.run_cmd(cond, expect_prompt="mr4:/WORK> ")
+                out = h.run_cmd("echo ST=$?", expect_prompt="mr4:/WORK> ")
+                assert f"ST={want}" in out, f"Condition {cond!r} expected ST={want}, got:\n{out}"
+
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test T.3b: .DO Script Control Flow (if/else/endif, while/endwhile, break/continue, $?)
+# ------------------------------------------------------------------------------
+def test_t3_do_script_control_flow() -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists()
+
+    exitcode_src = """
+import "sys.a4";
+u16 abuf[16];
+void main(void) {
+    u16 i = 0;
+    u16 v = 0;
+    u16 ch = 0;
+    abuf[0] = 0;
+    sys_getargs(abuf, 16);
+    while (true) {
+        ch = getbyte(abuf, i);
+        if (ch < 48 || ch > 57) { break; }
+        v = (v * 10) + (ch - 48);
+        i++;
+    }
+    sys_exit(v);
+}
+"""
+    do_script = """# Track T.3 control-flow regression script
+set TAG=$1
+set LIM=$2
+if [ $TAG == alpha ]
+  echo BRANCH_THEN
+  if [ $LIM -gt 3 ]
+    echo NESTED_GT3
+  else
+    echo NESTED_ELSE_BAD
+  endif
+else
+  echo BRANCH_ELSE_BAD
+endif
+
+if [ $TAG == beta ]
+  echo BAD_BETA
+else
+  echo ELSE_TAKEN
+endif
+
+!EXITC 7
+if [ $? -eq 7 ]
+  echo EXIT_SEVEN_OK
+else
+  echo EXIT_SEVEN_FAIL
+endif
+
+set I = 0
+while [ $I -lt $LIM ]
+  set I = $I + 1
+  if [ $I -eq 2 ]
+    continue
+  endif
+  echo LOOP_$I >> LOOP.TXT
+  if [ $I -eq 4 ]
+    break
+  endif
+endwhile
+echo DONE_I=$I
+"""
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        compile_prg(exitcode_src, root / "BIN" / "EXITC.PRG")
+        (root / "WORK" / "FLOW.DO").write_text(do_script, encoding="utf-8")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=2)
+        try:
+            h.step_until("mr4:/> ")
+            out = h.run_cmd("thinsrv connect", expect_prompt="mr4:/> ")
+            assert "ThinServer connected" in out
+            h.run_cmd("cd /WORK", expect_prompt="mr4:/WORK> ")
+
+            out = h.run_cmd("@FLOW.DO alpha 6", expect_prompt="mr4:/WORK> ", max_steps=20_000_000)
+            assert "BRANCH_THEN" in out, f"Missing BRANCH_THEN:\n{out}"
+            assert "NESTED_GT3" in out, f"Missing NESTED_GT3:\n{out}"
+            assert "ELSE_TAKEN" in out, f"Missing ELSE_TAKEN:\n{out}"
+            assert "EXIT_SEVEN_OK" in out, f"Missing EXIT_SEVEN_OK:\n{out}"
+            assert "DONE_I=4" in out, f"Expected break at I=4:\n{out}"
+            assert "BAD" not in out and "FAIL" not in out, f"Unexpected branch taken:\n{out}"
+
+            loop_lines = [
+                ln.strip()
+                for ln in (root / "WORK" / "LOOP.TXT").read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
+            # I=1 (written), I=2 (continue skipped), I=3 (written), I=4 (written, then break!)
+            assert loop_lines == ["LOOP_1", "LOOP_3", "LOOP_4"], f"Bad LOOP.TXT: {loop_lines!r}"
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test T.3c: Interactive Multi-Line if/endif, while/endwhile & Ctrl-C Cancel
+# ------------------------------------------------------------------------------
+def test_t3_interactive_blocks() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=2)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # 1. Interactive multi-line if / else / endif
+            h.run_cmd("set X=ok", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("if [ $X == ok ]", expect_prompt="> ")
+            h.run_cmd("echo INTER_IF_OK", expect_prompt="> ")
+            h.run_cmd("else", expect_prompt="> ")
+            h.run_cmd("echo INTER_IF_BAD", expect_prompt="> ")
+            out = h.run_cmd("endif", expect_prompt="mr4:/WORK> ")
+            assert "INTER_IF_OK" in out and "INTER_IF_BAD" not in out, f"Interactive if failed:\n{out}"
+
+            # 2. Interactive multi-line while / endwhile
+            h.run_cmd("set K = 1", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("while [ $K -le 3 ]", expect_prompt="> ")
+            h.run_cmd("echo CNT=$K", expect_prompt="> ")
+            h.run_cmd("set K = $K + 1", expect_prompt="> ")
+            out = h.run_cmd("endwhile", expect_prompt="mr4:/WORK> ")
+            assert "CNT=1" in out and "CNT=2" in out and "CNT=3" in out, f"Interactive while failed:\n{out}"
+
+            # 3. Ctrl-C cancels a partially entered block cleanly
+            h.run_cmd("if [ 1 -eq 1 ]", expect_prompt="> ")
+            h.send_keys("\x03")
+            out = h.step_until("mr4:/WORK> ")
+            assert "Block cancelled" in out, f"Ctrl-C cancel failed:\n{out}"
+
             assert not h.bad_writes
         finally:
             h.close()
@@ -630,7 +860,12 @@ def main() -> int:
         default="/tmp/mr4_sd.img",
         help="Path to FAT32 SD image",
     )
-    _args = ap.parse_args()
+    ap.add_argument(
+        "--filter",
+        default="",
+        help="Only run tests whose name contains this substring",
+    )
+    args = ap.parse_args()
 
     tests = [
         ("t1_file_stdio_dup2", test_t1_file_stdio_dup2),
@@ -639,7 +874,12 @@ def main() -> int:
         ("t2_shell_redirection", test_t2_shell_redirection),
         ("t2_concurrent_pipelines", test_t2_concurrent_pipelines),
         ("t2_single_worker_tempfile_fallback", test_t2_single_worker_tempfile_fallback),
+        ("t3_vars_expr_and_test", test_t3_vars_expr_and_test),
+        ("t3_do_script_control_flow", test_t3_do_script_control_flow),
+        ("t3_interactive_blocks", test_t3_interactive_blocks),
     ]
+    if args.filter:
+        tests = [(n, fn) for (n, fn) in tests if args.filter in n]
 
     passed = 0
     for name, fn in tests:

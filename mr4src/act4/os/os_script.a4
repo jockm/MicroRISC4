@@ -1,0 +1,1023 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_script.a4
+// MR4OS Shell 2.0 Variables, Expressions, Conditionals & .DO Control Flow
+//
+// Features:
+//   - Shell variables: set NAME=VAL, set NAME = A OP B, set NAME=expr ..., unset NAME
+//   - Variable expansion: $NAME, ${NAME}, $? (last exit status), $1..$9 (.DO args)
+//   - Arithmetic & tests: expr A OP B, [ cond ] (-e/-f/-d/-z/-n, ==/!=, -eq/-ne/-lt/-le/-gt/-ge, !)
+//   - Structured control flow in .DO scripts & interactive multi-line blocks:
+//       if <cond> ... [else ...] endif
+//       while <cond> ... endwhile (or done), with break & continue
+// ==============================================================================
+
+const u16 SH_VAR_MAX      = 8;
+const u16 SH_VAR_NAME_W   = 6;              // 12-byte var name
+const u16 SH_VAR_VAL_W    = 12;             // 24-byte var value
+
+const u16 SH_SC_TEXT_W    = 320;            // 640-byte in-memory .DO / block buffer
+const u16 SH_SC_TEXT_MAX  = SH_SC_TEXT_W << 1;
+const u16 SH_CF_MAX       = 4;              // Max nesting depth for if / while
+
+u16 sh_var_used[SH_VAR_MAX];
+u16 sh_var_names[SH_VAR_MAX * SH_VAR_NAME_W];
+u16 sh_var_vals[SH_VAR_MAX * SH_VAR_VAL_W];
+u16 sh_last_status = 0;
+
+u16 sh_sc_text[SH_SC_TEXT_W];               // Loaded .DO script or interactive block
+u16 sh_sc_total    = 0;                     // Total bytes in sh_sc_text
+u16 sh_sc_line_pos = 0;                     // Byte offset where current line started
+u16 sh_rec_depth   = 0;                     // >0 while recording interactive if/while block
+
+u16 sh_if_stack[SH_CF_MAX];                 // 1=in then, 2=in else
+u16 sh_if_sp       = 0;
+u16 sh_wh_pos[SH_CF_MAX];                   // Byte offset of `while` line in sh_sc_text
+u16 sh_wh_if_sp[SH_CF_MAX];                 // Saved sh_if_sp at loop entry (for break/continue)
+u16 sh_wh_sp       = 0;
+
+u16 sh_ev_t0[12];
+u16 sh_ev_t1[12];
+u16 sh_ev_t2[12];
+u16 sh_cond_buf[32];
+u16 sh_tmp_num[8];
+
+void script_init(void) {
+    u16 i = 0;
+    while (i < SH_VAR_MAX) {
+        sh_var_used[i] = 0;
+        i++;
+    }
+    sh_last_status = 0;
+    sh_sc_total    = 0;
+    sh_rec_depth   = 0;
+    sh_if_sp       = 0;
+    sh_wh_sp       = 0;
+}
+
+// ------------------------------------------------------------------------------
+// Signed 16-Bit Integer Parsing, Comparison & Formatting
+// ------------------------------------------------------------------------------
+u16 sh_parse_i16(u16 *s) {
+    u16 i   = 0;
+    u16 neg = 0;
+    u16 acc = 0;
+    u16 ch  = 0;
+
+    while (getbyte(s, i) == 32) {
+        i++;
+    }
+    if (getbyte(s, i) == 45) {              // '-'
+        neg = 1;
+        i++;
+    } else if (getbyte(s, i) == 43) {       // '+'
+        i++;
+    }
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        acc = (acc * 10) + (ch - 48);
+        i++;
+    }
+    if (neg != 0) {
+        return 0 - acc;
+    }
+    return acc;
+}
+
+u16 sh_i16_lt(u16 a, u16 b) {
+    if ((a ^ 0x8000) < (b ^ 0x8000)) {
+        return 1;
+    }
+    return 0;
+}
+
+void sh_fmt_i16(u16 v, u16 *dst) {
+    u16 dig[6];
+    u16 n   = 0;
+    u16 o   = 0;
+    u16 mag = v;
+
+    if ((v & 0x8000) != 0) {
+        setbyte(dst, o, 45);                // '-'
+        o++;
+        mag = 0 - v;
+    }
+    if (mag == 0) {
+        setbyte(dst, o, 48);
+        o++;
+        setbyte(dst, o, 0);
+        return;
+    }
+    while (mag > 0) {
+        dig[n] = (mag % 10) + 48;
+        mag = mag / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        setbyte(dst, o, dig[n]);
+        o++;
+    }
+    setbyte(dst, o, 0);
+}
+
+// ------------------------------------------------------------------------------
+// Shell Variable Table
+// ------------------------------------------------------------------------------
+u16 sh_is_ident_char(u16 ch, u16 first) {
+    if (ch == 95) {                         // '_'
+        return 1;
+    }
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        return 1;
+    }
+    if (first == 0 && ch >= 48 && ch <= 57) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 *sh_var_get(u16 *name) {
+    u16 i = 0;
+    while (i < SH_VAR_MAX) {
+        if (sh_var_used[i] != 0 && str_eq(&sh_var_names[i * SH_VAR_NAME_W], name) == 1) {
+            return &sh_var_vals[i * SH_VAR_VAL_W];
+        }
+        i++;
+    }
+    return 0;
+}
+
+u16 sh_var_set(u16 *name, u16 *val) {
+    u16 i    = 0;
+    u16 free = 0xFFFF;
+
+    if (getbyte(name, 0) == 0) {
+        return 1;
+    }
+    while (i < SH_VAR_MAX) {
+        if (sh_var_used[i] != 0) {
+            if (str_eq(&sh_var_names[i * SH_VAR_NAME_W], name) == 1) {
+                str_copy(&sh_var_vals[i * SH_VAR_VAL_W], val, SH_VAR_VAL_W << 1);
+                return 0;
+            }
+        } else if (free == 0xFFFF) {
+            free = i;
+        }
+        i++;
+    }
+    if (free == 0xFFFF) {
+        uart_puts("Variable table full\r\n");
+        return 1;
+    }
+    sh_var_used[free] = 1;
+    str_copy(&sh_var_names[free * SH_VAR_NAME_W], name, SH_VAR_NAME_W << 1);
+    str_copy(&sh_var_vals[free * SH_VAR_VAL_W], val, SH_VAR_VAL_W << 1);
+    return 0;
+}
+
+void sh_var_unset(u16 *name) {
+    u16 i = 0;
+    while (i < SH_VAR_MAX) {
+        if (sh_var_used[i] != 0 && str_eq(&sh_var_names[i * SH_VAR_NAME_W], name) == 1) {
+            sh_var_used[i] = 0;
+            return;
+        }
+        i++;
+    }
+}
+
+void sh_var_print_all(void) {
+    u16 i = 0;
+    while (i < SH_VAR_MAX) {
+        if (sh_var_used[i] != 0) {
+            uart_puts(&sh_var_names[i * SH_VAR_NAME_W]);
+            uart_putc(61);                  // '='
+            uart_puts(&sh_var_vals[i * SH_VAR_VAL_W]);
+            uart_nl();
+        }
+        i++;
+    }
+}
+
+// ------------------------------------------------------------------------------
+// Variable & Positional Parameter Expansion ($NAME, ${NAME}, $?, $1..$9)
+// ------------------------------------------------------------------------------
+u16 sh_append_str_to_expand(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return 1;
+        }
+        if (shell_script_append_char(ch) == 0) {
+            return 0;
+        }
+        i++;
+    }
+    return 1;
+}
+
+// Expand $?, $1..$9, $NAME, ${NAME} in sh_line in-place. Returns 1 = OK, 0 = overflow.
+u16 shell_expand_vars(void) {
+    u16 i           = 0;
+    u16 ch          = 0;
+    u16 next        = 0;
+    u16 arg_num     = 0;
+    u16 digit_start = 0;
+    u16 digit       = 0;
+    u16 braced      = 0;
+    u16 vname[8];
+    u16 vlen        = 0;
+    u16 *val        = 0;
+
+    sh_sc_expand_len = 0;
+    while (true) {
+        ch = getbyte(sh_line, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch != 36) {                     // not '$'
+            if (shell_script_append_char(ch) == 0) {
+                return 0;
+            }
+            i++;
+            continue;
+        }
+
+        next = getbyte(sh_line, i + 1);
+        if (next == 63) {                   // '$?' -> sh_last_status
+            sh_fmt_i16(sh_last_status, sh_tmp_num);
+            if (sh_append_str_to_expand(sh_tmp_num) == 0) {
+                return 0;
+            }
+            i = i + 2;
+            continue;
+        }
+
+        if (next >= 48 && next <= 57) {     // '$0'..'9'
+            i++;
+            digit_start = i;
+            arg_num = 0;
+            while (true) {
+                digit = getbyte(sh_line, i);
+                if (digit < 48 || digit > 57) {
+                    break;
+                }
+                if (arg_num < 64) {
+                    arg_num = (arg_num * 10) + digit - 48;
+                    if (arg_num > 63) {
+                        arg_num = 64;
+                    }
+                }
+                i++;
+            }
+            if (arg_num == 0) {
+                if (shell_script_append_char(36) == 0) {
+                    return 0;
+                }
+                while (digit_start < i) {
+                    if (shell_script_append_char(getbyte(sh_line, digit_start)) == 0) {
+                        return 0;
+                    }
+                    digit_start++;
+                }
+            } else if (shell_script_append_arg(arg_num) == 0) {
+                return 0;
+            }
+            continue;
+        }
+
+        braced = 0;
+        if (next == 123) {                  // '${NAME}'
+            braced = 1;
+            i = i + 2;
+            next = getbyte(sh_line, i);
+        } else if (sh_is_ident_char(next, 1) != 0) {
+            i++;
+        } else {
+            if (shell_script_append_char(36) == 0) {
+                return 0;
+            }
+            i++;
+            continue;
+        }
+
+        vlen = 0;
+        while (vlen < 15) {
+            digit = getbyte(sh_line, i);
+            if (sh_is_ident_char(digit, 0) == 0) {
+                break;
+            }
+            setbyte(vname, vlen, digit);
+            vlen++;
+            i++;
+        }
+        setbyte(vname, vlen, 0);
+        if (braced != 0 && getbyte(sh_line, i) == 125) {
+            i++;
+        }
+        val = sh_var_get(vname);
+        if (val != 0) {
+            if (sh_append_str_to_expand(val) == 0) {
+                return 0;
+            }
+        }
+    }
+
+    setbyte(sh_sc_expand, sh_sc_expand_len, 0);
+    i = 0;
+    while (i < sh_sc_expand_len) {
+        setbyte(sh_line, i, getbyte(sh_sc_expand, i));
+        i++;
+    }
+    setbyte(sh_line, i, 0);
+    sh_len = sh_sc_expand_len;
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// Arithmetic (`expr`) & Condition (`[ ... ]` / `if` / `while`) Evaluators
+// ------------------------------------------------------------------------------
+
+// Read next token from `src` starting at `start` into `dst` (respecting "..." quotes).
+// Returns token length (0 if none, or 0xFFFF for an explicit empty quoted string "").
+u16 sh_next_tok(u16 *src, u16 start, u16 *dst, u16 max_b, u16 *out_next) {
+    u16 i    = start;
+    u16 o    = 0;
+    u16 ch   = 0;
+    u16 in_q = 0;
+
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    if (getbyte(src, i) == 34) {            // '"'
+        in_q = 1;
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        if (in_q != 0) {
+            if (ch == 34) {
+                i++;
+                break;
+            }
+        } else if (ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    out_next[0] = i;
+    if (o == 0 && in_q != 0) {
+        return 0xFFFF;
+    }
+    return o;
+}
+
+u16 sh_is_int(u16 *s) {
+    u16 i  = 0;
+    u16 ch = getbyte(s, 0);
+    if (ch == 45 || ch == 43) {             // '-' or '+'
+        i = 1;
+        ch = getbyte(s, 1);
+    }
+    if (ch < 48 || ch > 57) {
+        return 0;
+    }
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return 1;
+        }
+        if (ch < 48 || ch > 57) {
+            return 0;
+        }
+        i++;
+    }
+    return 1;
+}
+
+// Evaluate binary/unary integer expression in `expr_str` -> `*out_res`.
+// Returns 0 = OK, 1 = syntax / div-by-zero error.
+u16 shell_eval_expr(u16 *expr_str, u16 *out_res) {
+    u16 pos  = 0;
+    u16 n0   = 0;
+    u16 n1   = 0;
+    u16 n2   = 0;
+    u16 a    = 0;
+    u16 b    = 0;
+    u16 res  = 0;
+    u16 neg  = 0;
+    u16 ua   = 0;
+    u16 ub   = 0;
+
+    n0 = sh_next_tok(expr_str, pos, sh_ev_t0, 24, &pos);
+    if (n0 == 0) {
+        return 1;
+    }
+    n1 = sh_next_tok(expr_str, pos, sh_ev_t1, 24, &pos);
+    if (n1 == 0) {
+        if (sh_is_int(sh_ev_t0) == 0) {
+            return 1;
+        }
+        res = sh_parse_i16(sh_ev_t0);
+        out_res[0] = res;
+        return 0;
+    }
+    n2 = sh_next_tok(expr_str, pos, sh_ev_t2, 24, &pos);
+    if (n2 == 0) {
+        return 1;
+    }
+
+    a = sh_parse_i16(sh_ev_t0);
+    b = sh_parse_i16(sh_ev_t2);
+
+    // Compact byte dispatch for binary operators (+ - * / % == = != < <= > >=)
+    n0 = getbyte(sh_ev_t1, 0);
+    n1 = getbyte(sh_ev_t1, 1);
+
+    if (n0 == 43 && n1 == 0) {              // '+'
+        res = a + b;
+    } else if (n0 == 45 && n1 == 0) {       // '-'
+        res = a - b;
+    } else if (n0 == 42 && n1 == 0) {       // '*'
+        res = a * b;
+    } else if ((n0 == 47 || n0 == 37) && n1 == 0) { // '/' or '%'
+        if (b == 0) {
+            uart_puts("expr: div0\r\n");
+            return 1;
+        }
+        ua = a;
+        ub = b;
+        if ((a & 0x8000) != 0) {
+            ua = 0 - a;
+            neg = neg ^ 1;
+        }
+        if ((b & 0x8000) != 0) {
+            ub = 0 - b;
+            neg = neg ^ 1;
+        }
+        if (n0 == 47) {
+            res = ua / ub;
+            if (neg != 0) {
+                res = 0 - res;
+            }
+        } else {
+            res = ua % ub;
+            if ((a & 0x8000) != 0) {
+                res = 0 - res;
+            }
+        }
+    } else if (n0 == 61 && (n1 == 0 || n1 == 61)) { // '=' or '=='
+        if (a == b) { res = 1; } else { res = 0; }
+    } else if (n0 == 33 && n1 == 61) {      // '!='
+        if (a != b) { res = 1; } else { res = 0; }
+    } else if (n0 == 60 && n1 == 0) {       // '<'
+        res = sh_i16_lt(a, b);
+    } else if (n0 == 60 && n1 == 61) {      // '<='
+        if (sh_i16_lt(b, a) == 0) { res = 1; } else { res = 0; }
+    } else if (n0 == 62 && n1 == 0) {       // '>'
+        res = sh_i16_lt(b, a);
+    } else if (n0 == 62 && n1 == 61) {      // '>='
+        if (sh_i16_lt(a, b) == 0) { res = 1; } else { res = 0; }
+    } else {
+        return 1;
+    }
+
+    out_res[0] = res;
+    return 0;
+}
+
+// Evaluate condition expression `[ ... ]` or bare `A == B`, `-f FILE`, `-lt`, `! ...`.
+// Returns 1 = true (sh_last_status=0), 0 = false (sh_last_status=1).
+u16 shell_eval_cond(u16 *cond_str) {
+    u16 pos   = 0;
+    u16 n0    = 0;
+    u16 n1    = 0;
+    u16 n2    = 0;
+    u16 neg   = 0;
+    u16 truth = 0;
+    u16 a     = 0;
+    u16 b     = 0;
+    DirEntry st;
+
+    n0 = sh_next_tok(cond_str, pos, sh_ev_t0, 24, &pos);
+    if (n0 == 1 && getbyte(sh_ev_t0, 0) == 91) {        // '['
+        n0 = sh_next_tok(cond_str, pos, sh_ev_t0, 24, &pos);
+    }
+    if (n0 == 1 && getbyte(sh_ev_t0, 0) == 33) {        // '!'
+        neg = 1;
+        n0 = sh_next_tok(cond_str, pos, sh_ev_t0, 24, &pos);
+    }
+    if (n0 == 0 || (n0 == 1 && getbyte(sh_ev_t0, 0) == 93)) { // ']'
+        truth = 0;
+    } else {
+        n1 = sh_next_tok(cond_str, pos, sh_ev_t1, 24, &pos);
+        if (n1 == 1 && getbyte(sh_ev_t1, 0) == 93) {
+            n1 = 0;
+        }
+        if (n1 == 0) {
+            if (getbyte(sh_ev_t0, 0) == 45 && getbyte(sh_ev_t0, 2) == 0) {
+                // Unary flag with empty expanded operand: e.g. [ -z $UNSET ] or [ -n $UNSET ]
+                if (getbyte(sh_ev_t0, 1) == 122) {      // -z
+                    truth = 1;
+                }
+            } else if (getbyte(sh_ev_t0, 0) != 0 && !(n0 == 1 && getbyte(sh_ev_t0, 0) == 48)) {
+                truth = 1;
+            }
+        } else {
+            n2 = sh_next_tok(cond_str, pos, sh_ev_t2, 24, &pos);
+            if (n2 == 1 && getbyte(sh_ev_t2, 0) == 93) {
+                n2 = 0;
+            }
+            if (n2 == 0) {
+                // Unary tests: -e, -f, -d, -z, -n
+                if (getbyte(sh_ev_t0, 0) == 45) {
+                    a = getbyte(sh_ev_t0, 1);
+                    if (a == 101) {                     // -e
+                        if (vfs_stat(sh_ev_t1, &st) == 0) { truth = 1; }
+                    } else if (a == 102) {              // -f
+                        if (vfs_stat(sh_ev_t1, &st) == 0 && (st.attr & ATTR_DIRECTORY) == 0) { truth = 1; }
+                    } else if (a == 100) {              // -d
+                        if (vfs_stat(sh_ev_t1, &st) == 0 && (st.attr & ATTR_DIRECTORY) != 0) { truth = 1; }
+                    } else if (a == 122) {              // -z
+                        if (getbyte(sh_ev_t1, 0) == 0) { truth = 1; }
+                    } else if (a == 110) {              // -n
+                        if (getbyte(sh_ev_t1, 0) != 0) { truth = 1; }
+                    }
+                }
+            } else {
+                // Binary string & integer tests
+                a = getbyte(sh_ev_t1, 0);
+                b = getbyte(sh_ev_t1, 1);
+                if (a == 61) {                          // '=' or '=='
+                    truth = str_eq(sh_ev_t0, sh_ev_t2);
+                } else if (a == 33 && b == 61) {        // '!='
+                    if (str_eq(sh_ev_t0, sh_ev_t2) == 0) { truth = 1; }
+                } else if (a == 45) {                   // -eq, -ne, -lt, -le, -gt, -ge
+                    pos = getbyte(sh_ev_t1, 2);
+                    a = sh_parse_i16(sh_ev_t0);
+                    n0 = sh_parse_i16(sh_ev_t2);
+                    if (b == 101 && pos == 113) {       // -eq
+                        if (a == n0) { truth = 1; }
+                    } else if (b == 110 && pos == 101) {// -ne
+                        if (a != n0) { truth = 1; }
+                    } else if (b == 108 && pos == 116) {// -lt
+                        truth = sh_i16_lt(a, n0);
+                    } else if (b == 108 && pos == 101) {// -le
+                        if (sh_i16_lt(n0, a) == 0) { truth = 1; }
+                    } else if (b == 103 && pos == 116) {// -gt
+                        truth = sh_i16_lt(n0, a);
+                    } else if (b == 103 && pos == 101) {// -ge
+                        if (sh_i16_lt(a, n0) == 0) { truth = 1; }
+                    }
+                }
+            }
+        }
+    }
+
+    if (neg != 0) {
+        truth = truth ^ 1;
+    }
+    if (truth != 0) {
+        sh_last_status = 0;
+    } else {
+        sh_last_status = 1;
+    }
+    return truth;
+}
+
+// ------------------------------------------------------------------------------
+// Built-In Commands: set, unset, expr, [
+// ------------------------------------------------------------------------------
+void shell_cmd_set(void) {
+    u16 i       = sh_arg_idx;
+    u16 eq_pos  = 0xFFFF;
+    u16 ch      = 0;
+    u16 name[8];
+    u16 val[16];
+    u16 o       = 0;
+    u16 res     = 0;
+    u16 rhs_off = 0;
+
+    if (getbyte(sh_arg, 0) == 0) {
+        sh_var_print_all();
+        return;
+    }
+
+    // Find '=' in sh_line[sh_arg_idx..]
+    while (true) {
+        ch = getbyte(sh_line, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 61) {                     // '='
+            eq_pos = i;
+            break;
+        }
+        i++;
+    }
+    if (eq_pos == 0xFFFF) {
+        uart_puts("Usage: set NAME=VALUE | set NAME = A OP B\r\n");
+        sh_last_status = 1;
+        return;
+    }
+
+    // Copy variable name (trim spaces before '=')
+    i = sh_arg_idx;
+    o = 0;
+    while (i < eq_pos && o < 15) {
+        ch = getbyte(sh_line, i);
+        if (ch == 32) {
+            break;
+        }
+        setbyte(name, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(name, o, 0);
+
+    // RHS starts after '=' (skip leading spaces if space-separated `set N = ...`)
+    rhs_off = eq_pos + 1;
+    if (getbyte(sh_line, rhs_off) == 32) {
+        while (getbyte(sh_line, rhs_off) == 32) {
+            rhs_off++;
+        }
+        // Space after '=': evaluate arithmetic expression if 3 tokens, else literal
+        o = 0;
+        while (o < 31) {
+            ch = getbyte(sh_line, rhs_off + o);
+            setbyte(val, o, ch);
+            if (ch == 0) {
+                break;
+            }
+            o++;
+        }
+        setbyte(val, o, 0);
+        if (shell_eval_expr(val, &res) == 0) {
+            sh_fmt_i16(res, sh_tmp_num);
+            sh_var_set(name, sh_tmp_num);
+            sh_last_status = 0;
+            return;
+        }
+        sh_var_set(name, val);
+        sh_last_status = 0;
+        return;
+    }
+
+    // Direct `set NAME=VAL` (supports `set NAME=expr A OP B` too!)
+    o = 0;
+    while (o < 31) {
+        ch = getbyte(sh_line, rhs_off + o);
+        setbyte(val, o, ch);
+        if (ch == 0) {
+            break;
+        }
+        o++;
+    }
+    setbyte(val, o, 0);
+
+    if (getbyte(val, 0) == 101 && getbyte(val, 1) == 120 && getbyte(val, 2) == 112 &&
+        getbyte(val, 3) == 114 && getbyte(val, 4) == 32) {
+        // `expr ...`
+        o = 0;
+        while (o < 26) {
+            ch = getbyte(val, 5 + o);
+            setbyte(val, o, ch);
+            if (ch == 0) {
+                break;
+            }
+            o++;
+        }
+        setbyte(val, o, 0);
+        if (shell_eval_expr(val, &res) == 0) {
+            sh_fmt_i16(res, sh_tmp_num);
+            sh_var_set(name, sh_tmp_num);
+            sh_last_status = 0;
+            return;
+        }
+        sh_last_status = 1;
+        return;
+    }
+
+    sh_var_set(name, val);
+    sh_last_status = 0;
+}
+
+void shell_cmd_unset(void) {
+    if (getbyte(sh_arg, 0) == 0) {
+        uart_puts("Usage: unset <name>\r\n");
+        return;
+    }
+    sh_var_unset(sh_arg);
+    sh_last_status = 0;
+}
+
+void shell_cmd_expr(void) {
+    u16 res = 0;
+
+    script_copy_rest(sh_cond_buf);
+    if (shell_eval_expr(sh_cond_buf, &res) != 0) {
+        uart_puts("expr: syntax error\r\n");
+        sh_last_status = 1;
+        return;
+    }
+    sh_fmt_i16(res, sh_tmp_num);
+    uart_puts(sh_tmp_num);
+    uart_nl();
+    if (res != 0) {
+        sh_last_status = 0;
+    } else {
+        sh_last_status = 1;
+    }
+}
+
+void shell_cmd_test(void) {
+    script_copy_rest(sh_cond_buf);
+    shell_eval_cond(sh_cond_buf);
+}
+
+// ------------------------------------------------------------------------------
+// In-Memory .DO Script & Control-Flow Engine (if/else/endif, while/endwhile)
+// ------------------------------------------------------------------------------
+void script_load_do_file(u16 fd) {
+    u16 n     = 0;
+    u16 total = 0;
+    u16 i     = 0;
+
+    while (total < (SH_SC_TEXT_MAX - 2)) {
+        n = vfs_read_bytes(fd, sys_buf, 128);
+        if (n == 0) {
+            break;
+        }
+        i = 0;
+        while (i < n && total < (SH_SC_TEXT_MAX - 2)) {
+            setbyte(sh_sc_text, total, getbyte(sys_buf, i));
+            total++;
+            i++;
+        }
+    }
+    setbyte(sh_sc_text, total, 0);
+    sh_sc_total = total;
+    sh_sc_pos   = 0;
+    sh_if_sp    = 0;
+    sh_wh_sp    = 0;
+    vfs_close(fd);
+}
+
+// Read next non-empty, non-comment line from sh_sc_text into sh_line.
+// Saves line start offset in sh_sc_line_pos. Returns 1 = line ready, 0 = EOF.
+u16 script_read_line(void) {
+    u16 ch = 0;
+    u16 i  = 0;
+
+    while (sh_sc_pos < sh_sc_total) {
+        sh_sc_line_pos = sh_sc_pos;
+        sh_len = 0;
+        while (sh_sc_pos < sh_sc_total) {
+            ch = getbyte(sh_sc_text, sh_sc_pos);
+            sh_sc_pos++;
+            if (ch == 10) {
+                break;
+            }
+            if (ch == 13) {
+                continue;
+            }
+            if (sh_len < (LINE_MAX - 1)) {
+                setbyte(sh_line, sh_len, ch);
+                sh_len++;
+            }
+        }
+        setbyte(sh_line, sh_len, 0);
+
+        i = 0;
+        while (i < sh_len) {
+            ch = getbyte(sh_line, i);
+            if (ch != 32 && ch != 9) {
+                break;
+            }
+            i++;
+        }
+        if (i < sh_len && getbyte(sh_line, i) != 35) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Skip forward in sh_sc_text until matching `else` (if stop_on_else!=0) or `endif`.
+// Returns 1 if stopped on `else`, 0 if stopped on `endif` / EOF.
+u16 script_skip_if_block(u16 stop_on_else) {
+    u16 depth = 0;
+    while (script_read_line() != 0) {
+        shell_tokenize();
+        if (str_eq(sh_cmd, "if") == 1) {
+            depth++;
+        } else if (str_eq(sh_cmd, "endif") == 1) {
+            if (depth == 0) {
+                return 0;
+            }
+            depth--;
+        } else if (stop_on_else != 0 && depth == 0 && str_eq(sh_cmd, "else") == 1) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Skip forward in sh_sc_text until matching `endwhile` or `done`.
+void script_skip_while_block(void) {
+    u16 depth = 0;
+    while (script_read_line() != 0) {
+        shell_tokenize();
+        if (str_eq(sh_cmd, "while") == 1) {
+            depth++;
+        } else if (str_eq(sh_cmd, "endwhile") == 1 || str_eq(sh_cmd, "done") == 1) {
+            if (depth == 0) {
+                return;
+            }
+            depth--;
+        }
+    }
+}
+
+// Extract remainder of sh_line starting at sh_arg_idx into `dst` (max 63 chars).
+void script_copy_rest(u16 *dst) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < 63) {
+        ch = getbyte(sh_line, sh_arg_idx + i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            break;
+        }
+        i++;
+    }
+    setbyte(dst, i, 0);
+}
+
+// Execute one control-flow or command line inside an active .DO / recorded block.
+void script_step_engine(void) {
+    if (sh_script_fd == 0xFFFF || fg_pid != 0) {
+        return;
+    }
+
+    while (fg_pid == 0 && sh_script_fd != 0xFFFF) {
+        if (script_read_line() == 0) {
+            shell_script_close();
+            sh_len = 0;
+            shell_prompt();
+            return;
+        }
+        if (shell_expand_vars() == 0) {
+            uart_puts("Script expansion too long\r\n");
+            sh_len = 0;
+            return;
+        }
+        shell_tokenize();
+
+        if (str_eq(sh_cmd, "if") == 1) {
+            script_copy_rest(sh_cond_buf);
+            if (shell_eval_cond(sh_cond_buf) != 0) {
+                if (sh_if_sp < SH_CF_MAX) {
+                    sh_if_stack[sh_if_sp] = 1;
+                    sh_if_sp++;
+                }
+            } else {
+                if (script_skip_if_block(1) != 0) {
+                    if (sh_if_sp < SH_CF_MAX) {
+                        sh_if_stack[sh_if_sp] = 2;
+                        sh_if_sp++;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "else") == 1) {
+            if (sh_if_sp > 0 && sh_if_stack[sh_if_sp - 1] == 1) {
+                sh_if_sp--;
+                script_skip_if_block(0);
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "endif") == 1) {
+            if (sh_if_sp > 0) {
+                sh_if_sp--;
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "while") == 1) {
+            script_copy_rest(sh_cond_buf);
+            if (shell_eval_cond(sh_cond_buf) != 0) {
+                if (sh_wh_sp < SH_CF_MAX) {
+                    sh_wh_pos[sh_wh_sp]   = sh_sc_line_pos;
+                    sh_wh_if_sp[sh_wh_sp] = sh_if_sp;
+                    sh_wh_sp++;
+                }
+            } else {
+                script_skip_while_block();
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "endwhile") == 1 || str_eq(sh_cmd, "done") == 1) {
+            if (sh_wh_sp > 0) {
+                sh_wh_sp--;
+                sh_if_sp  = sh_wh_if_sp[sh_wh_sp];
+                sh_sc_pos = sh_wh_pos[sh_wh_sp];
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "continue") == 1) {
+            if (sh_wh_sp > 0) {
+                sh_wh_sp--;
+                sh_if_sp  = sh_wh_if_sp[sh_wh_sp];
+                sh_sc_pos = sh_wh_pos[sh_wh_sp];
+            }
+            continue;
+        }
+
+        if (str_eq(sh_cmd, "break") == 1) {
+            if (sh_wh_sp > 0) {
+                sh_wh_sp--;
+                sh_if_sp = sh_wh_if_sp[sh_wh_sp];
+                script_skip_while_block();
+            }
+            continue;
+        }
+
+        // Normal command: execute one step and return so main loop stays responsive
+        shell_exec();
+        sh_len = 0;
+        return;
+    }
+}
+
+// ------------------------------------------------------------------------------
+// Interactive Multi-Line Block Recording (if ... endif / while ... endwhile)
+// ------------------------------------------------------------------------------
+void script_rec_append_line(void) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < sh_len && sh_sc_total < (SH_SC_TEXT_MAX - 2)) {
+        ch = getbyte(sh_line, i);
+        setbyte(sh_sc_text, sh_sc_total, ch);
+        sh_sc_total++;
+        i++;
+    }
+    if (sh_sc_total < (SH_SC_TEXT_MAX - 1)) {
+        setbyte(sh_sc_text, sh_sc_total, 10);
+        sh_sc_total++;
+    }
+    setbyte(sh_sc_text, sh_sc_total, 0);
+}
+
+// Called from shell_poll on Enter when interactive. Returns 1 if handled by block recorder.
+u16 script_handle_interactive_line(void) {
+    shell_tokenize();
+
+    if (sh_rec_depth == 0) {
+        if (str_eq(sh_cmd, "if") == 1 || str_eq(sh_cmd, "while") == 1) {
+            sh_sc_total  = 0;
+            sh_rec_depth = 1;
+            script_rec_append_line();
+            uart_puts("> ");
+            return 1;
+        }
+        return 0;
+    }
+
+    // Currently recording an interactive control-flow block
+    script_rec_append_line();
+    if (str_eq(sh_cmd, "if") == 1 || str_eq(sh_cmd, "while") == 1) {
+        sh_rec_depth++;
+    } else if (str_eq(sh_cmd, "endif") == 1 || str_eq(sh_cmd, "endwhile") == 1 || str_eq(sh_cmd, "done") == 1) {
+        sh_rec_depth--;
+    }
+
+    if (sh_rec_depth > 0) {
+        uart_puts("> ");
+        return 1;
+    }
+
+    // Block closed -> launch through the unified .DO control-flow engine!
+    sh_sc_pos    = 0;
+    sh_if_sp     = 0;
+    sh_wh_sp     = 0;
+    sh_script_fd = 1;
+    setbyte(sh_script_args, 0, 0);
+    return 1;
+}

@@ -64,6 +64,21 @@ void drain_fifo(u16 count) {
     }
 }
 
+// Send standard 2-word syscall reply header [status, val]
+void sys_reply(u16 status, u16 val) {
+    noc_tx_word(status);
+    noc_tx_word(val);
+}
+
+// Send ERR_OK if err == 0 else ERR_IO, paired with err code
+void sys_reply_err(u16 err) {
+    if (err == 0) {
+        sys_reply(ERR_OK, 0);
+    } else {
+        sys_reply(ERR_IO, err);
+    }
+}
+
 // Read a Class B NUL-terminated packed string payload from Lean Ring RX into sys_buf
 void read_fifo_str(u16 wlen) {
     u16 keep = wlen;
@@ -117,6 +132,7 @@ void handle_syscall(void) {
             uart_puts(")\r\n");
         }
         if (proc_mark_exited(pid, arg1) != 0) {
+            sh_last_status = arg1;
             shell_time_finish();
             if (sh_script_fd == 0xFFFF && con_redir_active == 0) {
                 shell_prompt();
@@ -128,9 +144,7 @@ void handle_syscall(void) {
     if (id == SYS_PUTC) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        arg2 = stdio_proc_putc(pid, arg1);
-        noc_tx_word(arg2);
-        noc_tx_word(0);
+        sys_reply(stdio_proc_putc(pid, arg1), 0);
         return;
     }
 
@@ -142,38 +156,30 @@ void handle_syscall(void) {
             if ((fd & 0xFFF0) == STDIO_PIPE_RD_BASE) {
                 ch = pipe_read_byte(fd & STDIO_PIPE_MASK);
                 if (ch == 0xFFFF) {
-                    noc_tx_word(ERR_EOF);
-                    noc_tx_word(0);
+                    sys_reply(ERR_EOF, 0);
                 } else if (ch == 0xFFFE) {
-                    noc_tx_word(ERR_EMPTY);
-                    noc_tx_word(0);
+                    sys_reply(ERR_EMPTY, 0);
                 } else {
-                    noc_tx_word(ERR_OK);
-                    noc_tx_word(ch);
+                    sys_reply(ERR_OK, ch);
                 }
             } else {
                 ch = stdio_proc_file_getc(pid);
                 if (ch == 0xFFFF) {
-                    noc_tx_word(ERR_EOF);
-                    noc_tx_word(0);
+                    sys_reply(ERR_EOF, 0);
                 } else {
-                    noc_tx_word(ERR_OK);
-                    noc_tx_word(ch);
+                    sys_reply(ERR_OK, ch);
                 }
             }
             return;
         }
         if (pid != fg_pid) {
-            noc_tx_word(ERR_EMPTY);
-            noc_tx_word(0);
+            sys_reply(ERR_EMPTY, 0);
         } else {
             ch = fg_rx_pop();
             if (ch == 0xFFFF) {
-                noc_tx_word(ERR_EMPTY);
-                noc_tx_word(0);
+                sys_reply(ERR_EMPTY, 0);
             } else {
-                noc_tx_word(ERR_OK);
-                noc_tx_word(ch);
+                sys_reply(ERR_OK, ch);
             }
         }
         return;
@@ -184,8 +190,7 @@ void handle_syscall(void) {
         arg2 = noc_rx_word();
         arg2 = proc_kill(arg1);
         noc_dst_core = pid;
-        noc_tx_word(arg2);
-        noc_tx_word(0);
+        sys_reply(arg2, 0);
         return;
     }
 
@@ -193,17 +198,14 @@ void handle_syscall(void) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         stdio_close_fd(arg1);
-        noc_tx_word(ERR_OK);
-        noc_tx_word(0);
+        sys_reply(ERR_OK, 0);
         return;
     }
 
     if (id == SYS_UPTIME) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        arg1 = os_uptime_secs();
-        noc_tx_word(ERR_OK);
-        noc_tx_word(arg1);
+        sys_reply(ERR_OK, os_uptime_secs());
         return;
     }
 
@@ -211,8 +213,7 @@ void handle_syscall(void) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         os_sleep_ms(arg1);
-        noc_tx_word(ERR_OK);
-        noc_tx_word(0);
+        sys_reply(ERR_OK, 0);
         return;
     }
 
@@ -220,15 +221,13 @@ void handle_syscall(void) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
         if (arg1 == 0xFFFF) {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(con_remote_mode);
+            sys_reply(ERR_OK, con_remote_mode);
         } else {
             if (thins_console_set_mode(arg1) == 0) {
-                noc_tx_word(ERR_OK);
+                sys_reply(ERR_OK, con_remote_mode);
             } else {
-                noc_tx_word(ERR_IO);
+                sys_reply(ERR_IO, con_remote_mode);
             }
-            noc_tx_word(con_remote_mode);
         }
         return;
     }
@@ -236,15 +235,13 @@ void handle_syscall(void) {
     if (id == SYS_UI_POLL) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        arg1 = thins_ui_poll_count();
-        noc_tx_word(ERR_OK);
-        noc_tx_word(arg1);
+        sys_reply(ERR_OK, thins_ui_poll_count());
         return;
     }
 
     if (id == SYS_DUP2) {
-        arg1 = noc_rx_word();           // fd (VFS fd, pipe fd, STDIO_CON=0xFFFF, or 0xFFFE=query)
-        arg2 = noc_rx_word();           // target: 0=self stdin, 1=self stdout, 2=spawn stdin, 3=spawn stdout
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
         if (arg1 == 0xFFFE) {
             fd = 0;
             if (arg2 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
@@ -252,12 +249,11 @@ void handle_syscall(void) {
             } else if (arg2 == 1 && pid < MAX_CORES && proc_stdout_fd[pid] != STDIO_CON) {
                 fd = 1;
             }
-            noc_tx_word(ERR_OK);
-            noc_tx_word(fd);
+            sys_reply(ERR_OK, fd);
             return;
         }
         if (arg1 != STDIO_CON && arg1 < 16) {
-            vfs_set_owner(arg1, 0);     // Owned by stdio slot -> closed on exit/kill
+            vfs_set_owner(arg1, 0);
         }
         if (arg2 == 0 && pid < MAX_CORES) {
             if (proc_stdin_fd[pid] != STDIO_CON) {
@@ -266,29 +262,28 @@ void handle_syscall(void) {
             proc_stdin_fd[pid] = arg1;
             proc_in_pos[pid] = 0;
             proc_in_len[pid] = 0;
-            noc_tx_word(ERR_OK);
+            sys_reply(ERR_OK, 0);
         } else if (arg2 == 1 && pid < MAX_CORES) {
             if (proc_stdout_fd[pid] != STDIO_CON) {
                 stdio_close_fd(proc_stdout_fd[pid]);
             }
             proc_stdout_fd[pid] = arg1;
-            noc_tx_word(ERR_OK);
+            sys_reply(ERR_OK, 0);
         } else if (arg2 == 2) {
             if (spawn_next_stdin != STDIO_CON) {
                 stdio_close_fd(spawn_next_stdin);
             }
             spawn_next_stdin = arg1;
-            noc_tx_word(ERR_OK);
+            sys_reply(ERR_OK, 0);
         } else if (arg2 == 3) {
             if (spawn_next_stdout != STDIO_CON) {
                 stdio_close_fd(spawn_next_stdout);
             }
             spawn_next_stdout = arg1;
-            noc_tx_word(ERR_OK);
+            sys_reply(ERR_OK, 0);
         } else {
-            noc_tx_word(ERR_IO);
+            sys_reply(ERR_IO, 0);
         }
-        noc_tx_word(0);
         return;
     }
 
@@ -297,13 +292,9 @@ void handle_syscall(void) {
         arg2 = noc_rx_word();
         arg1 = pipe_alloc();
         if (arg1 == 0xFFFF) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
         } else {
-            // Return packed (wr_fd << 8) | rd_fd in R2
-            arg2 = ((STDIO_PIPE_WR_BASE | arg1) << 8) | (STDIO_PIPE_RD_BASE | arg1);
-            noc_tx_word(ERR_OK);
-            noc_tx_word(arg2);
+            sys_reply(ERR_OK, ((STDIO_PIPE_WR_BASE | arg1) << 8) | (STDIO_PIPE_RD_BASE | arg1));
         }
         return;
     }
@@ -312,9 +303,7 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
-        arg1 = stdio_proc_puts(pid, sys_buf);
-        noc_tx_word(arg1);
-        noc_tx_word(wlen);
+        sys_reply(stdio_proc_puts(pid, sys_buf), wlen);
         return;
     }
 
@@ -352,17 +341,15 @@ void handle_syscall(void) {
         }
         noc_dst_core = pid;
         if (arg2 == 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(arg2);
+            sys_reply(ERR_OK, arg2);
         }
         return;
     }
 
     if (id == SYS_OPEN) {
-        extra = noc_rx_word();          // mode: 0 = read, 1 = write/create, 2 = append
+        extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         if (extra == 0) {
@@ -373,17 +360,15 @@ void handle_syscall(void) {
             fd = vfs_open_write(pid, sys_buf);
         }
         if (fd == 0xFFFF) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(fd);
+            sys_reply(ERR_OK, fd);
         }
         return;
     }
 
     if (id == SYS_WRITE) {
-        extra = noc_rx_word();          // (byte_len << 4) | (fd & 0x0F)
+        extra = noc_rx_word();
         wlen  = noc_rx_word();
         i = wlen;
         if (i > SYS_BUF_WORDS) {
@@ -405,11 +390,9 @@ void handle_syscall(void) {
         }
         arg1 = vfs_write_bytes(fd, sys_buf, arg2);
         if (arg1 == 0 && arg2 > 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(arg1);
+            sys_reply(ERR_OK, arg1);
         }
         return;
     }
@@ -420,11 +403,9 @@ void handle_syscall(void) {
         read_fifo_str(wlen);
         fd = vfs_opendir(pid, sys_buf);
         if (fd == 0xFFFF) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(fd);
+            sys_reply(ERR_OK, fd);
         }
         return;
     }
@@ -433,13 +414,7 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
-        arg2 = vfs_unlink(sys_buf);
-        if (arg2 == 0) {
-            noc_tx_word(ERR_OK);
-        } else {
-            noc_tx_word(ERR_IO);
-        }
-        noc_tx_word(arg2);
+        sys_reply_err(vfs_unlink(sys_buf));
         return;
     }
 
@@ -447,13 +422,7 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
-        arg2 = vfs_mkdir(sys_buf);
-        if (arg2 == 0) {
-            noc_tx_word(ERR_OK);
-        } else {
-            noc_tx_word(ERR_IO);
-        }
-        noc_tx_word(arg2);
+        sys_reply_err(vfs_mkdir(sys_buf));
         return;
     }
 
@@ -461,13 +430,7 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
-        arg2 = vfs_rmdir(sys_buf);
-        if (arg2 == 0) {
-            noc_tx_word(ERR_OK);
-        } else {
-            noc_tx_word(ERR_IO);
-        }
-        noc_tx_word(arg2);
+        sys_reply_err(vfs_rmdir(sys_buf));
         return;
     }
 
@@ -478,11 +441,8 @@ void handle_syscall(void) {
         arg2 = vfs_chdir_worker(sys_buf);
         if (arg2 == 0) {
             proc_save_cwd(pid);
-            noc_tx_word(ERR_OK);
-        } else {
-            noc_tx_word(ERR_IO);
         }
-        noc_tx_word(arg2);
+        sys_reply_err(arg2);
         return;
     }
 
@@ -510,8 +470,7 @@ void handle_syscall(void) {
             i++;
         }
         if (arg1 == 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(2);
+            sys_reply(ERR_IO, 2);
             return;
         }
         i = 0;
@@ -524,13 +483,7 @@ void handle_syscall(void) {
             i++;
         }
         setbyte(&sys_buf[32], 63, 0);
-        arg2 = vfs_rename(sys_buf, &sys_buf[32]);
-        if (arg2 == 0) {
-            noc_tx_word(ERR_OK);
-        } else {
-            noc_tx_word(ERR_IO);
-        }
-        noc_tx_word(arg2);
+        sys_reply_err(vfs_rename(sys_buf, &sys_buf[32]));
         return;
     }
 
@@ -539,23 +492,20 @@ void handle_syscall(void) {
         wlen  = noc_rx_word();
         read_fifo_str(wlen);
         if (pid >= MAX_CORES) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(1);
+            sys_reply(ERR_IO, 1);
             return;
         }
         arg2 = vfs_stat(sys_buf, &stat_cache[pid]);
         if (arg2 == 0) {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(stat_cache[pid].size_lo);
+            sys_reply(ERR_OK, stat_cache[pid].size_lo);
         } else {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(arg2);
+            sys_reply(ERR_IO, arg2);
         }
         return;
     }
 
     if (id == SYS_UI_SEND) {
-        extra = noc_rx_word();          // (flags << 8) | (msg_type & 0xFF)
+        extra = noc_rx_word();
         wlen  = noc_rx_word();
         i = wlen;
         if (i > SYS_BUF_WORDS) {
@@ -567,82 +517,65 @@ void handle_syscall(void) {
         if (wlen > i) {
             drain_fifo(wlen - i);
         }
-        arg1 = thins_ui_send(extra & 0x00FF, extra >> 8, sys_buf, i);
-        if (arg1 == 0) {
-            noc_tx_word(ERR_OK);
+        if (thins_ui_send(extra & 0x00FF, extra >> 8, sys_buf, i) == 0) {
+            sys_reply(ERR_OK, thins_last_status);
         } else {
-            noc_tx_word(ERR_IO);
+            sys_reply(ERR_IO, thins_last_status);
         }
-        noc_tx_word(thins_last_status);
         return;
     }
 
     if (id == SYS_READ) {
-        extra = noc_rx_word();          // fd
-        wlen  = noc_rx_word();          // max_words
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
         if (wlen > SYS_BUF_WORDS) {
             wlen = SYS_BUF_WORDS;
         }
         arg1 = vfs_read_bytes(extra, sys_buf, wlen << 1);
         if (arg1 == 0) {
-            noc_tx_word(ERR_EOF);
-            noc_tx_word(0);
+            sys_reply(ERR_EOF, 0);
         } else {
-            arg2 = (arg1 + 1) >> 1;     // word count
-            noc_tx_word(ERR_OK);
-            noc_tx_word(arg2);
+            arg2 = (arg1 + 1) >> 1;
+            sys_reply(ERR_OK, arg2);
             noc_tx_block(sys_buf, arg2);
         }
         return;
     }
 
     if (id == SYS_READDIR) {
-        extra = noc_rx_word();          // dir_fd
-        wlen  = noc_rx_word();          // max_words (11)
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
         if (vfs_readdir(extra, &sys_ent) != 0) {
-            noc_tx_word(ERR_EOF);
-            noc_tx_word(0);
+            sys_reply(ERR_EOF, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(11);
+            sys_reply(ERR_OK, 11);
             noc_tx_word(sys_ent.attr);
             noc_tx_word(sys_ent.size_lo);
             noc_tx_word(sys_ent.size_hi);
-            i = 0;
-            while (i < 8) {
-                noc_tx_word(sys_ent.name[i]);
-                i++;
-            }
+            noc_tx_block(sys_ent.name, 8);
         }
         return;
     }
 
     if (id == SYS_PS) {
-        extra = noc_rx_word();          // pid index (0..num_cores-1)
-        wlen  = noc_rx_word();          // max_words (10)
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
         if (extra >= num_cores) {
-            noc_tx_word(ERR_EOF);
-            noc_tx_word(0);
+            sys_reply(ERR_EOF, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(10);
+            sys_reply(ERR_OK, 10);
             noc_tx_word(procs[extra].state);
             noc_tx_word(procs[extra].exit_code);
-            i = 0;
-            while (i < 8) {
-                noc_tx_word(procs[extra].name[i]);
-                i++;
-            }
+            noc_tx_block(procs[extra].name, 8);
         }
         return;
     }
 
     if (id == SYS_GETARGS) {
         extra = noc_rx_word();
-        wlen  = noc_rx_word();          // max_words
+        wlen  = noc_rx_word();
         if (pid >= MAX_CORES || wlen == 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
             return;
         }
         if (wlen > PROC_ARG_WORDS) {
@@ -658,13 +591,12 @@ void handle_syscall(void) {
             }
             i++;
         }
-        noc_tx_word(ERR_OK);
-        noc_tx_word(i);
+        sys_reply(ERR_OK, i);
         extra = 0;
         while (extra < i) {
             arg2 = proc_args[arg1 + extra];
             if ((extra + 1) == i && (arg2 & 0x00FF) != 0 && (arg2 >> 8) != 0) {
-                arg2 = arg2 & 0x00FF;   // Guarantee NUL termination on truncation
+                arg2 = arg2 & 0x00FF;
             }
             noc_tx_word(arg2);
             extra++;
@@ -676,20 +608,14 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (pid >= MAX_CORES) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
             return;
         }
-        noc_tx_word(ERR_OK);
-        noc_tx_word(11);
+        sys_reply(ERR_OK, 11);
         noc_tx_word(stat_cache[pid].attr);
         noc_tx_word(stat_cache[pid].size_lo);
         noc_tx_word(stat_cache[pid].size_hi);
-        i = 0;
-        while (i < 8) {
-            noc_tx_word(stat_cache[pid].name[i]);
-            i++;
-        }
+        noc_tx_block(stat_cache[pid].name, 8);
         return;
     }
 
@@ -697,16 +623,14 @@ void handle_syscall(void) {
         extra = noc_rx_word();
         wlen  = noc_rx_word();
         if (wlen == 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
             return;
         }
         if (wlen > SYS_BUF_WORDS) {
             wlen = SYS_BUF_WORDS;
         }
         if (vfs_getcwd_path(sys_buf, wlen << 1) != 0) {
-            noc_tx_word(ERR_IO);
-            noc_tx_word(0);
+            sys_reply(ERR_IO, 0);
             return;
         }
         i = 0;
@@ -718,13 +642,8 @@ void handle_syscall(void) {
             }
             i++;
         }
-        noc_tx_word(ERR_OK);
-        noc_tx_word(i);
-        extra = 0;
-        while (extra < i) {
-            noc_tx_word(sys_buf[extra]);
-            extra++;
-        }
+        sys_reply(ERR_OK, i);
+        noc_tx_block(sys_buf, i);
         return;
     }
 
@@ -734,25 +653,18 @@ void handle_syscall(void) {
         if (wlen > 6) {
             wlen = 6;
         }
-        arg1 = thins_time_get(sys_buf);
-        if (arg1 == 0) {
-            noc_tx_word(ERR_OK);
+        if (thins_time_get(sys_buf) == 0) {
+            sys_reply(ERR_OK, wlen);
         } else {
-            // Offline fallback: return monotonic uptime seconds in secs_lo
             sys_buf[0] = os_ticks_hi;
             sys_buf[1] = 0;
             sys_buf[2] = 0;
             sys_buf[3] = 0;
             sys_buf[4] = 0;
             sys_buf[5] = 0;
-            noc_tx_word(ERR_IO);
+            sys_reply(ERR_IO, wlen);
         }
-        noc_tx_word(wlen);
-        i = 0;
-        while (i < wlen) {
-            noc_tx_word(sys_buf[i]);
-            i++;
-        }
+        noc_tx_block(sys_buf, wlen);
         return;
     }
 
@@ -764,11 +676,9 @@ void handle_syscall(void) {
         }
         arg1 = thins_ui_pop(sys_buf, wlen);
         if (arg1 == 0) {
-            noc_tx_word(ERR_EMPTY);
-            noc_tx_word(0);
+            sys_reply(ERR_EMPTY, 0);
         } else {
-            noc_tx_word(ERR_OK);
-            noc_tx_word(arg1);
+            sys_reply(ERR_OK, arg1);
             noc_tx_block(sys_buf, arg1);
         }
         return;
@@ -776,8 +686,7 @@ void handle_syscall(void) {
 
     // Unknown syscall: drain payload and return error
     drain_fifo(len);
-    noc_tx_word(ERR_UNKNOWN);
-    noc_tx_word(0);
+    sys_reply(ERR_UNKNOWN, 0);
 }
 
 // Arbitrate next pending worker doorbell round-robin, send "GO" grant, and dispatch

@@ -4,14 +4,7 @@
 // ==============================================================================
 
 const u16 FD_MAX          = 8;
-const u16 CWD_PATH_WORDS  = 32;         // 64-byte packed CWD string
 
-const u16 ATTR_VOLUME_ID  = 0x0008;
-const u16 ATTR_DIRECTORY  = 0x0010;
-const u16 ATTR_ARCHIVE    = 0x0020;
-const u16 ATTR_LFN        = 0x000F;
-
-u16 sec_buf[256];                       // Shared 512-byte (256-word) sector buffer
 u16 sec_cache_valid  = 0;               // 1-sector LBA read/write cache on sec_buf
 u16 sec_cache_lba_lo = 0;
 u16 sec_cache_lba_hi = 0;
@@ -36,7 +29,6 @@ u16 fat_mounted    = 0;
 // Current Working Directory state
 u16 cwd_clus_lo    = 0;
 u16 cwd_clus_hi    = 0;
-u16 cwd_path[CWD_PATH_WORDS];
 
 // Last directory / entry lookup result globals
 u16 fat_dir_clus_lo    = 0;
@@ -50,13 +42,6 @@ u16 fat_ent_lba_lo     = 0;
 u16 fat_ent_lba_hi     = 0;
 u16 fat_ent_off        = 0;
 u16 fat_leaf_name[8];                   // 16-byte packed leaf component
-
-type DirEntry {
-    u16 attr;
-    u16 size_lo;
-    u16 size_hi;
-    u16 name[8];                        // Null-terminated "FILENAME.EXT"
-};
 
 type FileHandle {
     u16 in_use;
@@ -116,9 +101,6 @@ u16 fat32_write_sec(u16 lba_hi, u16 lba_lo) {
 }
 
 // 32-bit add: (tmp32_hi:tmp32_lo) = (a_hi:a_lo) + (b_hi:b_lo)
-u16 tmp32_lo = 0;
-u16 tmp32_hi = 0;
-
 void add32(u16 a_hi, u16 a_lo, u16 b_hi, u16 b_lo) {
     tmp32_lo = a_lo + b_lo;
     tmp32_hi = a_hi + b_hi;

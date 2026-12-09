@@ -1,0 +1,1059 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_thinserver.a4
+// Native Universal Thin Server (ThinServer v1) Single-UART Transport & Client
+//
+// Wire Protocol: Matches github.com/jockm/ThinServer v1 (12-byte LE header,
+// 16-bit word-aligned payloads, u32 as [lo, hi] u16 word pairs).
+//
+// Single-UART Framing (coexists cleanly with 7-bit ASCII local console):
+//   [0xFE, 0xCA, len_lo, len_hi, <raw ThinServer packet>, chk_lo, chk_hi]
+//   chk = s1 ^ s2 over packet words (init s1 = len_bytes, s2 = 0x5A3C).
+// ==============================================================================
+
+const u16 THINS_PROTO_VER        = 1;
+const u16 THINS_HEADER_WORDS     = 6;
+const u16 THINS_PKT_WORDS        = 272;     // 544 bytes: 12-byte hdr + 532-byte payload
+const u16 THINS_FRAME_MAGIC_0    = 0x00FE;
+const u16 THINS_FRAME_MAGIC_1    = 0x00CA;
+const u16 THINS_CHK_SEED         = 0x5A3C;
+
+// Header flags
+const u16 THINS_FLAG_ACK_REQ     = 0x0001;
+const u16 THINS_FLAG_IS_REPLY    = 0x0002;
+const u16 THINS_FLAG_MORE        = 0x0004;
+const u16 THINS_FLAG_EOF         = 0x0008;
+
+// Message types
+const u16 THINS_MSG_HELLO        = 0x01;
+const u16 THINS_MSG_HELLO_RESP   = 0x02;
+const u16 THINS_MSG_SESS_OPEN    = 0x10;
+const u16 THINS_MSG_SESS_RESP    = 0x11;
+const u16 THINS_MSG_SESS_CLOSE   = 0x12;
+const u16 THINS_MSG_SESS_PING    = 0x13;
+const u16 THINS_MSG_SESS_PONG    = 0x14;
+const u16 THINS_MSG_ACK          = 0x15;
+const u16 THINS_MSG_ERROR        = 0x16;
+
+const u16 THINS_MSG_UI_EVT       = 0x30;
+
+const u16 THINS_MSG_FILE_OPEN    = 0x40;
+const u16 THINS_MSG_FILE_OPEN_R  = 0x41;
+const u16 THINS_MSG_FILE_CLOSE   = 0x42;
+const u16 THINS_MSG_FILE_STAT    = 0x43;
+const u16 THINS_MSG_FILE_STAT_R  = 0x44;
+const u16 THINS_MSG_FILE_READ    = 0x45;
+const u16 THINS_MSG_FILE_READ_R  = 0x46;
+const u16 THINS_MSG_FILE_WRITE   = 0x47;
+const u16 THINS_MSG_FILE_WRITE_R = 0x48;
+const u16 THINS_MSG_FILE_LIST    = 0x49;
+const u16 THINS_MSG_FILE_LIST_R  = 0x4A;
+const u16 THINS_MSG_FILE_DELETE  = 0x4B;
+const u16 THINS_MSG_FILE_RENAME  = 0x4C;
+const u16 THINS_MSG_DIR_CREATE   = 0x4D;
+
+const u16 THINS_MSG_TIME_GET     = 0x50;
+const u16 THINS_MSG_TIME_RESP    = 0x51;
+
+const u16 THINS_MSG_CON_ATTACH   = 0x80;
+const u16 THINS_MSG_CON_DETACH   = 0x81;
+const u16 THINS_MSG_CON_TX       = 0x82;
+const u16 THINS_MSG_CON_RX       = 0x83;
+
+// File open / delete / entry flags
+const u16 THINS_OPEN_READ        = 0x0001;
+const u16 THINS_OPEN_WRITE       = 0x0002;
+const u16 THINS_OPEN_CREATE      = 0x0004;
+const u16 THINS_OPEN_TRUNC       = 0x0008;
+const u16 THINS_ENTRY_FILE       = 1;
+const u16 THINS_ENTRY_DIR        = 2;
+const u16 THINS_ATTR_RO          = 0x0001;
+const u16 THINS_DEL_DIR          = 0x0001;
+
+// Remote FD table (external FD numbers: THINS_FD_BASE .. THINS_FD_BASE+7)
+const u16 THINS_FD_BASE          = 8;
+const u16 THINS_FD_MAX           = 8;
+const u16 THINS_PATH_WORDS       = 32;      // 64-byte packed relative path
+
+type ThinsFile {
+    u16 in_use;
+    u16 is_dir;
+    u16 owner_core;
+    u16 handle;
+    u16 pos_lo;
+    u16 pos_hi;
+    u16 size_lo;
+    u16 size_hi;
+    u16 dir_eof;
+    u16 dir_path[16];                       // 32-byte packed relative dir path
+};
+
+ThinsFile thins_fds[THINS_FD_MAX];
+
+u16 thins_tx_pkt[THINS_PKT_WORDS];
+u16 thins_rx_pkt[THINS_PKT_WORDS];
+u16 thins_rx_words     = 0;
+
+u16 thins_connected    = 0;
+u16 thins_session_id   = 1;
+u16 thins_seq          = 1;
+u16 thins_caps         = 0;
+u16 thins_last_status  = 0;
+u16 thins_last_mtime_lo = 0;
+u16 thins_last_mtime_hi = 0;
+u16 thins_path_a[THINS_PATH_WORDS];
+u16 thins_path_b[THINS_PATH_WORDS];
+u16 thins_cwd_rel[THINS_PATH_WORDS];        // Current ThinServer relative dir ("." = root)
+
+// Frame demuxer state (for interleaved ASCII console + 0xFE 0xCA frames)
+u16 thins_rx_state     = 0;                 // 0=idle, 1=FE, 2=len_lo, 3=len_hi, 4=body, 5=chk_lo, 6=chk_hi
+u16 thins_rx_expect    = 0;                 // Expected packet bytes
+u16 thins_rx_pos       = 0;                 // Collected packet bytes
+u16 thins_rx_chk_lo    = 0;
+u16 thins_rx_ready     = 0;                 // 1 when a valid complete frame sits in thins_rx_pkt
+
+// Queued local console keys received while waiting on an RPC
+const u16 LOCAL_RX_CAP  = 16;
+const u16 LOCAL_RX_MASK = LOCAL_RX_CAP - 1;
+u16 local_rx_buf[LOCAL_RX_CAP];
+u16 local_rx_head = 0;
+u16 local_rx_tail = 0;
+
+// Queued remote console RX bytes (from THINS_MSG_CON_RX 0x83, used by S.2)
+const u16 CON_RX_CAP    = 32;
+const u16 CON_RX_MASK   = CON_RX_CAP - 1;
+u16 thins_con_rx_buf[CON_RX_CAP];
+u16 thins_con_rx_head   = 0;
+u16 thins_con_rx_tail   = 0;
+u16 thins_console_remote = 0;
+
+// Queued async UI events (from THINS_MSG_UI_EVT 0x30, used by S.3)
+const u16 UI_EVT_CAP    = 4;
+const u16 UI_EVT_WORDS  = 24;               // tab, elem, type, val_lo, val_hi, tlen, text[18w]
+u16 thins_ui_evt_q[96];                     // UI_EVT_CAP * UI_EVT_WORDS
+u16 thins_ui_evt_head   = 0;
+u16 thins_ui_evt_tail   = 0;
+
+// ------------------------------------------------------------------------------
+// Small Queue & Checksum Helpers
+// ------------------------------------------------------------------------------
+void local_rx_push(u16 ch) {
+    u16 next = (local_rx_head + 1) & LOCAL_RX_MASK;
+    if (next != local_rx_tail) {
+        local_rx_buf[local_rx_head] = ch;
+        local_rx_head = next;
+    }
+}
+
+u16 local_rx_pop(void) {
+    u16 ch = 0;
+    if (local_rx_head == local_rx_tail) {
+        return 0xFFFF;
+    }
+    ch = local_rx_buf[local_rx_tail];
+    local_rx_tail = (local_rx_tail + 1) & LOCAL_RX_MASK;
+    return ch;
+}
+
+void thins_con_rx_push(u16 ch) {
+    u16 next = (thins_con_rx_head + 1) & CON_RX_MASK;
+    if (next != thins_con_rx_tail) {
+        thins_con_rx_buf[thins_con_rx_head] = ch;
+        thins_con_rx_head = next;
+    }
+}
+
+u16 thins_con_rx_pop(void) {
+    u16 ch = 0;
+    if (thins_con_rx_head == thins_con_rx_tail) {
+        return 0xFFFF;
+    }
+    ch = thins_con_rx_buf[thins_con_rx_tail];
+    thins_con_rx_tail = (thins_con_rx_tail + 1) & CON_RX_MASK;
+    return ch;
+}
+
+u16 thins_next_seq(void) {
+    u16 s = thins_seq;
+    thins_seq++;
+    if (thins_seq == 0) {
+        thins_seq = 1;
+    }
+    return s;
+}
+
+u16 thins_frame_checksum(u16 *pkt, u16 nwords) {
+    u16 s1 = nwords << 1;
+    u16 s2 = THINS_CHK_SEED;
+    u16 i  = 0;
+    while (i < nwords) {
+        s1 = s1 + pkt[i];
+        s2 = s2 + s1;
+        i++;
+    }
+    return s1 ^ s2;
+}
+
+u16 thins_strlen(u16 *s) {
+    u16 i = 0;
+    while (getbyte(s, i) != 0) {
+        i++;
+    }
+    return i;
+}
+
+// Write padded string into pkt starting at 16-bit word index `w_off`.
+// Returns number of 16-bit words written (aligned up).
+u16 thins_write_padded_str(u16 *pkt, u16 w_off, u16 *s, u16 slen) {
+    u16 b_off = w_off << 1;
+    u16 i     = 0;
+    while (i < slen) {
+        setbyte(pkt, b_off + i, getbyte(s, i));
+        i++;
+    }
+    if ((slen & 0x0001) != 0) {
+        setbyte(pkt, b_off + slen, 0);
+    }
+    return (slen + 1) >> 1;
+}
+
+// Transmit a complete ThinServer packet wrapped in 0xFE 0xCA UART framing.
+void thins_send_frame(u16 *pkt, u16 nwords) {
+    u16 nbytes = nwords << 1;
+    u16 chk    = thins_frame_checksum(pkt, nwords);
+    u16 i      = 0;
+    u16 w      = 0;
+
+    uart_raw_putc(THINS_FRAME_MAGIC_0);
+    uart_raw_putc(THINS_FRAME_MAGIC_1);
+    uart_raw_putc(nbytes & 0x00FF);
+    uart_raw_putc(nbytes >> 8);
+    while (i < nwords) {
+        w = pkt[i];
+        uart_raw_putc(w & 0x00FF);
+        uart_raw_putc(w >> 8);
+        i++;
+    }
+    uart_raw_putc(chk & 0x00FF);
+    uart_raw_putc(chk >> 8);
+}
+
+// Send an immediate ACK reply for a server-initiated packet with THINS_FLAG_ACK_REQ.
+void thins_send_ack(u16 sid, u16 seq) {
+    u16 ack[6];
+    ack[0] = (THINS_MSG_ACK << 8) | THINS_PROTO_VER;
+    ack[1] = THINS_FLAG_IS_REPLY;
+    ack[2] = sid;
+    ack[3] = seq;
+    ack[4] = 0;
+    ack[5] = 0;
+    thins_send_frame(ack, 6);
+}
+
+// Dispatch server-initiated async packets (CONSOLE_RX 0x83, UI_EVT 0x30).
+// Returns 1 if consumed as async, 0 if it looks like a reply to an RPC.
+u16 thins_dispatch_async(void) {
+    u16 mtype = thins_rx_pkt[0] >> 8;
+    u16 flags = thins_rx_pkt[1];
+    u16 sid   = thins_rx_pkt[2];
+    u16 seq   = thins_rx_pkt[3];
+    u16 dlen  = 0;
+    u16 i     = 0;
+    u16 next  = 0;
+    u16 base  = 0;
+    u16 nw    = 0;
+
+    if (mtype == THINS_MSG_CON_RX) {
+        if ((flags & THINS_FLAG_ACK_REQ) != 0) {
+            thins_send_ack(sid, seq);
+        }
+        dlen = thins_rx_pkt[6];
+        i = 0;
+        while (i < dlen && (16 + i) < (THINS_PKT_WORDS << 1)) {
+            thins_con_rx_push(getbyte(thins_rx_pkt, 16 + i));
+            i++;
+        }
+        return 1;
+    }
+
+    if (mtype == THINS_MSG_UI_EVT) {
+        if ((flags & THINS_FLAG_ACK_REQ) != 0) {
+            thins_send_ack(sid, seq);
+        }
+        next = (thins_ui_evt_head + 1) & (UI_EVT_CAP - 1);
+        if (next != thins_ui_evt_tail) {
+            base = thins_ui_evt_head * UI_EVT_WORDS;
+            nw = thins_rx_pkt[4] >> 1;
+            if (nw > UI_EVT_WORDS) {
+                nw = UI_EVT_WORDS;
+            }
+            i = 0;
+            while (i < nw) {
+                thins_ui_evt_q[base + i] = thins_rx_pkt[6 + i];
+                i++;
+            }
+            while (i < UI_EVT_WORDS) {
+                thins_ui_evt_q[base + i] = 0;
+                i++;
+            }
+            thins_ui_evt_head = next;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+// Feed one raw UART byte into the frame demuxer.
+// Returns 0xFFFF if consumed by framing, or 0x0000..0x00FF for a plain console byte.
+u16 thins_feed_byte(u16 b) {
+    u16 chk    = 0;
+    u16 nwords = 0;
+
+    if (thins_rx_state == 0) {
+        if (b == THINS_FRAME_MAGIC_0) {
+            thins_rx_state = 1;
+            return 0xFFFF;
+        }
+        return b;
+    }
+
+    if (thins_rx_state == 1) {
+        if (b == THINS_FRAME_MAGIC_1) {
+            thins_rx_state = 2;
+            return 0xFFFF;
+        }
+        thins_rx_state = 0;
+        return b;
+    }
+
+    if (thins_rx_state == 2) {
+        thins_rx_expect = b;
+        thins_rx_state = 3;
+        return 0xFFFF;
+    }
+
+    if (thins_rx_state == 3) {
+        thins_rx_expect = thins_rx_expect | (b << 8);
+        if (thins_rx_expect < 12 || (thins_rx_expect & 0x0001) != 0 || thins_rx_expect > 1036) {
+            thins_rx_state = 0;
+            return 0xFFFF;
+        }
+        thins_rx_pos = 0;
+        thins_rx_state = 4;
+        return 0xFFFF;
+    }
+
+    if (thins_rx_state == 4) {
+        if (thins_rx_pos < (THINS_PKT_WORDS << 1)) {
+            setbyte(thins_rx_pkt, thins_rx_pos, b);
+        }
+        thins_rx_pos++;
+        if (thins_rx_pos >= thins_rx_expect) {
+            thins_rx_state = 5;
+        }
+        return 0xFFFF;
+    }
+
+    if (thins_rx_state == 5) {
+        thins_rx_chk_lo = b;
+        thins_rx_state = 6;
+        return 0xFFFF;
+    }
+
+    // State 6: checksum high byte
+    thins_rx_state = 0;
+    if (thins_rx_expect <= (THINS_PKT_WORDS << 1)) {
+        nwords = thins_rx_expect >> 1;
+        chk = thins_rx_chk_lo | (b << 8);
+        if (chk == thins_frame_checksum(thins_rx_pkt, nwords)) {
+            thins_rx_words = nwords;
+            thins_rx_ready = 1;
+        }
+    }
+    return 0xFFFF;
+}
+
+// Non-blocking console input poll (replaces direct uart_poll_getc in shell_poll):
+// Demuxes incoming ThinServer frames and returns next console character or 0xFFFF.
+u16 thins_poll_console_getc(void) {
+    u16 ch  = 0;
+    u16 res = 0;
+    u16 lim = 0;
+
+    if (thins_console_remote != 0) {
+        // Drain any incoming frames first
+        while (lim < 64) {
+            ch = uart_raw_poll_getc();
+            if (ch == 0xFFFF) {
+                break;
+            }
+            res = thins_feed_byte(ch);
+            if (thins_rx_ready != 0) {
+                thins_rx_ready = 0;
+                thins_dispatch_async();
+            } else if (res != 0xFFFF) {
+                local_rx_push(res);
+            }
+            lim++;
+        }
+        return thins_con_rx_pop();
+    }
+
+    ch = local_rx_pop();
+    if (ch != 0xFFFF) {
+        return ch;
+    }
+
+    while (lim < 64) {
+        ch = uart_raw_poll_getc();
+        if (ch == 0xFFFF) {
+            return 0xFFFF;
+        }
+        res = thins_feed_byte(ch);
+        if (thins_rx_ready != 0) {
+            thins_rx_ready = 0;
+            thins_dispatch_async();
+        } else if (res != 0xFFFF) {
+            return res;
+        }
+        lim++;
+    }
+    return 0xFFFF;
+}
+
+// Send request in thins_tx_pkt[0..6+payload_words-1] and wait for matching reply.
+// Returns 0 on reply received (check thins_last_status and thins_rx_pkt[0]>>8),
+// or 1 on timeout.
+u16 thins_rpc(u16 msg_type, u16 flags, u16 sid, u16 payload_bytes, u16 timeout_outer) {
+    u16 seq    = thins_next_seq();
+    u16 nwords = THINS_HEADER_WORDS + ((payload_bytes + 1) >> 1);
+    u16 outer  = 0;
+    u16 inner  = 0;
+    u16 ch     = 0;
+    u16 res    = 0;
+
+    thins_tx_pkt[0] = (msg_type << 8) | THINS_PROTO_VER;
+    thins_tx_pkt[1] = flags;
+    thins_tx_pkt[2] = sid;
+    thins_tx_pkt[3] = seq;
+    thins_tx_pkt[4] = payload_bytes;
+    thins_tx_pkt[5] = 0;
+
+    thins_rx_ready = 0;
+    thins_send_frame(thins_tx_pkt, nwords);
+
+    while (outer < timeout_outer) {
+        inner = 0;
+        while (inner < 20000) {
+            ch = uart_raw_poll_getc();
+            if (ch != 0xFFFF) {
+                res = thins_feed_byte(ch);
+                if (thins_rx_ready != 0) {
+                    thins_rx_ready = 0;
+                    if (thins_dispatch_async() == 0) {
+                        if (thins_rx_pkt[3] == seq) {
+                            thins_last_status = thins_rx_pkt[5];
+                            return 0;
+                        }
+                    }
+                } else if (res != 0xFFFF) {
+                    local_rx_push(res);
+                }
+            }
+            inner++;
+        }
+        outer++;
+    }
+    thins_last_status = 0xFFFF;
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// Path Normalization (Strict Relative Paths for ThinServer sandbox.rs)
+// ------------------------------------------------------------------------------
+void thins_init(void) {
+    u16 i = 0;
+    thins_connected = 0;
+    thins_caps = 0;
+    thins_seq = 1;
+    thins_rx_state = 0;
+    thins_rx_ready = 0;
+    thins_console_remote = 0;
+    setbyte(thins_cwd_rel, 0, 46);          // "."
+    setbyte(thins_cwd_rel, 1, 0);
+    while (i < THINS_FD_MAX) {
+        thins_fds[i].in_use = 0;
+        i++;
+    }
+}
+
+// Resolve `raw_path` relative to `base_rel` into clean ThinServer relative path `out_rel`.
+// Never produces leading '/', trailing '/', or '..'; emits "." for sandbox root.
+void thins_normalize_path(u16 *base_rel, u16 *raw_path, u16 *out_rel, u16 max_bytes) {
+    u16 olen = 0;
+    u16 i    = 0;
+    u16 ch   = 0;
+    u16 c0   = 0;
+    u16 c1   = 0;
+    u16 c2   = 0;
+    u16 clen = 0;
+    u16 k    = 0;
+
+    // Seed with base_rel if raw_path is relative (does not start with '/')
+    if (getbyte(raw_path, 0) != 47) {
+        if (getbyte(base_rel, 0) != 0 && !(getbyte(base_rel, 0) == 46 && getbyte(base_rel, 1) == 0)) {
+            while (olen < (max_bytes - 1)) {
+                ch = getbyte(base_rel, olen);
+                if (ch == 0) {
+                    break;
+                }
+                setbyte(out_rel, olen, ch);
+                olen++;
+            }
+        }
+    }
+
+    while (true) {
+        // Skip slashes
+        while (getbyte(raw_path, i) == 47) {
+            i++;
+        }
+        ch = getbyte(raw_path, i);
+        if (ch == 0) {
+            break;
+        }
+        // Measure component [i .. i + clen)
+        clen = 0;
+        while (true) {
+            ch = getbyte(raw_path, i + clen);
+            if (ch == 0 || ch == 47) {
+                break;
+            }
+            clen++;
+        }
+        c0 = getbyte(raw_path, i);
+        c1 = 0;
+        c2 = 0;
+        if (clen >= 2) {
+            c1 = getbyte(raw_path, i + 1);
+        }
+        if (clen >= 3) {
+            c2 = getbyte(raw_path, i + 2);
+        }
+
+        if (clen == 1 && c0 == 46) {
+            // "." -> no-op
+        } else if (clen == 2 && c0 == 46 && c1 == 46) {
+            // ".." -> pop last component
+            while (olen > 0 && getbyte(out_rel, olen - 1) != 47) {
+                olen--;
+            }
+            if (olen > 0 && getbyte(out_rel, olen - 1) == 47) {
+                olen--;
+            }
+        } else {
+            if (olen > 0 && olen < (max_bytes - 1)) {
+                setbyte(out_rel, olen, 47);
+                olen++;
+            }
+            k = 0;
+            while (k < clen && olen < (max_bytes - 1)) {
+                setbyte(out_rel, olen, getbyte(raw_path, i + k));
+                olen++;
+                k++;
+            }
+        }
+        i = i + clen;
+    }
+
+    if (olen == 0) {
+        setbyte(out_rel, 0, 46);            // "."
+        setbyte(out_rel, 1, 0);
+    } else {
+        setbyte(out_rel, olen, 0);
+    }
+}
+
+// ------------------------------------------------------------------------------
+// Session Lifecycle
+// ------------------------------------------------------------------------------
+u16 thins_connect(u16 timeout_outer) {
+    u16 *title = "MicroRISC4 OS";
+    u16 tlen   = 13;
+    u16 sw     = 0;
+
+    thins_tx_pkt[6] = 0;                    // session_flags
+    thins_tx_pkt[7] = 800;                  // win_w_hint
+    thins_tx_pkt[8] = 600;                  // win_h_hint
+    thins_tx_pkt[9] = tlen;
+    sw = thins_write_padded_str(thins_tx_pkt, 10, title, tlen);
+
+    if (thins_rpc(THINS_MSG_SESS_OPEN, 0, thins_session_id, 8 + (sw << 1), timeout_outer) != 0) {
+        return 1;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_SESS_RESP || thins_last_status != 0) {
+        return 2;
+    }
+    thins_caps = thins_rx_pkt[9];
+    thins_connected = 1;
+    return 0;
+}
+
+u16 thins_ping(void) {
+    if (thins_connected == 0) {
+        return 1;
+    }
+    if (thins_rpc(THINS_MSG_SESS_PING, 0, thins_session_id, 0, 20) != 0) {
+        return 1;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_SESS_PONG || thins_last_status != 0) {
+        return 2;
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// Remote Filesystem Operations (FDs 8..15)
+// ------------------------------------------------------------------------------
+u16 thins_alloc_slot(void) {
+    u16 i = 0;
+    while (i < THINS_FD_MAX) {
+        if (thins_fds[i].in_use == 0) {
+            return i;
+        }
+        i++;
+    }
+    return 0xFFFF;
+}
+
+void thins_close(u16 fd) {
+    u16 slot = fd - THINS_FD_BASE;
+    if (fd < THINS_FD_BASE || slot >= THINS_FD_MAX) {
+        return;
+    }
+    if (thins_fds[slot].in_use == 0) {
+        return;
+    }
+    if (thins_fds[slot].is_dir == 0 && thins_connected != 0) {
+        thins_tx_pkt[6] = thins_fds[slot].handle;
+        thins_rpc(THINS_MSG_FILE_CLOSE, 0, thins_session_id, 2, 20);
+    }
+    thins_fds[slot].in_use = 0;
+}
+
+void thins_close_owner(u16 owner_core) {
+    u16 i = 0;
+    while (i < THINS_FD_MAX) {
+        if (thins_fds[i].in_use != 0 && thins_fds[i].owner_core == owner_core) {
+            thins_close(THINS_FD_BASE + i);
+        }
+        i++;
+    }
+}
+
+// Extract leaf filename component from relative path into DirEntry.name (max 15 chars)
+void thins_copy_leaf_name(u16 *rel, u16 *dst_name) {
+    u16 i    = 0;
+    u16 last = 0;
+    u16 ch   = 0;
+    u16 j    = 0;
+
+    while (true) {
+        ch = getbyte(rel, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 47) {
+            last = i + 1;
+        }
+        i++;
+    }
+    while (j < 15) {
+        ch = getbyte(rel, last + j);
+        setbyte(dst_name, j, ch);
+        if (ch == 0) {
+            if ((j & 0x0001) == 0) {
+                setbyte(dst_name, j + 1, 0);
+            }
+            return;
+        }
+        j++;
+    }
+    setbyte(dst_name, 15, 0);
+}
+
+// Open remote file with explicit ThinServer open_flags. Returns FD 8..15 or 0xFFFF.
+u16 thins_open_flags(u16 owner_core, u16 *rel_path, u16 open_flags, u16 seek_end) {
+    u16 slot = 0xFFFF;
+    u16 plen = 0;
+    u16 sw   = 0;
+
+    if (thins_connected == 0) {
+        return 0xFFFF;
+    }
+    slot = thins_alloc_slot();
+    if (slot == 0xFFFF) {
+        return 0xFFFF;
+    }
+    plen = thins_strlen(rel_path);
+    thins_tx_pkt[6] = open_flags;
+    thins_tx_pkt[7] = plen;
+    sw = thins_write_padded_str(thins_tx_pkt, 8, rel_path, plen);
+
+    if (thins_rpc(THINS_MSG_FILE_OPEN, 0, thins_session_id, 4 + (sw << 1), 30) != 0) {
+        return 0xFFFF;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_FILE_OPEN_R || thins_last_status != 0) {
+        return 0xFFFF;
+    }
+
+    thins_fds[slot].in_use     = 1;
+    thins_fds[slot].is_dir     = 0;
+    thins_fds[slot].owner_core = owner_core;
+    thins_fds[slot].handle     = thins_rx_pkt[6];
+    thins_fds[slot].size_lo    = thins_rx_pkt[8];
+    thins_fds[slot].size_hi    = thins_rx_pkt[9];
+    if (seek_end != 0) {
+        thins_fds[slot].pos_lo = thins_rx_pkt[8];
+        thins_fds[slot].pos_hi = thins_rx_pkt[9];
+    } else {
+        thins_fds[slot].pos_lo = 0;
+        thins_fds[slot].pos_hi = 0;
+    }
+    return THINS_FD_BASE + slot;
+}
+
+u16 thins_open(u16 owner_core, u16 *rel_path) {
+    return thins_open_flags(owner_core, rel_path, THINS_OPEN_READ, 0);
+}
+
+u16 thins_open_write(u16 owner_core, u16 *rel_path) {
+    return thins_open_flags(
+        owner_core, rel_path, THINS_OPEN_READ | THINS_OPEN_WRITE | THINS_OPEN_CREATE | THINS_OPEN_TRUNC, 0
+    );
+}
+
+u16 thins_open_append(u16 owner_core, u16 *rel_path) {
+    return thins_open_flags(
+        owner_core, rel_path, THINS_OPEN_READ | THINS_OPEN_WRITE | THINS_OPEN_CREATE, 1
+    );
+}
+
+u16 thins_read_bytes(u16 fd, u16 *dst_buf, u16 max_bytes) {
+    u16 slot = fd - THINS_FD_BASE;
+    u16 dlen = 0;
+    u16 nw   = 0;
+    u16 i    = 0;
+    u16 nlo  = 0;
+
+    if (thins_connected == 0 || fd < THINS_FD_BASE || slot >= THINS_FD_MAX) {
+        return 0;
+    }
+    if (thins_fds[slot].in_use == 0 || thins_fds[slot].is_dir != 0 || max_bytes == 0) {
+        return 0;
+    }
+    if (max_bytes > 512) {
+        max_bytes = 512;
+    }
+
+    thins_tx_pkt[6] = thins_fds[slot].handle;
+    thins_tx_pkt[7] = max_bytes;
+    thins_tx_pkt[8] = thins_fds[slot].pos_lo;
+    thins_tx_pkt[9] = thins_fds[slot].pos_hi;
+
+    if (thins_rpc(THINS_MSG_FILE_READ, 0, thins_session_id, 8, 30) != 0) {
+        return 0;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_FILE_READ_R || thins_last_status != 0) {
+        return 0;
+    }
+
+    dlen = thins_rx_pkt[7];
+    if (dlen > max_bytes) {
+        dlen = max_bytes;
+    }
+    nw = (dlen + 1) >> 1;
+    i = 0;
+    while (i < nw) {
+        dst_buf[i] = thins_rx_pkt[10 + i];
+        i++;
+    }
+
+    nlo = thins_fds[slot].pos_lo + dlen;
+    if (nlo < thins_fds[slot].pos_lo) {
+        thins_fds[slot].pos_hi++;
+    }
+    thins_fds[slot].pos_lo = nlo;
+    return dlen;
+}
+
+u16 thins_write_bytes(u16 fd, u16 *src_buf, u16 byte_count) {
+    u16 slot = fd - THINS_FD_BASE;
+    u16 nw   = 0;
+    u16 i    = 0;
+    u16 wlen = 0;
+    u16 nlo  = 0;
+
+    if (thins_connected == 0 || fd < THINS_FD_BASE || slot >= THINS_FD_MAX) {
+        return 0;
+    }
+    if (thins_fds[slot].in_use == 0 || thins_fds[slot].is_dir != 0 || byte_count == 0) {
+        return 0;
+    }
+    if (byte_count > 512) {
+        byte_count = 512;
+    }
+
+    thins_tx_pkt[6] = thins_fds[slot].handle;
+    thins_tx_pkt[7] = byte_count;
+    thins_tx_pkt[8] = thins_fds[slot].pos_lo;
+    thins_tx_pkt[9] = thins_fds[slot].pos_hi;
+    nw = (byte_count + 1) >> 1;
+    i = 0;
+    while (i < nw) {
+        thins_tx_pkt[10 + i] = src_buf[i];
+        i++;
+    }
+    if ((byte_count & 0x0001) != 0) {
+        setbyte(thins_tx_pkt, 20 + byte_count, 0);
+    }
+
+    if (thins_rpc(THINS_MSG_FILE_WRITE, 0, thins_session_id, 8 + (nw << 1), 30) != 0) {
+        return 0;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_FILE_WRITE_R || thins_last_status != 0) {
+        return 0;
+    }
+
+    wlen = thins_rx_pkt[7];
+    nlo = thins_fds[slot].pos_lo + wlen;
+    if (nlo < thins_fds[slot].pos_lo) {
+        thins_fds[slot].pos_hi++;
+    }
+    thins_fds[slot].pos_lo = nlo;
+    return wlen;
+}
+
+// Stat a relative path on ThinServer. Returns 0 = OK, 2 = not found, 1 = other err.
+u16 thins_stat(u16 *rel_path, DirEntry *out) {
+    u16 plen  = 0;
+    u16 sw    = 0;
+    u16 etype = 0;
+    u16 af    = 0;
+
+    if (thins_connected == 0) {
+        return 1;
+    }
+    plen = thins_strlen(rel_path);
+    thins_tx_pkt[6] = plen;
+    sw = thins_write_padded_str(thins_tx_pkt, 7, rel_path, plen);
+
+    if (thins_rpc(THINS_MSG_FILE_STAT, 0, thins_session_id, 2 + (sw << 1), 30) != 0) {
+        return 1;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_FILE_STAT_R || thins_last_status != 0) {
+        if (thins_last_status == 11) {
+            return 2;                       // THINS_ERR_NOT_FOUND
+        }
+        return 1;
+    }
+
+    etype = thins_rx_pkt[6];
+    af    = thins_rx_pkt[7];
+    if (etype == THINS_ENTRY_DIR) {
+        out->attr = ATTR_DIRECTORY;
+    } else {
+        out->attr = ATTR_ARCHIVE;
+    }
+    if ((af & THINS_ATTR_RO) != 0) {
+        out->attr = out->attr | ATTR_READONLY;
+    }
+    out->size_lo = thins_rx_pkt[8];
+    out->size_hi = thins_rx_pkt[9];
+    thins_last_mtime_lo = thins_rx_pkt[10];
+    thins_last_mtime_hi = thins_rx_pkt[11];
+    tmp32_lo = 0;
+    tmp32_hi = 0;
+    thins_copy_leaf_name(rel_path, out->name);
+    return 0;
+}
+
+u16 thins_opendir(u16 owner_core, u16 *rel_path) {
+    DirEntry st;
+    u16 slot = 0xFFFF;
+
+    if (thins_connected == 0) {
+        return 0xFFFF;
+    }
+    if (thins_stat(rel_path, &st) != 0 || (st.attr & ATTR_DIRECTORY) == 0) {
+        return 0xFFFF;
+    }
+    slot = thins_alloc_slot();
+    if (slot == 0xFFFF) {
+        return 0xFFFF;
+    }
+    thins_fds[slot].in_use     = 1;
+    thins_fds[slot].is_dir     = 1;
+    thins_fds[slot].owner_core = owner_core;
+    thins_fds[slot].handle     = 0;
+    thins_fds[slot].pos_lo     = 0;         // next_idx
+    thins_fds[slot].pos_hi     = 0;
+    thins_fds[slot].dir_eof    = 0;
+    str_copy(thins_fds[slot].dir_path, rel_path, 32);
+    return THINS_FD_BASE + slot;
+}
+
+// Read next directory entry via paginated FILE_LIST (max_entries = 1). Returns 0 = OK, 1 = EOF.
+u16 thins_readdir(u16 fd, DirEntry *out) {
+    u16 slot  = fd - THINS_FD_BASE;
+    u16 plen  = 0;
+    u16 sw    = 0;
+    u16 cnt   = 0;
+    u16 etype = 0;
+    u16 af    = 0;
+    u16 i     = 0;
+    u16 ch    = 0;
+
+    if (thins_connected == 0 || fd < THINS_FD_BASE || slot >= THINS_FD_MAX) {
+        return 1;
+    }
+    if (thins_fds[slot].in_use == 0 || thins_fds[slot].is_dir == 0 || thins_fds[slot].dir_eof != 0) {
+        return 1;
+    }
+
+    plen = thins_strlen(thins_fds[slot].dir_path);
+    thins_tx_pkt[6] = thins_fds[slot].pos_lo;   // start_idx
+    thins_tx_pkt[7] = 1;                        // max_entries = 1
+    thins_tx_pkt[8] = 0;                        // fixed 40-byte entries
+    thins_tx_pkt[9] = plen;
+    sw = thins_write_padded_str(thins_tx_pkt, 10, thins_fds[slot].dir_path, plen);
+
+    if (thins_rpc(THINS_MSG_FILE_LIST, 0, thins_session_id, 8 + (sw << 1), 30) != 0) {
+        thins_fds[slot].dir_eof = 1;
+        return 1;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_FILE_LIST_R || thins_last_status != 0) {
+        thins_fds[slot].dir_eof = 1;
+        return 1;
+    }
+
+    thins_fds[slot].pos_lo = thins_rx_pkt[6];   // next_idx
+    cnt = thins_rx_pkt[7];
+    if ((thins_rx_pkt[8] & 0x0001) == 0) {
+        thins_fds[slot].dir_eof = 1;
+    }
+    if (cnt == 0) {
+        thins_fds[slot].dir_eof = 1;
+        return 1;
+    }
+
+    // Entry 0 starts at word 9: type(9), attr(10), size_lo(11), size_hi(12), name[32B](13..28)
+    etype = thins_rx_pkt[9];
+    af    = thins_rx_pkt[10];
+    if (etype == THINS_ENTRY_DIR) {
+        out->attr = ATTR_DIRECTORY;
+    } else {
+        out->attr = ATTR_ARCHIVE;
+    }
+    if ((af & THINS_ATTR_RO) != 0) {
+        out->attr = out->attr | ATTR_READONLY;
+    }
+    out->size_lo = thins_rx_pkt[11];
+    out->size_hi = thins_rx_pkt[12];
+    i = 0;
+    while (i < 15) {
+        ch = getbyte(thins_rx_pkt, 26 + i);
+        setbyte(out->name, i, ch);
+        if (ch == 0) {
+            if ((i & 0x0001) == 0) {
+                setbyte(out->name, i + 1, 0);
+            }
+            return 0;
+        }
+        i++;
+    }
+    setbyte(out->name, 15, 0);
+    return 0;
+}
+
+// Delete file (is_dir=0) or empty dir (is_dir=1). Returns 0=OK, 2=not found, 3=wrong/not empty, 1=err.
+u16 thins_delete(u16 *rel_path, u16 is_dir) {
+    u16 plen = 0;
+    u16 sw   = 0;
+
+    if (thins_connected == 0) {
+        return 1;
+    }
+    plen = thins_strlen(rel_path);
+    thins_tx_pkt[6] = is_dir;
+    thins_tx_pkt[7] = plen;
+    sw = thins_write_padded_str(thins_tx_pkt, 8, rel_path, plen);
+
+    if (thins_rpc(THINS_MSG_FILE_DELETE, 0, thins_session_id, 4 + (sw << 1), 30) != 0) {
+        return 1;
+    }
+    if (thins_last_status == 0) {
+        return 0;
+    }
+    if (thins_last_status == 11) {
+        return 2;                           // NOT_FOUND
+    }
+    if (thins_last_status == 14 || thins_last_status == 16) {
+        return 3;                           // NOT_EMPTY / WRONG_TYPE
+    }
+    return 1;
+}
+
+u16 thins_mkdir(u16 *rel_path) {
+    u16 plen = 0;
+    u16 sw   = 0;
+
+    if (thins_connected == 0) {
+        return 1;
+    }
+    plen = thins_strlen(rel_path);
+    thins_tx_pkt[6] = 0;                    // dir_flags
+    thins_tx_pkt[7] = plen;
+    sw = thins_write_padded_str(thins_tx_pkt, 8, rel_path, plen);
+
+    if (thins_rpc(THINS_MSG_DIR_CREATE, 0, thins_session_id, 4 + (sw << 1), 30) != 0) {
+        return 1;
+    }
+    if (thins_last_status == 0) {
+        return 0;
+    }
+    if (thins_last_status == 13) {
+        return 3;                           // EXISTS
+    }
+    return 1;
+}
+
+u16 thins_rename(u16 *from_rel, u16 *to_rel) {
+    u16 flen = 0;
+    u16 tlen = 0;
+    u16 sw1  = 0;
+    u16 sw2  = 0;
+
+    if (thins_connected == 0) {
+        return 1;
+    }
+    flen = thins_strlen(from_rel);
+    tlen = thins_strlen(to_rel);
+    thins_tx_pkt[6] = 0;                    // rename_flags (no overwrite by default)
+    thins_tx_pkt[7] = flen;
+    thins_tx_pkt[8] = tlen;
+    thins_tx_pkt[9] = 0;                    // reserved
+    sw1 = thins_write_padded_str(thins_tx_pkt, 10, from_rel, flen);
+    sw2 = thins_write_padded_str(thins_tx_pkt, 10 + sw1, to_rel, tlen);
+
+    if (thins_rpc(THINS_MSG_FILE_RENAME, 0, thins_session_id, 8 + ((sw1 + sw2) << 1), 30) != 0) {
+        return 1;
+    }
+    if (thins_last_status == 0) {
+        return 0;
+    }
+    if (thins_last_status == 13) {
+        return 3;                           // EXISTS
+    }
+    return 1;
+}

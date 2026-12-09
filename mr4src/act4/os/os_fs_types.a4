@@ -1,0 +1,29 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_fs_types.a4
+// Shared VFS / Directory Entry Types & Scratch Sector Buffer
+// ==============================================================================
+
+const u16 CWD_PATH_WORDS  = 32;         // 64-byte packed CWD string
+
+const u16 ATTR_READONLY   = 0x0001;
+const u16 ATTR_VOLUME_ID  = 0x0008;
+const u16 ATTR_DIRECTORY  = 0x0010;
+const u16 ATTR_ARCHIVE    = 0x0020;
+const u16 ATTR_LFN        = 0x000F;
+
+const u16 SYS_BUF_WORDS   = 256;
+
+u16 sec_buf[256];                       // Shared 512-byte (256-word) sector/transfer buffer
+u16 sys_buf[SYS_BUF_WORDS];             // Shared 512-byte syscall / shell transfer buffer
+u16 cwd_path[CWD_PATH_WORDS];           // Core 0 display CWD string (e.g. "/WORK" or "/NET")
+
+// Shared 32-bit scratch registers (used by FAT32 and stat reporting)
+u16 tmp32_lo = 0;
+u16 tmp32_hi = 0;
+
+type DirEntry {
+    u16 attr;
+    u16 size_lo;
+    u16 size_hi;
+    u16 name[8];                        // Null-terminated packed filename (up to 15 chars)
+};

@@ -1,0 +1,290 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_vfs_thin.a4
+// Lean ThinServer-Only VFS Router for SD-less Boards (Colorlight 5A-75B)
+//
+// Exports the exact same VFS API as os_vfs.a4 with zero FAT32/SD overhead,
+// mounting ThinServer directly at "/" (and accepting optional "/NET" alias).
+// ==============================================================================
+
+const u16 VFS_MAX_CORES = 16;
+
+u16 vfs_proc_net_rel[VFS_MAX_CORES * 16];   // 32-byte packed ThinServer relative CWD per core
+
+u16 vfs_has_net_prefix(u16 *p) {
+    u16 c4 = 0;
+    if (getbyte(p, 0) != 47) {
+        return 0;
+    }
+    if (ascii_upper(getbyte(p, 1)) != 78) {
+        return 0;
+    }
+    if (ascii_upper(getbyte(p, 2)) != 69) {
+        return 0;
+    }
+    if (ascii_upper(getbyte(p, 3)) != 84) {
+        return 0;
+    }
+    c4 = getbyte(p, 4);
+    if (c4 == 0 || c4 == 47) {
+        return 1;
+    }
+    return 0;
+}
+
+void vfs_strip_net_prefix(u16 *p, u16 *dst, u16 max_bytes) {
+    u16 i  = 4;
+    u16 o  = 0;
+    u16 ch = 0;
+    if (getbyte(p, 4) == 0) {
+        setbyte(dst, 0, 47);
+        setbyte(dst, 1, 0);
+        return;
+    }
+    while (o < (max_bytes - 1)) {
+        ch = getbyte(p, i);
+        setbyte(dst, o, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+        o++;
+    }
+    setbyte(dst, max_bytes - 1, 0);
+}
+
+void vfs_norm(u16 *path, u16 *out_rel) {
+    u16 stripped[32];
+    if (vfs_has_net_prefix(path) != 0) {
+        vfs_strip_net_prefix(path, stripped, 64);
+        thins_normalize_path(".", stripped, out_rel, 64);
+    } else {
+        thins_normalize_path(thins_cwd_rel, path, out_rel, 64);
+    }
+}
+
+void vfs_format_net_display_cwd(void) {
+    u16 i  = 0;
+    u16 o  = 1;
+    u16 ch = 0;
+    setbyte(cwd_path, 0, 47);               // "/"
+    if (!(getbyte(thins_cwd_rel, 0) == 46 && getbyte(thins_cwd_rel, 1) == 0)) {
+        while (o < 63) {
+            ch = getbyte(thins_cwd_rel, i);
+            if (ch == 0) {
+                break;
+            }
+            setbyte(cwd_path, o, ch);
+            o++;
+            i++;
+        }
+    }
+    setbyte(cwd_path, o, 0);
+}
+
+u16 vfs_mounted(void) {
+    return thins_connected;
+}
+
+void vfs_cwd_init_all(void) {
+    u16 i    = 0;
+    u16 base = 0;
+    while (i < VFS_MAX_CORES) {
+        base = i * 16;
+        setbyte(&vfs_proc_net_rel[base], 0, 46);
+        setbyte(&vfs_proc_net_rel[base], 1, 0);
+        i++;
+    }
+    setbyte(thins_cwd_rel, 0, 46);
+    setbyte(thins_cwd_rel, 1, 0);
+    vfs_format_net_display_cwd();
+}
+
+void vfs_use_cwd(u16 pid) {
+    u16 base = 0;
+    if (pid < VFS_MAX_CORES) {
+        base = pid * 16;
+        str_copy(thins_cwd_rel, &vfs_proc_net_rel[base], 32);
+    } else {
+        setbyte(thins_cwd_rel, 0, 46);
+        setbyte(thins_cwd_rel, 1, 0);
+    }
+}
+
+void vfs_save_cwd(u16 pid) {
+    u16 base = 0;
+    if (pid < VFS_MAX_CORES) {
+        base = pid * 16;
+        str_copy(&vfs_proc_net_rel[base], thins_cwd_rel, 32);
+    }
+}
+
+void vfs_inherit_cwd(u16 parent_pid, u16 child_pid) {
+    u16 pb = 0;
+    u16 cb = 0;
+    if (child_pid < VFS_MAX_CORES && parent_pid < VFS_MAX_CORES) {
+        pb = parent_pid * 16;
+        cb = child_pid * 16;
+        str_copy(&vfs_proc_net_rel[cb], &vfs_proc_net_rel[pb], 32);
+    }
+}
+
+void vfs_reset_cwd(u16 pid) {
+    u16 base = 0;
+    if (pid < VFS_MAX_CORES) {
+        base = pid * 16;
+        setbyte(&vfs_proc_net_rel[base], 0, 46);
+        setbyte(&vfs_proc_net_rel[base], 1, 0);
+    }
+}
+
+u16 vfs_open(u16 owner, u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_open(owner, thins_path_a);
+}
+
+u16 vfs_open_write(u16 owner, u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_open_write(owner, thins_path_a);
+}
+
+u16 vfs_open_append(u16 owner, u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_open_append(owner, thins_path_a);
+}
+
+void vfs_close(u16 fd) {
+    thins_close(fd);
+}
+
+void vfs_close_owner(u16 owner) {
+    thins_close_owner(owner);
+}
+
+u16 vfs_fd_size_lo(u16 fd) {
+    return thins_fds[fd - THINS_FD_BASE].size_lo;
+}
+
+u16 vfs_fd_size_hi(u16 fd) {
+    return thins_fds[fd - THINS_FD_BASE].size_hi;
+}
+
+u16 vfs_read_bytes(u16 fd, u16 *dst, u16 max_bytes) {
+    return thins_read_bytes(fd, dst, max_bytes);
+}
+
+u16 vfs_read_chunk_sec(u16 fd) {
+    return thins_read_bytes(fd, sec_buf, 512);
+}
+
+u16 vfs_write_bytes(u16 fd, u16 *src, u16 byte_count) {
+    return thins_write_bytes(fd, src, byte_count);
+}
+
+u16 vfs_opendir(u16 owner, u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_opendir(owner, thins_path_a);
+}
+
+u16 vfs_readdir(u16 fd, DirEntry *ent) {
+    return thins_readdir(fd, ent);
+}
+
+u16 vfs_stat(u16 *path, DirEntry *ent) {
+    vfs_norm(path, thins_path_a);
+    return thins_stat(thins_path_a, ent);
+}
+
+u16 vfs_unlink(u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_delete(thins_path_a, 0);
+}
+
+u16 vfs_mkdir(u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_mkdir(thins_path_a);
+}
+
+u16 vfs_rmdir(u16 *path) {
+    vfs_norm(path, thins_path_a);
+    return thins_delete(thins_path_a, 1);
+}
+
+u16 vfs_rename(u16 *src, u16 *dst) {
+    vfs_norm(src, thins_path_a);
+    vfs_norm(dst, thins_path_b);
+    return thins_rename(thins_path_a, thins_path_b);
+}
+
+u16 vfs_copy(u16 *src, u16 *dst, u16 *buf, u16 buf_bytes) {
+    u16 sfd = vfs_open(0, src);
+    u16 dfd = 0xFFFF;
+    u16 n   = 0;
+
+    if (sfd == 0xFFFF) {
+        return 2;
+    }
+    dfd = vfs_open_write(0, dst);
+    if (dfd == 0xFFFF) {
+        vfs_close(sfd);
+        return 1;
+    }
+    while (true) {
+        n = vfs_read_bytes(sfd, buf, buf_bytes);
+        if (n == 0) {
+            break;
+        }
+        if (vfs_write_bytes(dfd, buf, n) != n) {
+            vfs_close(dfd);
+            vfs_close(sfd);
+            return 1;
+        }
+    }
+    vfs_close(dfd);
+    vfs_close(sfd);
+    return 0;
+}
+
+u16 vfs_chdir(u16 *path) {
+    DirEntry st;
+    if (thins_connected == 0) {
+        return 1;
+    }
+    vfs_norm(path, thins_path_a);
+    if (thins_stat(thins_path_a, &st) != 0 || (st.attr & ATTR_DIRECTORY) == 0) {
+        return 2;
+    }
+    str_copy(thins_cwd_rel, thins_path_a, 64);
+    vfs_format_net_display_cwd();
+    return 0;
+}
+
+u16 vfs_chdir_worker(u16 *path) {
+    DirEntry st;
+    if (thins_connected == 0) {
+        return 1;
+    }
+    vfs_norm(path, thins_path_a);
+    if (thins_stat(thins_path_a, &st) != 0 || (st.attr & ATTR_DIRECTORY) == 0) {
+        return 2;
+    }
+    str_copy(thins_cwd_rel, thins_path_a, 64);
+    return 0;
+}
+
+u16 vfs_getcwd_path(u16 *out_buf, u16 max_bytes) {
+    vfs_format_net_display_cwd();
+    str_copy(out_buf, cwd_path, max_bytes);
+    return 0;
+}
+
+void vfs_print_df(void) {
+    if (thins_connected != 0) {
+        uart_puts("ThinServer: mounted at / (session ");
+        uart_put_dec16(thins_session_id);
+        uart_puts(", caps=0x");
+        uart_put_hex16(thins_caps);
+        uart_puts(")\r\n");
+    } else {
+        uart_puts("ThinServer not connected (run: thinsrv connect)\r\n");
+    }
+}

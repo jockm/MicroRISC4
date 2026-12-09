@@ -217,10 +217,10 @@ ULX3S_BAUD     ?= 3000000
 SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 
 .PHONY: all help setup analyze build apps \
-        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-fp4 test-vec test-mat test-mesh2d test-xi test-asm sim debug \
+        test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-fp4 test-vec test-mat test-mesh2d test-xi test-asm test-thinsrv sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh32 ulx3s-mesh40 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
-        generate-cl5 cl5-bit cl5-timing cl5-prog cl5-flash cl5-term \
+        generate-cl5 cl5-bit cl5-mr4os cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls \
@@ -717,6 +717,15 @@ cl5-bit: generate-cl5
 	@grep "Max frequency for clock" $(CL5_BLD)/nextpnr.log | tail -1
 	@echo "==> Colorlight bitstream ready: $(CL5_BIT)"
 	@$(DOT_CLEAN_CMD)
+
+cl5-mr4os:
+	@"$(MAKE)" cl5-bit \
+		CL5_PROGRAM=mr4src/act4/os/os_main_thin.a4 \
+		CL5_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		CL5_NOC_CORES=3 \
+		CL5_MEM_WORDS=32768 \
+		CL5_WORKER_MEM_WORDS=8192 \
+		CL5_CLOCK_MHZ=48
 
 cl5-timing:
 	@if [ ! -f "$(CL5_BLD)/nextpnr.log" ]; then \
@@ -1908,7 +1917,7 @@ endef
 #######
 
 # First we make the os variables.
-OS_BIN_NAMES := os_main
+OS_BIN_NAMES := os_main os_main_thin
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
@@ -1917,7 +1926,7 @@ $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os os-test test-os clean-os
+.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv clean-os
 
 $(OS_BUILD):
 	mkdir -p $(OS_BUILD)
@@ -1928,13 +1937,19 @@ $(OS_MAIN_ASM): $(OS_MAIN_A4) $(wildcard $(OS_SRC_DIR)/os/*.a4) | $(OS_BUILD)
 $(OS_MAIN_BIN) $(OS_MAIN_LST): $(OS_MAIN_ASM)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(OS_MAIN_BIN)" -l "$(OS_MAIN_LST)"
 
+$(OS_MAIN_THIN_ASM): $(OS_MAIN_THIN_A4) $(wildcard $(OS_SRC_DIR)/os/*.a4) | $(OS_BUILD)
+	$(COMPILE) $(OS_MAIN_THIN_A4) -o $(OS_MAIN_THIN_ASM) -I $(OS_SRC_DIR)/os -I lib
+
+$(OS_MAIN_THIN_BIN) $(OS_MAIN_THIN_LST): $(OS_MAIN_THIN_ASM)
+	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(OS_MAIN_THIN_BIN)" -l "$(OS_MAIN_THIN_LST)"
+
 $(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 lib/sys.a4 lib/fiber.a4 lib/term.a4 | $(OS_BUILD)
 	$(COMPILE) $< -o $@ -I $(OS_SRC_DIR)/os -I lib --org 0x0400 --nopreamble
 
 $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 	$(MR4ASM) -I $(LIB_DIR) --sparsebin "$<" -o "$@" -l "$(@:.prg=.lst)"
 
-os-build: $(OS_MAIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
+os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
 $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
 	rm -rf $(SD_SRC_DIR)
@@ -1966,6 +1981,9 @@ test-act4c:
 
 test-os: os-build sd-img test-act4c
 	$(PYTHON) $(TOOLS_DIR)/test_os.py --sd-image $(SD_IMG)
+
+test-thinsrv: os-build sd-img
+	$(PYTHON) $(TOOLS_DIR)/test_thinsrv.py --sd-image $(SD_IMG)
 
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR)

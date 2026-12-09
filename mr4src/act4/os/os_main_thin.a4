@@ -1,0 +1,45 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_main_thin.a4
+// Core 0 Lean ThinServer-Only OS Kernel Entry (Colorlight 5A-75B / SD-less)
+//
+// Omits os_sd.a4 & os_fat32.a4 so Core 0 fits comfortably inside 32K BRAM on
+// LFE5U-25F while mounting ThinServer directly at "/" over a single UART.
+// ==============================================================================
+
+import "os_uart.a4";
+import "os_fs_types.a4";
+import "os_thinserver.a4";
+import "os_vfs_thin.a4";
+import "os_proc.a4";
+import "os_shell.a4";
+import "os_syscall.a4";
+
+void main(void) {
+    proc_init();
+    thins_init();
+    proc_cwd_init_all();
+
+    uart_puts("\r\nMicroRISC4 OS v0.1-Thin (Core 0)\r\n");
+    if (thins_connect(15) == 0) {
+        uart_puts("ThinServer mounted OK (caps=0x");
+        uart_put_hex16(thins_caps);
+        uart_puts(")\r\n");
+        if (vfs_chdir("/WORK") == 0) {
+            proc_save_cwd(0);
+        }
+        if (vfs_stat("/BIN/BOOT.DO", &sys_ent) == 0 && (sys_ent.attr & ATTR_DIRECTORY) == 0) {
+            shell_cmd_do("/BIN/BOOT.DO", LINE_MAX - 1);
+        }
+    } else {
+        uart_puts("ThinServer connect skipped/failed (run: thinsrv connect)\r\n");
+    }
+    if (sh_script_fd == 0xFFFF) {
+        shell_prompt();
+    }
+
+    while (true) {
+        noc_poll_syscalls();
+        shell_poll();
+        shell_script_step();
+    }
+}

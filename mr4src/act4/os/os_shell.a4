@@ -94,10 +94,10 @@ void shell_tokenize(void) {
 }
 
 void shell_cmd_ls(void) {
-    u16 fd = fat32_opendir(0, sh_arg);
+    u16 fd = vfs_opendir(0, sh_arg);
     if (fd == 0xFFFF) {
-        if (fat_mounted == 0) {
-            uart_puts("SD/FAT32 not mounted\r\n");
+        if (vfs_mounted() == 0) {
+            uart_puts("No filesystem mounted\r\n");
         } else {
             uart_puts("Directory not found: ");
             uart_puts(sh_arg);
@@ -105,7 +105,7 @@ void shell_cmd_ls(void) {
         }
         return;
     }
-    while (fat32_readdir(fd, &sh_ent) == 0) {
+    while (vfs_readdir(fd, &sh_ent) == 0) {
         if ((sh_ent.attr & 0x0010) != 0) {
             uart_puts("<DIR>  ");
         } else {
@@ -114,7 +114,7 @@ void shell_cmd_ls(void) {
         uart_puts(sh_ent.name);
         uart_nl();
     }
-    fat32_close(fd);
+    vfs_close(fd);
 }
 
 void shell_cmd_pwd(void) {
@@ -124,11 +124,11 @@ void shell_cmd_pwd(void) {
 
 void shell_cmd_cd(void) {
     u16 err = 0;
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_chdir(sh_arg);
+    err = vfs_chdir(sh_arg);
     if (err == 0) {
         proc_save_cwd(0);
     } else {
@@ -144,11 +144,11 @@ void shell_cmd_mkdir(void) {
         uart_puts("Usage: mkdir <dir>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_mkdir(sh_arg);
+    err = vfs_mkdir(sh_arg);
     if (err == 0) {
         uart_puts("Created ");
         uart_puts(sh_arg);
@@ -170,11 +170,11 @@ void shell_cmd_rmdir(void) {
         uart_puts("Usage: rmdir <dir>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_rmdir(sh_arg);
+    err = vfs_rmdir(sh_arg);
     if (err == 0) {
         uart_puts("Removed dir ");
         uart_puts(sh_arg);
@@ -199,25 +199,23 @@ void shell_cmd_rmdir(void) {
 }
 
 void shell_cmd_cat(void) {
-    u16 fd     = 0xFFFF;
-    u16 rem_lo = 0;
-    u16 rem_hi = 0;
-    u16 chunk  = 0;
-    u16 i      = 0;
-    u16 ch     = 0;
-    u16 prev   = 0;
-    u16 wrote  = 0;
+    u16 fd    = 0xFFFF;
+    u16 chunk = 0;
+    u16 i     = 0;
+    u16 ch    = 0;
+    u16 prev  = 0;
+    u16 wrote = 0;
 
     if (getbyte(sh_arg, 0) == 0) {
         uart_puts("Usage: cat <file>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
 
-    fd = fat32_open(0, sh_arg);
+    fd = vfs_open(0, sh_arg);
     if (fd == 0xFFFF) {
         uart_puts("File not found: ");
         uart_puts(sh_arg);
@@ -225,15 +223,10 @@ void shell_cmd_cat(void) {
         return;
     }
 
-    rem_lo = fds[fd].size_lo;
-    rem_hi = fds[fd].size_hi;
-    while (rem_hi != 0 || rem_lo != 0) {
-        if (fat32_read_next_sector(fd) != 0) {
+    while (true) {
+        chunk = vfs_read_chunk_sec(fd);
+        if (chunk == 0) {
             break;
-        }
-        chunk = 512;
-        if (rem_hi == 0 && rem_lo < 512) {
-            chunk = rem_lo;
         }
         i = 0;
         while (i < chunk) {
@@ -246,12 +239,8 @@ void shell_cmd_cat(void) {
             wrote = 1;
             i++;
         }
-        if (rem_lo < chunk) {
-            rem_hi--;
-        }
-        rem_lo = rem_lo - chunk;
     }
-    fat32_close(fd);
+    vfs_close(fd);
     if (wrote != 0 && prev != 10) {
         uart_nl();
     }
@@ -263,11 +252,11 @@ void shell_cmd_rm(void) {
         uart_puts("Usage: rm <file>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_unlink(sh_arg);
+    err = vfs_unlink(sh_arg);
     if (err == 0) {
         uart_puts("Removed ");
         uart_puts(sh_arg);
@@ -320,8 +309,8 @@ void shell_cmd_write_mode(u16 append_mode) {
         }
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
 
@@ -338,9 +327,9 @@ void shell_cmd_write_mode(u16 append_mode) {
     o++;
 
     if (append_mode != 0) {
-        fd = fat32_open_append(0, sh_arg);
+        fd = vfs_open_append(0, sh_arg);
     } else {
-        fd = fat32_open_write(0, sh_arg);
+        fd = vfs_open_write(0, sh_arg);
     }
     if (fd == 0xFFFF) {
         uart_puts("Failed to open: ");
@@ -348,14 +337,14 @@ void shell_cmd_write_mode(u16 append_mode) {
         uart_nl();
         return;
     }
-    if (fat32_write_bytes(fd, sys_buf, o) != o) {
-        fat32_close(fd);
+    if (vfs_write_bytes(fd, sys_buf, o) != o) {
+        vfs_close(fd);
         uart_puts("Write error: ");
         uart_puts(sh_arg);
         uart_nl();
         return;
     }
-    fat32_close(fd);
+    vfs_close(fd);
     if (append_mode != 0) {
         uart_puts("Appended ");
     } else {
@@ -373,11 +362,11 @@ void shell_cmd_mv(void) {
         uart_puts("Usage: mv <src> <dst>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_rename(sh_arg, dst);
+    err = vfs_rename(sh_arg, dst);
     if (err == 0) {
         uart_puts("Moved ");
         uart_puts(sh_arg);
@@ -403,11 +392,11 @@ void shell_cmd_cp(void) {
         uart_puts("Usage: cp <src> <dst>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_copy(sh_arg, dst, sys_buf, SYS_BUF_WORDS << 1);
+    err = vfs_copy(sh_arg, dst, sys_buf, SYS_BUF_WORDS << 1);
     if (err == 0) {
         uart_puts("Copied ");
         uart_puts(sh_arg);
@@ -426,32 +415,7 @@ void shell_cmd_cp(void) {
 }
 
 void shell_cmd_df(void) {
-    u16 free_kb = 0;
-    u16 tot     = 0;
-
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
-        return;
-    }
-    if (fat32_df() != 0) {
-        uart_puts("df failed\r\n");
-        return;
-    }
-    tot = df_used_lo + df_free_lo;
-    if (sec_per_clus == 1) {
-        free_kb = df_free_lo >> 1;
-    } else {
-        free_kb = df_free_lo * (sec_per_clus >> 1);
-    }
-    uart_puts("Clusters: ");
-    uart_put_dec16(df_used_lo);
-    uart_puts(" used, ");
-    uart_put_dec16(df_free_lo);
-    uart_puts(" free (");
-    uart_put_dec16(tot);
-    uart_puts(" total, ");
-    uart_put_dec16(free_kb);
-    uart_puts(" KB free)\r\n");
+    vfs_print_df();
 }
 
 void shell_cmd_stat(void) {
@@ -463,11 +427,11 @@ void shell_cmd_stat(void) {
         uart_puts("Usage: stat <file>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
-    err = fat32_stat(sh_arg, &sh_ent);
+    err = vfs_stat(sh_arg, &sh_ent);
     if (err == 2) {
         uart_puts("File not found: ");
         uart_puts(sh_arg);
@@ -587,25 +551,25 @@ u16 shell_resolve_exec_path(u16 *name, u16 *out) {
     }
 
     // 1. Exact path / name
-    if (fat32_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+    if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
         str_copy(out, name, 32);
         return 1;
     }
     // 2. Append .PRG in CWD / explicit dir
     if (has_dot == 0) {
         shell_build_path(out, "", name, ".PRG");
-        if (fat32_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+        if (vfs_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
     }
     // 3 & 4. Search /BIN/ then / for bare program names
     if (has_slash == 0) {
         shell_build_path(out, "/BIN/", name, ext);
-        if (fat32_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+        if (vfs_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
         shell_build_path(out, "/", name, ext);
-        if (fat32_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+        if (vfs_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
     }
@@ -615,7 +579,7 @@ u16 shell_resolve_exec_path(u16 *name, u16 *out) {
 
 void shell_script_close(void) {
     if (sh_script_fd != 0xFFFF) {
-        fat32_close(sh_script_fd);
+        vfs_close(sh_script_fd);
         sh_script_fd = 0xFFFF;
     }
     sh_sc_pos = 0;
@@ -652,23 +616,23 @@ u16 shell_resolve_script_path(u16 *name, u16 *out) {
 
     if (has_slash != 0) {
         str_copy(out, name, 32);
-        if (fat32_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+        if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
         return 0;
     }
 
     shell_build_path(out, "/BIN/", name, ext);
-    if (fat32_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+    if (vfs_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
         return 1;
     }
-    if (fat32_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+    if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
         str_copy(out, name, 32);
         return 1;
     }
     if (has_dot == 0) {
         shell_build_path(out, "", name, ".DO");
-        if (fat32_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
+        if (vfs_stat(out, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
     }
@@ -689,12 +653,12 @@ void shell_cmd_do(u16 *path_arg, u16 arg_off) {
         uart_puts("Usage: do <file>\r\n");
         return;
     }
-    if (fat_mounted == 0) {
-        uart_puts("SD/FAT32 not mounted\r\n");
+    if (vfs_mounted() == 0) {
+        uart_puts("No filesystem mounted\r\n");
         return;
     }
     shell_resolve_script_path(path_arg, sc_path);
-    sh_script_fd = fat32_open(0, sc_path);
+    sh_script_fd = vfs_open(0, sc_path);
     if (sh_script_fd == 0xFFFF) {
         uart_puts("Script not found: ");
         uart_puts(path_arg);
@@ -816,6 +780,37 @@ void shell_cmd_bg(void) {
     }
 }
 
+void shell_cmd_thinsrv(void) {
+    if (str_eq(sh_arg, "ping") == 1) {
+        if (thins_ping() == 0) {
+            uart_puts("ThinServer PONG\r\n");
+        } else {
+            uart_puts("ThinServer ping failed\r\n");
+        }
+        return;
+    }
+    if (str_eq(sh_arg, "status") == 1) {
+        if (thins_connected != 0) {
+            uart_puts("ThinServer connected (session=");
+            uart_put_dec16(thins_session_id);
+            uart_puts(", caps=0x");
+            uart_put_hex16(thins_caps);
+            uart_puts(")\r\n");
+        } else {
+            uart_puts("ThinServer disconnected\r\n");
+        }
+        return;
+    }
+    // Default / "connect"
+    if (thins_connect(25) == 0) {
+        uart_puts("ThinServer connected (caps=0x");
+        uart_put_hex16(thins_caps);
+        uart_puts(")\r\n");
+    } else {
+        uart_puts("ThinServer connect failed\r\n");
+    }
+}
+
 void shell_exec(void) {
     u16 pid = 0;
     u16 err = 0;
@@ -880,7 +875,7 @@ void shell_exec(void) {
     }
 
     if (str_eq(sh_cmd, "help") == 1) {
-        uart_puts("Commands: ps, ! <file> [args], run/& <file> [args], do/@ <file> [args] ($1, $2, ...), fg [--fgoutput] <pid>, bg <pid>, kill <pid>, pwd, cd [dir], ls [dir], mkdir <dir>, rmdir <dir>, cat <file>, stat <path>, write/append <file> <text>, cp/mv <src> <dst>, rm <file>, df, echo <text>, clear\r\n");
+        uart_puts("Commands: ps, ! <file> [args], run/& <file> [args], do/@ <file> [args] ($1, $2, ...), fg [--fgoutput] <pid>, bg <pid>, kill <pid>, pwd, cd [dir], ls [dir], mkdir <dir>, rmdir <dir>, cat <file>, stat <path>, write/append <file> <text>, cp/mv <src> <dst>, rm <file>, df, thinsrv [connect|ping|status], echo <text>, clear\r\n");
     } else if (str_eq(sh_cmd, "do") == 1) {
         shell_cmd_do(sh_arg, sh_rest_idx);
     } else if (str_eq(sh_cmd, "ps") == 1) {
@@ -927,6 +922,8 @@ void shell_exec(void) {
         shell_cmd_df();
     } else if (str_eq(sh_cmd, "stat") == 1) {
         shell_cmd_stat();
+    } else if (str_eq(sh_cmd, "thinsrv") == 1) {
+        shell_cmd_thinsrv();
     } else if (str_eq(sh_cmd, "echo") == 1) {
         shell_cmd_echo();
     } else if (str_eq(sh_cmd, "clear") == 1) {
@@ -991,7 +988,7 @@ void shell_hist_load(u16 nav_back) {
 u16 shell_script_getc(void) {
     u16 ch = 0;
     if (sh_sc_pos >= sh_sc_len) {
-        sh_sc_len = fat32_read_bytes(sh_script_fd, sh_sc_buf, LINE_MAX);
+        sh_sc_len = vfs_read_bytes(sh_script_fd, sh_sc_buf, LINE_MAX);
         sh_sc_pos = 0;
         if (sh_sc_len == 0) {
             return 0xFFFF;
@@ -1166,7 +1163,7 @@ void shell_script_step(void) {
 }
 
 void shell_poll(void) {
-    u16 ch  = uart_poll_getc();
+    u16 ch  = thins_poll_console_getc();
     u16 pid = 0;
     if (ch == 0xFFFF) {
         return;

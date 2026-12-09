@@ -334,7 +334,7 @@ python3 tools/mr4sim.py --enable-math build/my_app.bin
    make ulx3s-term
    ```
 
-   Press **PWR** on the board to see `MiniRISC4 OS v0.1 (Core 0)`,
+   Press **PWR** on the board to see `MiniRISC4 OS v0.2 (Core 0)`,
    `FAT32 mounted OK`, and the `mr4> ` prompt (`! ls`, `! cat README.TXT`,
    `! ps`, `&fibers`, `! mul`).
 

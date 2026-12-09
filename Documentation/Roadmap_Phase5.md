@@ -301,3 +301,11 @@ Phase 5 is complete when:
 4. **Shell 2.0 & Software Tools:** Redirection (`<`, `>`, `>>`), pipelines (`|`), `if`/`else`/`while` scripts, `ls -l`, `more`, `wc`, `tail`, `diff`, `find`, `grep`, `MBUILD.PRG`, `ROFF.PRG` + `!MAN`, and >= 2 games run natively on MR4OS and pass `tools/test_os.py`.
 5. **ACT4 Stdlib, Ergonomics & Conditional Imports:** Importing `std_*.a4` emits only referenced functions/runtime stubs on both host `act4c.py` and resident `ACT4C.PRG`, with `for`, `switch`, `enum`, ROM `const` tables, and `import[COND]`/`import[!COND]` verified end-to-end.
 6. **Phase 5b Mr OS Polish:** `BootOS` boots `/MR.OS` from SD Card or `ThinServer` (including 8-core Colorlight SDRAM), `ThinServer` network proxy syscalls work from user apps, 31-character long filenames work across FAT32 and `ThinServer`, "Mr OS" branding is adopted, and all tools/docs have `--help`/usage plus an in-OS tutorial.
+7. **Address Open Questions and Make New Track Items If Needed:**
+    1. Do we need `os_main_thin.a4` thin anymore, given we can boot from thinserver?
+    2. Have we documented how to build our different configurations, generate reports, and what to look for in them?
+    3. I have manually bumped the version number of Mr OS to 0.2, have I missed anywhere?
+    4. Do We have a make target to launch ThinServer and then launch Mr OS in emulation to boot from the server?
+        1. Is it documented?
+    5. We set lots of variables on make targets and I am wondering if there is a better way.  Does make support something like node's `.env` file?  That way we could have a local file with ALL things that are specific to the user's environment so we don't need to specify them ALL the time? Like `.env` we would check in a template file, but not the user's working version
+

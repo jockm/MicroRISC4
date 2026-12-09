@@ -1,0 +1,216 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/more.a4
+// Classic Software Tools Interactive Screen-by-Screen Pager
+// Usage: ! MORE [-N] [file]  (default 22 lines/page; Space=page, Enter=line, q=quit)
+// Works cleanly at the end of pipelines (`! CAT BIG.TXT | MORE`) via sys_tty_getc!
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 IO_WORDS = 256;               // 512-byte buffered file I/O
+const u16 TERM_COLS = 80;
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 file_buf[24];
+u16 read_buf[IO_WORDS + 1];
+u16 out_buf[40];
+u16 out_len    = 0;
+u16 out_redir  = 0;
+
+u16 page_rows  = 22;
+u16 cur_row    = 0;
+u16 cur_col    = 0;
+u16 quit_flag  = 0;
+
+void mr_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void mr_putc(u16 ch) {
+    if (out_len >= 60) {
+        mr_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void mr_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        mr_putc(ch);
+        i++;
+    }
+}
+
+void more_pause(void) {
+    u16 key = 0;
+    mr_putc(27);
+    mr_puts("[7m--More--");
+    mr_putc(27);
+    mr_puts("[0m");
+    mr_flush();
+    while (true) {
+        if (sys_tty_getc(&key) != 0) {
+            quit_flag = 1;
+            break;
+        }
+        if (key == 113 || key == 81 || key == 3) {      // 'q', 'Q', Ctrl-C
+            quit_flag = 1;
+            break;
+        }
+        if (key == 32) {                                // Space -> next full page
+            cur_row = 0;
+            break;
+        }
+        if (key == 13 || key == 10) {                   // Enter -> advance 1 line
+            if (cur_row > 0) {
+                cur_row--;
+            }
+            break;
+        }
+    }
+    // Erase "--More--" banner cleanly
+    sys_puts("\r        \r");
+}
+
+void emit_ch(u16 ch) {
+    if (quit_flag != 0) {
+        return;
+    }
+    if (ch == 13) {
+        return;
+    }
+    if (ch == 10) {
+        if (out_redir == 0) {
+            mr_putc(13);
+        }
+        mr_putc(10);
+        cur_col = 0;
+        cur_row++;
+        if (out_redir == 0 && cur_row >= page_rows) {
+            more_pause();
+        }
+        return;
+    }
+    mr_putc(ch);
+    if (ch == 9) {
+        cur_col = (cur_col + 8) & 0xFFF8;
+    } else {
+        cur_col++;
+    }
+    if (out_redir == 0 && cur_col >= TERM_COLS) {
+        cur_col = 0;
+        cur_row++;
+        if (cur_row >= page_rows) {
+            more_pause();
+        }
+    }
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void main(void) {
+    u16 pos    = 0;
+    u16 tlen   = 0;
+    u16 has_f  = 0;
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+
+    arg_buf[0]  = 0;
+    file_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) >= 48 && getbyte(tok_buf, 1) <= 57) {
+            i = 1;
+            page_rows = 0;
+            while (getbyte(tok_buf, i) >= 48 && getbyte(tok_buf, i) <= 57) {
+                page_rows = (page_rows * 10) + (getbyte(tok_buf, i) - 48);
+                i++;
+            }
+            if (page_rows == 0) {
+                page_rows = 22;
+            }
+        } else if (has_f == 0) {
+            i = 0;
+            while (i <= tlen && i < 47) {
+                setbyte(file_buf, i, getbyte(tok_buf, i));
+                i++;
+            }
+            setbyte(file_buf, i, 0);
+            has_f = 1;
+        }
+    }
+
+    if (has_f != 0 && !(getbyte(file_buf, 0) == 45 && getbyte(file_buf, 1) == 0)) {
+        if (sys_open(file_buf, O_RDONLY, &fd) != 0) {
+            mr_puts("more: cannot open ");
+            mr_puts(file_buf);
+            if (out_redir == 0) { mr_putc(13); }
+            mr_putc(10);
+            mr_flush();
+            sys_exit(1);
+        }
+        while (quit_flag == 0 && sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+            if (nwords == 0) {
+                break;
+            }
+            nbytes = nwords << 1;
+            i = 0;
+            while (i < nbytes && quit_flag == 0) {
+                ch = getbyte(read_buf, i);
+                if (ch == 0) {
+                    break;
+                }
+                emit_ch(ch);
+                i++;
+            }
+        }
+        sys_close(fd);
+    } else {
+        while (quit_flag == 0 && sys_getchar(&ch) == 0) {
+            emit_ch(ch);
+        }
+    }
+
+    mr_flush();
+    sys_exit(0);
+}

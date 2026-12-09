@@ -15,6 +15,7 @@ const u16 SYS_CON_MODE  = 0x08;
 const u16 SYS_UI_POLL   = 0x09;
 const u16 SYS_DUP2      = 0x0A;
 const u16 SYS_PIPE      = 0x0B;
+const u16 SYS_REBOOT    = 0x0C;
 
 const u16 SYS_WRITE_CON = 0x10;
 const u16 SYS_SPAWN     = 0x11;
@@ -158,6 +159,29 @@ u16 sys_getchar(u16 *out_ch) {
     while (rc == ERR_EMPTY) {
         rc = sys_getc(out_ch);
     }
+    return rc;
+}
+
+// Blocking console keyboard read bypassing stdin redirection (like /dev/tty for pagers).
+u16 sys_tty_getc(u16 *out_ch) {
+    u16 rc = ERR_EMPTY;
+    while (rc == ERR_EMPTY) {
+        asm {
+            LD0     R1
+            INC     R1
+            LD0     R2
+            LD0     R0
+            INC     R0
+            TRAP    R0, 0x03
+            LOAD16  R0, __sys_r1
+            LD      (R0), R1
+            LOAD16  R0, __sys_r2
+            LD      (R0), R2
+        }
+        rc = _sys_r1;
+    }
+    _sys_w = out_ch;
+    _sys_w[0] = _sys_r2;
     return rc;
 }
 
@@ -768,4 +792,14 @@ u16 sys_pipe(u16 *out_rd_fd, u16 *out_wr_fd) {
     _sys_w = out_wr_fd;
     _sys_w[0] = _sys_r2 >> 8;
     return _sys_r1;
+}
+
+void sys_reboot(void) {
+    asm {
+        LD0     R1
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0C
+    }
 }

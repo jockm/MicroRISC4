@@ -16,6 +16,7 @@ const u16 SYS_CON_MODE  = 0x08;
 const u16 SYS_UI_POLL   = 0x09;
 const u16 SYS_DUP2      = 0x0A;
 const u16 SYS_PIPE      = 0x0B;
+const u16 SYS_REBOOT    = 0x0C;
 
 // Class B: Buffer Out (0x10..0x1F)
 const u16 SYS_WRITE_CON = 0x10;
@@ -151,7 +152,7 @@ void handle_syscall(void) {
     if (id == SYS_GETC) {
         arg1 = noc_rx_word();
         arg2 = noc_rx_word();
-        if (pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
+        if (arg1 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
             fd = proc_stdin_fd[pid];
             if ((fd & 0xFFF0) == STDIO_PIPE_RD_BASE) {
                 ch = pipe_read_byte(fd & STDIO_PIPE_MASK);
@@ -295,6 +296,30 @@ void handle_syscall(void) {
             sys_reply(ERR_IO, 0);
         } else {
             sys_reply(ERR_OK, ((STDIO_PIPE_WR_BASE | arg1) << 8) | (STDIO_PIPE_RD_BASE | arg1));
+        }
+        return;
+    }
+
+    if (id == SYS_REBOOT) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        con_redir_end();
+        fd = 1;
+        while (fd < num_cores) {
+            if (procs[fd].state != PROC_FREE) {
+                proc_kill(fd);
+            }
+            fd++;
+        }
+        noc_req_mask  = 0;
+        fg_pipe_count = 0;
+        if (con_remote_mode != 0) {
+            thins_console_set_mode(0);
+        }
+        uart_puts("\r\nRebooting MR4OS...\r\n");
+        asm {
+            LOAD16  R0, 0x0100
+            JMP     R0
         }
         return;
     }

@@ -1,0 +1,238 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/tail.a4
+// Classic Software Tools Streaming Last-N-Lines Filter
+// Usage: ! TAIL [-n N | -N] [file]   (default N = 10, max 32; reads stdin if no file)
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 IO_WORDS    = 256;            // 512-byte buffered file I/O
+const u16 RING_MAX    = 32;
+const u16 LINE_WORDS  = 64;             // 128 bytes per stored line
+const u16 LINE_BYTES  = LINE_WORDS << 1;
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 file_buf[24];
+u16 read_buf[IO_WORDS + 1];
+u16 ring_buf[RING_MAX * LINE_WORDS];
+u16 out_buf[40];
+u16 out_len    = 0;
+u16 out_redir  = 0;
+
+u16 keep_n     = 10;
+u16 head_slot  = 0;
+u16 total_seen = 0;
+u16 cur_len    = 0;
+
+void tl_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void tl_putc(u16 ch) {
+    if (out_len >= 60) {
+        tl_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void tl_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        tl_putc(ch);
+        i++;
+    }
+}
+
+void tl_nl(void) {
+    if (out_redir == 0) {
+        tl_putc(13);
+    }
+    tl_putc(10);
+}
+
+void commit_line(void) {
+    u16 *slot = &ring_buf[head_slot * LINE_WORDS];
+    setbyte(slot, cur_len, 0);
+    head_slot++;
+    if (head_slot >= keep_n) {
+        head_slot = 0;
+    }
+    if (total_seen < 65000) {
+        total_seen++;
+    }
+    cur_len = 0;
+}
+
+void feed_ch(u16 ch) {
+    u16 *slot = 0;
+    if (ch == 13) {
+        return;
+    }
+    if (ch == 10) {
+        commit_line();
+        return;
+    }
+    if (cur_len < (LINE_BYTES - 1)) {
+        slot = &ring_buf[head_slot * LINE_WORDS];
+        setbyte(slot, cur_len, ch);
+        cur_len++;
+    }
+}
+
+u16 parse_u16_str(u16 *s) {
+    u16 i  = 0;
+    u16 v  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        v = (v * 10) + (ch - 48);
+        i++;
+    }
+    return v;
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void main(void) {
+    u16 pos    = 0;
+    u16 tlen   = 0;
+    u16 has_f  = 0;
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+    u16 count  = 0;
+    u16 idx    = 0;
+
+    arg_buf[0]  = 0;
+    file_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 110 && tlen == 2) {
+            // `-n N`
+            tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+            if (tlen > 0) {
+                keep_n = parse_u16_str(tok_buf);
+            }
+        } else if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) >= 48 && getbyte(tok_buf, 1) <= 57) {
+            // `-N` shorthand
+            i = 1;
+            keep_n = 0;
+            while (getbyte(tok_buf, i) >= 48 && getbyte(tok_buf, i) <= 57) {
+                keep_n = (keep_n * 10) + (getbyte(tok_buf, i) - 48);
+                i++;
+            }
+        } else if (has_f == 0) {
+            i = 0;
+            while (i <= tlen && i < 47) {
+                setbyte(file_buf, i, getbyte(tok_buf, i));
+                i++;
+            }
+            setbyte(file_buf, i, 0);
+            has_f = 1;
+        }
+    }
+
+    if (keep_n == 0) {
+        sys_exit(0);
+    }
+    if (keep_n > RING_MAX) {
+        keep_n = RING_MAX;
+    }
+
+    if (has_f != 0 && !(getbyte(file_buf, 0) == 45 && getbyte(file_buf, 1) == 0)) {
+        if (sys_open(file_buf, O_RDONLY, &fd) != 0) {
+            tl_puts("tail: cannot open ");
+            tl_puts(file_buf);
+            tl_nl();
+            tl_flush();
+            sys_exit(1);
+        }
+        while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+            if (nwords == 0) {
+                break;
+            }
+            nbytes = nwords << 1;
+            i = 0;
+            while (i < nbytes) {
+                ch = getbyte(read_buf, i);
+                if (ch == 0) {
+                    break;
+                }
+                feed_ch(ch);
+                i++;
+            }
+        }
+        sys_close(fd);
+    } else {
+        while (sys_getchar(&ch) == 0) {
+            feed_ch(ch);
+        }
+    }
+
+    if (cur_len > 0) {
+        commit_line();
+    }
+
+    if (total_seen < keep_n) {
+        count = total_seen;
+        idx   = 0;
+    } else {
+        count = keep_n;
+        idx   = head_slot;
+    }
+
+    i = 0;
+    while (i < count) {
+        tl_puts(&ring_buf[idx * LINE_WORDS]);
+        tl_nl();
+        idx++;
+        if (idx >= keep_n) {
+            idx = 0;
+        }
+        i++;
+    }
+    tl_flush();
+    sys_exit(0);
+}

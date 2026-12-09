@@ -1,0 +1,348 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/grep.a4
+// Classic Software Tools Line Filter (Substring & * / ? Glob Matching)
+// Usage: ! GREP [-i] [-v] [-n] [-c] <pattern> [file]
+// Exit:  0 = match found, 1 = no match, 2 = error
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 IO_WORDS  = 256;              // 512-byte buffered file I/O
+const u16 LINE_MAX  = 240;
+
+u16 arg_buf[40];
+u16 pat_buf[32];
+u16 file_buf[24];
+u16 tok_buf[32];
+u16 read_buf[IO_WORDS + 1];
+u16 line_buf[128];
+u16 out_buf[40];
+u16 out_len   = 0;
+u16 out_redir = 0;
+
+u16 flag_i    = 0;                      // Case-insensitive
+u16 flag_v    = 0;                      // Invert match
+u16 flag_n    = 0;                      // Prefix line numbers
+u16 flag_c    = 0;                      // Count matching lines only
+u16 is_glob   = 0;                      // 1 if pattern contains '*' or '?'
+u16 line_num  = 0;
+u16 match_cnt = 0;
+
+void gr_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void gr_putc(u16 ch) {
+    if (out_len >= 60) {
+        gr_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void gr_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        gr_putc(ch);
+        i++;
+    }
+}
+
+void gr_nl(void) {
+    if (out_redir == 0) {
+        gr_putc(13);
+    }
+    gr_putc(10);
+}
+
+void gr_put_u16(u16 v) {
+    u16 d[6];
+    u16 n = 0;
+    if (v == 0) {
+        gr_putc(48);
+        return;
+    }
+    while (v > 0) {
+        d[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        gr_putc(d[n]);
+    }
+}
+
+u16 fold_ch(u16 ch) {
+    if (flag_i != 0 && ch >= 65 && ch <= 90) {
+        return ch + 32;
+    }
+    return ch;
+}
+
+// Iterative glob matcher supporting '*' and '?' over entire string (O(N*M) worst case, zero recursion)
+u16 glob_match(u16 *str, u16 *pat) {
+    u16 si     = 0;
+    u16 pi     = 0;
+    u16 star_p = 0xFFFF;
+    u16 star_s = 0;
+    u16 sc     = 0;
+    u16 pc     = 0;
+
+    while (true) {
+        sc = getbyte(str, si);
+        if (sc == 0) {
+            break;
+        }
+        pc = getbyte(pat, pi);
+        if (pc == 63 || fold_ch(pc) == fold_ch(sc)) {  // '?' or exact char
+            si++;
+            pi++;
+        } else if (pc == 42) {                          // '*'
+            star_p = pi;
+            star_s = si;
+            pi++;
+        } else if (star_p != 0xFFFF) {
+            pi = star_p + 1;
+            star_s++;
+            si = star_s;
+        } else {
+            return 0;
+        }
+    }
+    while (getbyte(pat, pi) == 42) {
+        pi++;
+    }
+    if (getbyte(pat, pi) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 substr_match(u16 *hay, u16 hlen, u16 *ndl) {
+    u16 nlen = 0;
+    u16 i    = 0;
+    u16 j    = 0;
+
+    while (getbyte(ndl, nlen) != 0) {
+        nlen++;
+    }
+    if (nlen == 0) {
+        return 1;
+    }
+    if (nlen > hlen) {
+        return 0;
+    }
+    while ((i + nlen) <= hlen) {
+        j = 0;
+        while (j < nlen && fold_ch(getbyte(hay, i + j)) == fold_ch(getbyte(ndl, j))) {
+            j++;
+        }
+        if (j == nlen) {
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+void process_line(u16 llen) {
+    u16 matched = 0;
+
+    line_num++;
+    setbyte(line_buf, llen, 0);
+    if (is_glob != 0) {
+        matched = glob_match(line_buf, pat_buf);
+    } else {
+        matched = substr_match(line_buf, llen, pat_buf);
+    }
+    if (flag_v != 0) {
+        matched = matched ^ 1;
+    }
+    if (matched != 0) {
+        match_cnt++;
+        if (flag_c == 0) {
+            if (flag_n != 0) {
+                gr_put_u16(line_num);
+                gr_putc(58);                // ':'
+            }
+            gr_puts(line_buf);
+            gr_nl();
+        }
+    }
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i    = pos_p[0];
+    u16 o    = 0;
+    u16 ch   = 0;
+    u16 in_q = 0;
+
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    if (getbyte(src, i) == 34) {
+        in_q = 1;
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        if (in_q != 0) {
+            if (ch == 34) {
+                i++;
+                break;
+            }
+        } else if (ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void main(void) {
+    u16 pos     = 0;
+    u16 tlen    = 0;
+    u16 has_pat = 0;
+    u16 has_f   = 0;
+    u16 j       = 0;
+    u16 ch      = 0;
+    u16 fd      = 0;
+    u16 nwords  = 0;
+    u16 nbytes  = 0;
+    u16 llen    = 0;
+
+    arg_buf[0] = 0;
+    pat_buf[0] = 0;
+    file_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 60);
+        if (tlen == 0) {
+            break;
+        }
+        if (has_pat == 0 && getbyte(tok_buf, 0) == 45 && tlen > 1) {
+            j = 1;
+            while (j < tlen) {
+                ch = getbyte(tok_buf, j);
+                if (ch == 105) {
+                    flag_i = 1;                     // 'i'
+                } else if (ch == 118) {
+                    flag_v = 1;                     // 'v'
+                } else if (ch == 110) {
+                    flag_n = 1;                     // 'n'
+                } else if (ch == 99) {
+                    flag_c = 1;                     // 'c'
+                }
+                j++;
+            }
+        } else if (has_pat == 0) {
+            j = 0;
+            while (j <= tlen) {
+                ch = getbyte(tok_buf, j);
+                setbyte(pat_buf, j, ch);
+                if (ch == 42 || ch == 63) {         // '*' or '?'
+                    is_glob = 1;
+                }
+                j++;
+            }
+            has_pat = 1;
+        } else if (has_f == 0) {
+            j = 0;
+            while (j <= tlen && j < 47) {
+                setbyte(file_buf, j, getbyte(tok_buf, j));
+                j++;
+            }
+            setbyte(file_buf, j, 0);
+            has_f = 1;
+        }
+    }
+
+    if (has_pat == 0) {
+        gr_puts("Usage: grep [-i] [-v] [-n] [-c] <pattern> [file]");
+        gr_nl();
+        gr_flush();
+        sys_exit(2);
+    }
+
+    if (has_f != 0 && !(getbyte(file_buf, 0) == 45 && getbyte(file_buf, 1) == 0)) {
+        if (sys_open(file_buf, O_RDONLY, &fd) != 0) {
+            gr_puts("grep: cannot open ");
+            gr_puts(file_buf);
+            gr_nl();
+            gr_flush();
+            sys_exit(2);
+        }
+        while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+            if (nwords == 0) {
+                break;
+            }
+            nbytes = nwords << 1;
+            j = 0;
+            while (j < nbytes) {
+                ch = getbyte(read_buf, j);
+                if (ch == 0) {
+                    break;
+                }
+                if (ch == 13) {
+                    j++;
+                    continue;
+                }
+                if (ch == 10) {
+                    process_line(llen);
+                    llen = 0;
+                } else if (llen < LINE_MAX) {
+                    setbyte(line_buf, llen, ch);
+                    llen++;
+                }
+                j++;
+            }
+        }
+        sys_close(fd);
+    } else {
+        while (sys_getchar(&ch) == 0) {
+            if (ch == 13) {
+                continue;
+            }
+            if (ch == 10) {
+                process_line(llen);
+                llen = 0;
+            } else if (llen < LINE_MAX) {
+                setbyte(line_buf, llen, ch);
+                llen++;
+            }
+        }
+    }
+
+    if (llen > 0) {
+        process_line(llen);
+    }
+    if (flag_c != 0) {
+        gr_put_u16(match_cnt);
+        gr_nl();
+    }
+    gr_flush();
+    if (match_cnt > 0) {
+        sys_exit(0);
+    }
+    sys_exit(1);
+}

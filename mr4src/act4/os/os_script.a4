@@ -52,6 +52,13 @@ void script_init(void) {
     sh_rec_depth   = 0;
     sh_if_sp       = 0;
     sh_wh_sp       = 0;
+    sh_len         = 0;
+    sh_script_fd   = 0xFFFF;
+    sh_time_active = 0;
+    sh_esc_state   = 0;
+    sh_hist_count  = 0;
+    sh_hist_next   = 0;
+    sh_hist_nav    = 0;
 }
 
 // ------------------------------------------------------------------------------

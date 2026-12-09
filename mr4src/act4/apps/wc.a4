@@ -1,0 +1,332 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/wc.a4
+// Classic Software Tools Word / Line / Byte Counter
+// Usage: ! WC [-l] [-w] [-c] [file ...]  (reads stdin when no file given)
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 IO_WORDS = 256;               // 512-byte buffered file I/O
+
+u16 arg_buf[40];
+u16 read_buf[IO_WORDS + 1];
+u16 out_buf[40];
+u16 out_len    = 0;
+u16 out_redir  = 0;
+
+u16 flag_l     = 0;
+u16 flag_w     = 0;
+u16 flag_c     = 0;
+
+u16 tot_l_lo   = 0;
+u16 tot_l_hi   = 0;
+u16 tot_w_lo   = 0;
+u16 tot_w_hi   = 0;
+u16 tot_c_lo   = 0;
+u16 tot_c_hi   = 0;
+
+u16 cur_l_lo   = 0;
+u16 cur_l_hi   = 0;
+u16 cur_w_lo   = 0;
+u16 cur_w_hi   = 0;
+u16 cur_c_lo   = 0;
+u16 cur_c_hi   = 0;
+
+u16 tok_buf[24];
+
+void wc_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void wc_putc(u16 ch) {
+    if (out_len >= 60) {
+        wc_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void wc_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        wc_putc(ch);
+        i++;
+    }
+}
+
+void wc_nl(void) {
+    if (out_redir == 0) {
+        wc_putc(13);
+    }
+    wc_putc(10);
+    wc_flush();
+}
+
+// Print 32-bit unsigned integer (hi:lo) right-aligned in width `w` spaces.
+void wc_put_u32_pad(u16 hi, u16 lo, u16 width) {
+    u16 digs[12];
+    u16 n    = 0;
+    u16 qh   = 0;
+    u16 ql   = 0;
+    u16 rem  = 0;
+    u16 bit  = 0;
+    u16 top  = 0;
+    u16 pad  = 0;
+
+    if (hi == 0 && lo == 0) {
+        digs[0] = 48;
+        n = 1;
+    } else {
+        while (hi != 0 || lo != 0) {
+            // Divide (hi:lo) by 10 via restoring shift-subtract
+            qh  = 0;
+            ql  = 0;
+            rem = 0;
+            bit = 0;
+            while (bit < 32) {
+                if (bit < 16) {
+                    top = (hi >> (15 - bit)) & 1;
+                } else {
+                    top = (lo >> (31 - bit)) & 1;
+                }
+                rem = (rem << 1) | top;
+                qh = (qh << 1) | (ql >> 15);
+                ql = ql << 1;
+                if (rem >= 10) {
+                    rem = rem - 10;
+                    ql = ql | 1;
+                }
+                bit++;
+            }
+            digs[n] = rem + 48;
+            n++;
+            hi = qh;
+            lo = ql;
+        }
+    }
+    while (n + pad < width) {
+        wc_putc(32);
+        pad++;
+    }
+    while (n > 0) {
+        n--;
+        wc_putc(digs[n]);
+    }
+}
+
+void inc_u32(u16 *hi_p, u16 *lo_p) {
+    lo_p[0] = lo_p[0] + 1;
+    if (lo_p[0] == 0) {
+        hi_p[0] = hi_p[0] + 1;
+    }
+}
+
+void add_u32(u16 *d_hi, u16 *d_lo, u16 s_hi, u16 s_lo) {
+    u16 nlo = d_lo[0] + s_lo;
+    u16 cy  = 0;
+    if (nlo < d_lo[0]) {
+        cy = 1;
+    }
+    d_lo[0] = nlo;
+    d_hi[0] = d_hi[0] + s_hi + cy;
+}
+
+u16 is_space(u16 ch) {
+    if (ch == 32 || ch == 9 || ch == 10 || ch == 13) {
+        return 1;
+    }
+    return 0;
+}
+
+void wc_print_row(u16 l_hi, u16 l_lo, u16 w_hi, u16 w_lo, u16 c_hi, u16 c_lo, u16 *label) {
+    u16 first = 1;
+    if (flag_l != 0) {
+        wc_put_u32_pad(l_hi, l_lo, 6);
+        first = 0;
+    }
+    if (flag_w != 0) {
+        if (first == 0) { wc_putc(32); }
+        wc_put_u32_pad(w_hi, w_lo, 6);
+        first = 0;
+    }
+    if (flag_c != 0) {
+        if (first == 0) { wc_putc(32); }
+        wc_put_u32_pad(c_hi, c_lo, 6);
+    }
+    if (label != 0 && getbyte(label, 0) != 0) {
+        wc_putc(32);
+        wc_puts(label);
+    }
+    wc_nl();
+}
+
+void wc_feed_byte(u16 ch, u16 *in_word) {
+    inc_u32(&cur_c_hi, &cur_c_lo);
+    if (ch == 10) {
+        inc_u32(&cur_l_hi, &cur_l_lo);
+    }
+    if (is_space(ch) != 0) {
+        in_word[0] = 0;
+    } else if (in_word[0] == 0) {
+        in_word[0] = 1;
+        inc_u32(&cur_w_hi, &cur_w_lo);
+    }
+}
+
+u16 wc_count_file(u16 *path) {
+    u16 fd      = 0;
+    u16 nwords  = 0;
+    u16 i       = 0;
+    u16 ch      = 0;
+    u16 in_word = 0;
+    u16 nbytes  = 0;
+
+    cur_l_lo = 0; cur_l_hi = 0;
+    cur_w_lo = 0; cur_w_hi = 0;
+    cur_c_lo = 0; cur_c_hi = 0;
+
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        wc_puts("wc: cannot open ");
+        wc_puts(path);
+        wc_nl();
+        return 1;
+    }
+
+    while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(read_buf, i);
+            if (ch == 0) {
+                break;
+            }
+            wc_feed_byte(ch, &in_word);
+            i++;
+        }
+    }
+    sys_close(fd);
+    wc_print_row(cur_l_hi, cur_l_lo, cur_w_hi, cur_w_lo, cur_c_hi, cur_c_lo, path);
+    add_u32(&tot_l_hi, &tot_l_lo, cur_l_hi, cur_l_lo);
+    add_u32(&tot_w_hi, &tot_w_lo, cur_w_hi, cur_w_lo);
+    add_u32(&tot_c_hi, &tot_c_lo, cur_c_hi, cur_c_lo);
+    return 0;
+}
+
+void wc_count_stdin(void) {
+    u16 ch      = 0;
+    u16 in_word = 0;
+
+    cur_l_lo = 0; cur_l_hi = 0;
+    cur_w_lo = 0; cur_w_hi = 0;
+    cur_c_lo = 0; cur_c_hi = 0;
+
+    while (sys_getchar(&ch) == 0) {
+        wc_feed_byte(ch, &in_word);
+    }
+    wc_print_row(cur_l_hi, cur_l_lo, cur_w_hi, cur_w_lo, cur_c_hi, cur_c_lo, 0);
+}
+
+u16 next_arg(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void main(void) {
+    u16 pos     = 0;
+    u16 tlen    = 0;
+    u16 files   = 0;
+    u16 errs    = 0;
+    u16 j       = 0;
+    u16 ch      = 0;
+    u16 fpos    = 0;
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    // First pass: parse flags (-l, -w, -c)
+    while (true) {
+        fpos = pos;
+        tlen = next_arg(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && tlen > 1) {
+            j = 1;
+            while (j < tlen) {
+                ch = getbyte(tok_buf, j);
+                if (ch == 108) {
+                    flag_l = 1;                     // 'l'
+                } else if (ch == 119) {
+                    flag_w = 1;                     // 'w'
+                } else if (ch == 99) {
+                    flag_c = 1;                     // 'c'
+                }
+                j++;
+            }
+        } else {
+            pos = fpos;
+            break;
+        }
+    }
+
+    if (flag_l == 0 && flag_w == 0 && flag_c == 0) {
+        flag_l = 1;
+        flag_w = 1;
+        flag_c = 1;
+    }
+
+    // Remaining tokens are filenames
+    while (true) {
+        tlen = next_arg(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && tlen == 1) {
+            wc_count_stdin();
+        } else {
+            if (wc_count_file(tok_buf) != 0) {
+                errs = 1;
+            }
+        }
+        files++;
+    }
+
+    if (files == 0) {
+        wc_count_stdin();
+    } else if (files > 1) {
+        wc_print_row(tot_l_hi, tot_l_lo, tot_w_hi, tot_w_lo, tot_c_hi, tot_c_lo, "total");
+    }
+
+    wc_flush();
+    sys_exit(errs);
+}

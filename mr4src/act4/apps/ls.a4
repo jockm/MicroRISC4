@@ -1,43 +1,205 @@
 // ==============================================================================
 // FILE: mr4src/act4/apps/ls.a4
 // Standalone User-Space Directory Listing App (loads at 0x0400)
-// Usage: ! LS.PRG [dir]  (defaults to "." when no argument is given)
+// Usage: ! LS.PRG [-l] [dir]  (defaults to "." when no argument is given)
 // ==============================================================================
 
 import "sys.a4";
 
 DirEntry ent;
-u16 arg_buf[32];
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 dir_buf[24];
+u16 out_buf[40];
+u16 out_len   = 0;
+u16 out_redir = 0;
+
+void ls_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void ls_putc(u16 ch) {
+    if (out_len >= 60) {
+        ls_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void ls_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        ls_putc(ch);
+        i++;
+    }
+}
+
+void ls_nl(void) {
+    if (out_redir == 0) {
+        ls_putc(13);
+    }
+    ls_putc(10);
+}
+
+// Print 32-bit unsigned integer (hi:lo) right-aligned in `width` columns.
+void ls_put_u32_pad(u16 hi, u16 lo, u16 width) {
+    u16 digs[12];
+    u16 n   = 0;
+    u16 qh  = 0;
+    u16 ql  = 0;
+    u16 rem = 0;
+    u16 bit = 0;
+    u16 top = 0;
+    u16 pad = 0;
+
+    if (hi == 0 && lo == 0) {
+        digs[0] = 48;
+        n = 1;
+    } else {
+        while (hi != 0 || lo != 0) {
+            qh  = 0;
+            ql  = 0;
+            rem = 0;
+            bit = 0;
+            while (bit < 32) {
+                if (bit < 16) {
+                    top = (hi >> (15 - bit)) & 1;
+                } else {
+                    top = (lo >> (31 - bit)) & 1;
+                }
+                rem = (rem << 1) | top;
+                qh = (qh << 1) | (ql >> 15);
+                ql = ql << 1;
+                if (rem >= 10) {
+                    rem = rem - 10;
+                    ql = ql | 1;
+                }
+                bit++;
+            }
+            digs[n] = rem + 48;
+            n++;
+            hi = qh;
+            lo = ql;
+        }
+    }
+    while (n + pad < width) {
+        ls_putc(32);
+        pad++;
+    }
+    while (n > 0) {
+        n--;
+        ls_putc(digs[n]);
+    }
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
 
 void main(void) {
-    u16 dir_fd = 0;
-    u16 status = 0;
-    u16 *target = arg_buf;
+    u16 dir_fd    = 0;
+    u16 status    = 0;
+    u16 pos       = 0;
+    u16 tlen      = 0;
+    u16 long_fmt  = 0;
+    u16 has_dir   = 0;
+    u16 i         = 0;
+    u16 *target   = dir_buf;
 
     arg_buf[0] = 0;
-    sys_getargs(arg_buf, 32);
-    if (getbyte(arg_buf, 0) == 0) {
+    dir_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 108 && tlen == 2) {
+            long_fmt = 1;
+        } else if (has_dir == 0) {
+            i = 0;
+            while (i <= tlen && i < 47) {
+                setbyte(dir_buf, i, getbyte(tok_buf, i));
+                i++;
+            }
+            setbyte(dir_buf, i, 0);
+            has_dir = 1;
+        }
+    }
+    if (has_dir == 0) {
         target = ".";
     }
 
     status = sys_opendir(target, &dir_fd);
     if (status != 0) {
-        sys_puts("ls: failed to open ");
-        sys_puts(target);
-        sys_puts("\r\n");
+        ls_puts("ls: failed to open ");
+        ls_puts(target);
+        ls_nl();
+        ls_flush();
         sys_exit(1);
     }
 
     while (sys_readdir(dir_fd, &ent) == 0) {
-        if ((ent.attr & 0x0010) != 0) {
-            sys_puts("<DIR>  ");
+        if (long_fmt != 0) {
+            if ((ent.attr & 0x0010) != 0) {
+                ls_puts("d");
+            } else {
+                ls_puts("-");
+            }
+            if ((ent.attr & 0x0001) != 0) {
+                ls_puts("r- ");
+            } else {
+                ls_puts("rw ");
+            }
+            if ((ent.attr & 0x0010) != 0) {
+                ls_puts("   <DIR> ");
+            } else {
+                ls_put_u32_pad(ent.size_hi, ent.size_lo, 8);
+                ls_putc(32);
+            }
+            ls_puts(ent.name);
+            ls_nl();
         } else {
-            sys_puts("       ");
+            if ((ent.attr & 0x0010) != 0) {
+                ls_puts("<DIR>  ");
+            } else {
+                ls_puts("       ");
+            }
+            ls_puts(ent.name);
+            ls_nl();
         }
-        sys_puts(ent.name);
-        sys_puts("\r\n");
     }
 
+    ls_flush();
     sys_close(dir_fd);
     sys_exit(0);
 }

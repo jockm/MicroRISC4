@@ -1,0 +1,315 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/find.a4
+// Classic Software Tools Iterative Directory Tree Walker (1 FD at a time!)
+// Usage: ! FIND [dir] [-name <glob>] [-type f|d]
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 STACK_MAX   = 32;             // Up to 32 queued subdirectories
+const u16 PATH_WORDS  = 32;             // 64-byte full path per slot
+const u16 PATH_BYTES  = PATH_WORDS << 1;
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 start_dir[PATH_WORDS];
+u16 name_pat[24];
+u16 has_pat   = 0;
+u16 want_type = 0;                      // 0 = all, 1 = files only, 2 = dirs only
+
+u16 dir_stack[STACK_MAX * PATH_WORDS];
+u16 dir_sp    = 0;
+
+u16 cur_dir[PATH_WORDS];
+u16 child_path[PATH_WORDS];
+DirEntry ent;
+
+u16 out_buf[40];
+u16 out_len   = 0;
+u16 out_redir = 0;
+
+void fn_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void fn_putc(u16 ch) {
+    if (out_len >= 60) {
+        fn_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void fn_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        fn_putc(ch);
+        i++;
+    }
+}
+
+void fn_nl(void) {
+    if (out_redir == 0) {
+        fn_putc(13);
+    }
+    fn_putc(10);
+}
+
+u16 to_upper(u16 ch) {
+    if (ch >= 97 && ch <= 122) {
+        return ch - 32;
+    }
+    return ch;
+}
+
+// Case-insensitive glob matcher supporting '*' and '?'
+u16 glob_imatch(u16 *str, u16 *pat) {
+    u16 si     = 0;
+    u16 pi     = 0;
+    u16 star_p = 0xFFFF;
+    u16 star_s = 0;
+    u16 sc     = 0;
+    u16 pc     = 0;
+
+    while (true) {
+        sc = getbyte(str, si);
+        if (sc == 0) {
+            break;
+        }
+        pc = getbyte(pat, pi);
+        if (pc == 63 || to_upper(pc) == to_upper(sc)) {
+            si++;
+            pi++;
+        } else if (pc == 42) {
+            star_p = pi;
+            star_s = si;
+            pi++;
+        } else if (star_p != 0xFFFF) {
+            pi = star_p + 1;
+            star_s++;
+            si = star_s;
+        } else {
+            return 0;
+        }
+    }
+    while (getbyte(pat, pi) == 42) {
+        pi++;
+    }
+    if (getbyte(pat, pi) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+void copy_str(u16 *dst, u16 *src, u16 max_b) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < (max_b - 1)) {
+        ch = getbyte(src, i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(dst, i, 0);
+}
+
+void join_path(u16 *dst, u16 *dir, u16 *name) {
+    u16 o  = 0;
+    u16 i  = 0;
+    u16 ch = 0;
+
+    if (!(getbyte(dir, 0) == 46 && getbyte(dir, 1) == 0)) {
+        while (o < (PATH_BYTES - 2)) {
+            ch = getbyte(dir, o);
+            if (ch == 0) {
+                break;
+            }
+            setbyte(dst, o, ch);
+            o++;
+        }
+        if (o > 0 && getbyte(dst, o - 1) != 47 && o < (PATH_BYTES - 2)) {
+            setbyte(dst, o, 47);            // '/'
+            o++;
+        }
+    }
+    while (o < (PATH_BYTES - 1)) {
+        ch = getbyte(name, i);
+        setbyte(dst, o, ch);
+        if (ch == 0) {
+            return;
+        }
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+}
+
+u16 is_dot_entry(u16 *name) {
+    u16 c0 = getbyte(name, 0);
+    u16 c1 = getbyte(name, 1);
+    u16 c2 = getbyte(name, 2);
+    if (c0 == 46 && c1 == 0) {
+        return 1;
+    }
+    if (c0 == 46 && c1 == 46 && c2 == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i    = pos_p[0];
+    u16 o    = 0;
+    u16 ch   = 0;
+    u16 in_q = 0;
+
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    if (getbyte(src, i) == 34) {
+        in_q = 1;
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        if (in_q != 0) {
+            if (ch == 34) {
+                i++;
+                break;
+            }
+        } else if (ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void push_dir(u16 *path) {
+    if (dir_sp >= STACK_MAX) {
+        return;
+    }
+    copy_str(&dir_stack[dir_sp * PATH_WORDS], path, PATH_BYTES);
+    dir_sp++;
+}
+
+void main(void) {
+    u16 pos     = 0;
+    u16 tlen    = 0;
+    u16 has_dir = 0;
+    u16 fd      = 0;
+    u16 is_dir  = 0;
+    u16 ok      = 0;
+    u16 len     = 0;
+
+    arg_buf[0]   = 0;
+    start_dir[0] = 0;
+    name_pat[0]  = 0;
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 110) {
+            // `-name <glob>`
+            tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+            if (tlen > 0) {
+                copy_str(name_pat, tok_buf, 48);
+                has_pat = 1;
+            }
+        } else if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 116) {
+            // `-type f|d`
+            tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+            if (getbyte(tok_buf, 0) == 102) {
+                want_type = 1;              // 'f'
+            } else if (getbyte(tok_buf, 0) == 100) {
+                want_type = 2;              // 'd'
+            }
+        } else if (has_dir == 0) {
+            copy_str(start_dir, tok_buf, PATH_BYTES);
+            has_dir = 1;
+        }
+    }
+
+    if (has_dir == 0) {
+        setbyte(start_dir, 0, 46);          // "."
+        setbyte(start_dir, 1, 0);
+    } else {
+        // Strip trailing '/' unless root "/"
+        len = 0;
+        while (getbyte(start_dir, len) != 0) {
+            len++;
+        }
+        if (len > 1 && getbyte(start_dir, len - 1) == 47) {
+            setbyte(start_dir, len - 1, 0);
+        }
+    }
+
+    push_dir(start_dir);
+
+    while (dir_sp > 0) {
+        dir_sp--;
+        copy_str(cur_dir, &dir_stack[dir_sp * PATH_WORDS], PATH_BYTES);
+        if (sys_opendir(cur_dir, &fd) != 0) {
+            fn_puts("find: cannot open ");
+            fn_puts(cur_dir);
+            fn_nl();
+            continue;
+        }
+        while (sys_readdir(fd, &ent) == 0) {
+            if (is_dot_entry(ent.name) != 0) {
+                continue;
+            }
+            is_dir = 0;
+            if ((ent.attr & 0x0010) != 0) {
+                is_dir = 1;
+            }
+            join_path(child_path, cur_dir, ent.name);
+
+            ok = 1;
+            if (want_type == 1 && is_dir != 0) {
+                ok = 0;
+            } else if (want_type == 2 && is_dir == 0) {
+                ok = 0;
+            }
+            if (ok != 0 && has_pat != 0) {
+                if (glob_imatch(ent.name, name_pat) == 0) {
+                    ok = 0;
+                }
+            }
+            if (ok != 0) {
+                fn_puts(child_path);
+                fn_nl();
+            }
+            if (is_dir != 0) {
+                push_dir(child_path);
+            }
+        }
+        sys_close(fd);
+    }
+
+    fn_flush();
+    sys_exit(0);
+}

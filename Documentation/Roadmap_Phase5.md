@@ -169,16 +169,18 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ### Track U: UNIX *Software Tools*, Resident `mbuild`, In-OS `man` & Games
 *Goal: Populate `/BIN/` with the classic Kernighan & Plauger Software Tools toolkit, a native resident build system, an in-OS manual system, and fun interactive games — making MR4OS feel like a complete, self-contained personal workstation.*
 
-- [ ] **U.1 Classic *Software Tools* Suite (`/BIN/`)**
-  - Build compact, pipe-friendly ACT4 utilities (all using 512 B buffered I/O and `stdin`/`stdout` redirection):
-    - `ls -l` (long listing with file sizes, directory/attribute flags, and timestamps),
-    - `MORE.PRG` (interactive screen-by-screen pager with `Space`/`Enter`/`q`),
-    - `WC.PRG` (line, word, and byte counts),
-    - `TAIL.PRG` (`-n N`, default 10 lines, streaming ring buffer),
-    - `DIFF.PRG` (line-by-line file comparison with line numbers),
-    - `FIND.PRG` (recursive directory tree walk with wildcard name matching),
-    - `GREP.PRG` (substring / simple glob line filter for pipelines),
-    - `REBOOT.PRG` (cleanly kills all programs running on other cores, flushes/quiesces I/O, and reboots MR4OS via kernel syscall / soft-reset jump).
+- [x] **U.1 Classic *Software Tools* Suite (`/BIN/`)**
+  - Added kernel `SYS_REBOOT (0x0C)` (kills all running worker cores `1..num_cores-1` via Trap 14, closes active redirection, detaches remote console, resets kernel/shell state, and soft-reboots at `0x0100`) and `/dev/tty` direct keyboard read (`SYS_GETC(arg1=1)` / `sys_tty_getc`) in `os_syscall.a4`, `os_script.a4`, and `lib/sys.a4`.
+  - Built and packaged all 8 compact, pipe-friendly `/BIN/` utilities (512 B buffered file I/O + Shell 2.0 `stdin`/`stdout` redirection, wired into `Makefile` & `sd-img`):
+    - `LS.PRG` (`mr4src/act4/apps/ls.a4`, `4,444 B` — upgraded with `-l` long listing + 32-bit decimal file sizes while preserving standard output),
+    - `WC.PRG` (`mr4src/act4/apps/wc.a4`, `6,056 B` — 32-bit line/word/byte counts, `-l`/`-w`/`-c`, multi-file `total`, piped `stdin`),
+    - `GREP.PRG` (`mr4src/act4/apps/grep.a4`, `6,190 B` — substring & `*`/`?` glob filter, `-i`/`-v`/`-n`/`-c`, POSIX exit status `0`/`1`/`2`),
+    - `TAIL.PRG` (`mr4src/act4/apps/tail.a4`, `4,996 B` — `-n N` / `-N`, default 10, max 32, streaming circular line ring buffer),
+    - `MORE.PRG` (`mr4src/act4/apps/more.a4`, `4,922 B` — interactive pager with `Space`/`Enter`/`q`, piped `/dev/tty` keyboard control via `sys_tty_getc`, non-interactive passthrough when stdout redirected),
+    - `DIFF.PRG` (`mr4src/act4/apps/diff.a4`, `5,414 B` — dual 512 B buffered line-by-line diff with line numbers, `-q` brief mode, exit status `0`/`1`/`2`),
+    - `FIND.PRG` (`mr4src/act4/apps/find.a4`, `5,758 B` — iterative single-FD directory tree walker with case-insensitive `-name <glob>` and `-type f|d`),
+    - `REBOOT.PRG` (`mr4src/act4/apps/reboot.a4`, `1,230 B` — clean multi-core kill & soft reboot).
+  - Verified **`make test-softtools` (`tools/test_softtools.py`, `4/4` PASS)** + **`test_os.py --filter os_multicore_apps` (`1/1` PASS)**: all 8 utilities, 4-stage concurrent `! CAT LINES.TXT | GREP line_1 | TAIL -n 3 | WC -l` pipeline, interactive & piped `MORE`, `DIFF` & deep 3-level `FIND`, and `! REBOOT` killing spinning background workers cleanly.
 - [ ] **U.2 Resident `MBUILD.PRG` & `ROFF.PRG` / `MAN.PRG` In-OS Help System**
   - **`MBUILD.PRG`:** Native MR4OS build tool written in ACT4 — reads a simple `MBUILD` recipe file, checks missing/stale targets, and invokes `ACT4C.PRG` + `ASM.PRG` (with clean incremental rebuilds and error propagation) so on-board development becomes a single `!MBUILD` command.
   - **`ROFF.PRG` + `MAN.PRG` + `/DOC/*.ROF`:** Classic *Software Tools* `runoff`-style text formatter (`.ce`, `.in`, `.sp`, `.bp`, `.fi`/`.nf`, bold/underline ANSI) paired with `MORE.PRG` into **`!MAN <topic>`** providing built-in on-board documentation for MR4OS commands, syscalls, tools, and ACT4 syntax.

@@ -1921,12 +1921,12 @@ OS_BIN_NAMES := os_main os_main_thin
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
-OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand
+OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv test-shell2 clean-os
+.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv test-shell2 test-softtools clean-os
 
 $(OS_BUILD):
 	mkdir -p $(OS_BUILD)
@@ -1970,6 +1970,13 @@ $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB
 	cp $(UI_DEMO_PRG) $(SD_SRC_DIR)/BIN/UI_DEMO.PRG
 	cp $(UI_MON_PRG) $(SD_SRC_DIR)/BIN/UI_MON.PRG
 	cp $(UI_MAND_PRG) $(SD_SRC_DIR)/BIN/UI_MAND.PRG
+	cp $(WC_PRG) $(SD_SRC_DIR)/BIN/WC.PRG
+	cp $(GREP_PRG) $(SD_SRC_DIR)/BIN/GREP.PRG
+	cp $(TAIL_PRG) $(SD_SRC_DIR)/BIN/TAIL.PRG
+	cp $(MORE_PRG) $(SD_SRC_DIR)/BIN/MORE.PRG
+	cp $(DIFF_PRG) $(SD_SRC_DIR)/BIN/DIFF.PRG
+	cp $(FIND_PRG) $(SD_SRC_DIR)/BIN/FIND.PRG
+	cp $(REBOOT_PRG) $(SD_SRC_DIR)/BIN/REBOOT.PRG
 
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)
@@ -1990,6 +1997,9 @@ test-thinsrv: os-build sd-img
 
 test-shell2: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_shell2.py --sd-image $(SD_IMG)
+
+test-softtools: os-build sd-img
+	$(PYTHON) $(TOOLS_DIR)/test_softtools.py --sd-image $(SD_IMG)
 
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR)

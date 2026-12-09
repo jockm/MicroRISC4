@@ -1,4 +1,4 @@
-# MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
+# MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer Mr OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
 > **Status:** Active — **Tracks Q.1–Q.3, R (R.1–R.4), S.1–S.4 & S.6, T (T.1–T.3), U (U.1–U.3), and V (V.1–V.4) COMPLETE!** (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt; `Fp4x4` + `VectorEngine` + `lib/mat.a4` + 16c Cannon GEMM; `ThinServer` VFS/time/console/UI/network proxy + Colorlight 8-core SDRAM; Shell 2.0; Software Tools + `MBUILD` + `ROFF`/`MAN` + 3 games; ACT4 DCE + `std_*.a4` + `for`/`switch`/`enum`/`type Alias`/`const` ROM tables + `import[COND]`/`-D`). Remaining: **Phase 5b** (**W.2** 31-char LFNs, **W.1 + S.5** BootOS/`MR.OS` + Colorlight 8c SDRAM boot, **W.3–W.4** "Mr OS" naming + docs/`--help`/tutorial) + **Q.3a-revisit** (45 nm `>= 2.1 GHz`) + **Q.4** (256-core Node ORFS).
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
@@ -17,18 +17,18 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 | **ASAP7 7 nm** (`asap7`, 0.77 V) | **`3.148 GHz`** (`FakeRAM7`, `sramDiv=2` RVT, `0.0053 mm²`, `28.7 mW`) | **`4.4 – 4.8 GHz`** (RVT) | **`5.2 – 5.8 GHz`** (`SLVT` + balanced 7/8-stage) | Clock skew/uncertainty (`~30 ps`) + FF `T_cq + T_setup` (`~45 ps`) + wire RC |
 | **ASAP7 7 nm 256-Core Node** (`9.15 mm²`) | **CLOSED GDSII (`273 MB`, `0` DRC, `LEC` PASS):** `2.48 GHz` tile / `962 MHz` chip (`246 GIPS`, `2.45 W` = `100.6 GIPS/W`; `6.30 W` @ `2.48 GHz`) | **`2.5 – 3.5 GHz`** fabric (`> 640–900 GIPS`) | **`~4.5+ GHz`** (`SLVT` tiles + pipelined boundary, `> 1.1 TIPS`) | Inter-supertile boundary hops & upper-metal (`M8/M9`) clock/signal RC |
 
-### Verified FPGA & MR4OS Baselines
+### Verified FPGA & Mr OS Baselines
 - **Colorlight 5A-75B (`ECP5-25F`):** `7-stage + BTB-16` at **`126.89 MHz`** (`1,534 LUT4`); IEEE-754 `f16` FPU (`mandel_f16.a4`) at **`85.38 MHz`** (`2,105 LUT4`, `0` DSPs).
 - **ULX3S-85F (`ECP5-85F`):**
   - 4-core `ulx3s-mr4os` (`64`-word NoC FIFOs, `512 B` bulk syscalls, 3 Mbaud UART): **`110.31 MHz`** (`18% LUT4`, `37% DP16KD`).
-  - `4×4` 16-core 2D Mesh MR4OS: **`73.66 MHz`** (`49.5% LUT4`); `8×4` 32-core 2D Mesh: **`75.28 MHz`** (`66.1% LUT4`).
-- **MR4OS & Resident Toolchain:** Unified `ACT4C.PRG` (`import "sys.a4"` + `/LIB/M4R_SYS.ASM`), `ACT4CSH.PRG --compile` Gen-2 bit-exact self-hosting (`149,532 B`), `xi` keystroke redraw **`1.2–1.6 ms`** @ 50 MHz, 33 KB `.PRG` load **`171.7 ms`** @ 50 MHz, `145×` C99 interactive simulator, `tapeout/` signoff kit, and `tools/hw_soak.py`.
+  - `4×4` 16-core 2D Mesh Mr OS: **`73.66 MHz`** (`49.5% LUT4`); `8×4` 32-core 2D Mesh: **`75.28 MHz`** (`66.1% LUT4`).
+- **Mr OS & Resident Toolchain:** Unified `ACT4C.PRG` (`import "sys.a4"` + `/LIB/M4R_SYS.ASM`), `ACT4CSH.PRG --compile` Gen-2 bit-exact self-hosting (`149,532 B`), `xi` keystroke redraw **`1.2–1.6 ms`** @ 50 MHz, 33 KB `.PRG` load **`171.7 ms`** @ 50 MHz, `145×` C99 interactive simulator, `tapeout/` signoff kit, and `tools/hw_soak.py`.
 
 ### Hard-Won Phase 4 Engineering Lessons Carried Forward
 1. **Decoupled SRAM (`sramDiv >= 2`) + Flop L0 Buffer works across all nodes:** It turned 130 nm from `199.7 → 481.5 MHz` (`2.41×`) and eliminated `u_sram` from the 7 nm critical path while actually *reducing* 7 nm power (`33.4 → 28.7 mW`).
 2. **Datapath FFs must avoid unnecessary synchronous resets:** Removing stray sync resets lets Yosys emit minimal `$_DFF_P_` cells with lower `T_setup` and smaller area.
 3. **Hierarchical ORFS on large 7 nm dies (`> 600M` sites):** Top-level dies must explicitly unlock upper routing layers (`M8/M9`) via `FASTROUTE_TCL` + `PRE_GLOBAL_ROUTE_TCL`, skip redundant `check_placement` (`SKIP_ANTENNA_REPAIR=1` on PDKs without antenna diodes), and size PDN trunks cleanly to keep peak memory under workstation RAM limits.
-4. **64K-word worker RAM rewards disciplined memory budgets:** Selective dead-code elimination, `const` data placement, and sector-aligned `512 B` I/O buffers are essential as MR4OS apps and libraries grow.
+4. **64K-word worker RAM rewards disciplined memory budgets:** Selective dead-code elimination, `const` data placement, and sector-aligned `512 B` I/O buffers are essential as Mr OS apps and libraries grow.
 
 ---
 
@@ -140,8 +140,8 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 ---
 
-### Track S: MR4OS `ThinServer` Integration (Colorlight 5A-75B Network Workstation)
-*Goal: Turn I/O-constrained boards like the Colorlight 5A-75B (which lack spare pins for an SD card) into full MR4OS workstations over a single UART via [ThinServer](https://github.com/jockm/ThinServer) — adding remote filesystem, wall-clock time, remote console switching, and a networked UI server.*
+### Track S: Mr OS `ThinServer` Integration (Colorlight 5A-75B Network Workstation)
+*Goal: Turn I/O-constrained boards like the Colorlight 5A-75B (which lack spare pins for an SD card) into full Mr OS workstations over a single UART via [ThinServer](https://github.com/jockm/ThinServer) — adding remote filesystem, wall-clock time, remote console switching, and a networked UI server.*
 
 - [x] **S.1 `ThinServer` Protocol Transport & Remote Filesystem Mount (`os_thinserver.a4`)**
   - Audited live `ThinServer` v1 protocol implementation (`src/proto/constants.rs`, `codec.rs`, `core/router.rs`, `fs/sandbox.rs`, `main.rs`) and matched native 12-byte LE headers, 16-bit word-aligned payloads, strict relative sandbox paths, and fixed 40-byte `FILE_LIST_RESP` entries byte-for-byte.
@@ -177,7 +177,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 ---
 
-### Track T: MR4OS Shell 2.0 (Redirection, Pipelines & Scripting Control Flow)
+### Track T: Mr OS Shell 2.0 (Redirection, Pipelines & Scripting Control Flow)
 *Goal: Upgrade `os_shell.a4` from a simple command launcher into a genuinely composable UNIX-style shell with I/O redirection, pipelines, variables, expressions, and control flow.*
 
 - [x] **T.1 Kernel Per-PID Standard I/O Descriptors & Redirection ABI**
@@ -198,7 +198,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 ---
 
 ### Track U: UNIX *Software Tools*, Resident `mbuild`, In-OS `man` & Games
-*Goal: Populate `/BIN/` with the classic Kernighan & Plauger Software Tools toolkit, a native resident build system, an in-OS manual system, and fun interactive games — making MR4OS feel like a complete, self-contained personal workstation.*
+*Goal: Populate `/BIN/` with the classic Kernighan & Plauger Software Tools toolkit, a native resident build system, an in-OS manual system, and fun interactive games — making Mr OS feel like a complete, self-contained personal workstation.*
 
 - [x] **U.1 Classic *Software Tools* Suite (`/BIN/`)**
   - Added kernel `SYS_REBOOT (0x0C)` (kills all running worker cores `1..num_cores-1` via Trap 14, closes active redirection, detaches remote console, resets kernel/shell state, and soft-reboots at `0x0100`) and `/dev/tty` direct keyboard read (`SYS_GETC(arg1=1)` / `sys_tty_getc`) in `os_syscall.a4`, `os_script.a4`, and `lib/sys.a4`.
@@ -213,7 +213,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - `REBOOT.PRG` (`mr4src/act4/apps/reboot.a4`, `1,230 B` — clean multi-core kill & soft reboot).
   - Verified **`make test-softtools` (`tools/test_softtools.py`, `4/4` PASS)** + **`test_os.py --filter os_multicore_apps` (`1/1` PASS)**: all 8 utilities, 4-stage concurrent `! CAT LINES.TXT | GREP line_1 | TAIL -n 3 | WC -l` pipeline, interactive & piped `MORE`, `DIFF` & deep 3-level `FIND`, and `! REBOOT` killing spinning background workers cleanly.
 - [x] **U.2 Resident `MBUILD.PRG` & `ROFF.PRG` / `MAN.PRG` In-OS Help System**
-  - **`MBUILD.PRG`** (`mr4src/act4/apps/mbuild.a4`, `12,272 B`): Native MR4OS incremental recipe builder reading `MBUILD.MK` (or `-f <file>`), supporting `-B` force rebuild, `-n` dry-run, `clean`, and single-target builds, invoking resident `/BIN/ACT4C.PRG` + `/BIN/ASM.PRG` via `sys_spawn` with full error propagation and content-hash + byte-size fingerprinting in `MBUILD.DB` (catching even 1-byte same-size edits on FAT32 & ThinServer).
+  - **`MBUILD.PRG`** (`mr4src/act4/apps/mbuild.a4`, `12,272 B`): Native Mr OS incremental recipe builder reading `MBUILD.MK` (or `-f <file>`), supporting `-B` force rebuild, `-n` dry-run, `clean`, and single-target builds, invoking resident `/BIN/ACT4C.PRG` + `/BIN/ASM.PRG` via `sys_spawn` with full error propagation and content-hash + byte-size fingerprinting in `MBUILD.DB` (catching even 1-byte same-size edits on FAT32 & ThinServer).
   - **`ROFF.PRG`** (`mr4src/act4/apps/roff.a4`, `9,710 B`) + **`MAN.PRG`** (`mr4src/act4/apps/man.a4`, `10,350 B`) sharing `mr4src/act4/apps/roff_inc.a4`: Classic *Software Tools* `runoff` formatter (`.fi`/`.nf`, `.br`, `.sp`, `.bp`, `.in [N|+N|-N]`, `.ti`, `.ce`, `.rm`, `.bo`/`.ul` ANSI styling auto-stripped on redirect, `.sh`, `.\"`) paired with built-in `/dev/tty` interactive paging (`Space`/`Enter`/`q`) and topic indexing over **`sdcard/DOC/`** (`SHELL.ROF`, `TOOLS.ROF`, `MBUILD.ROF`, `ROFF.ROF`, `ACT4.ROF`, `SYS.ROF`).
   - Verified **`tools/test_softtools.py --filter u2` (`2/2` PASS)**: `u2_roff_and_man` (all directives, piped `CAT | ROFF | WC`, `! MAN` index, interactive `--More--` paging, redirected passthrough) and `u2_mbuild_incremental` (cold `! MBUILD` running resident `ACT4C.PRG` + `ASM.PRG` → live `! HELLO.PRG` `V1` → `[up-to-date]` skip → 1-byte same-size edit rebuild → live `V2` → `! MBUILD clean`).
 - [x] **U.3 Classic Terminal & Multi-Core Games (`/BIN/`)**
@@ -243,7 +243,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - `lib/std_algo.a4` — non-recursive Knuth Shell `sort_u16`, overflow-safe `bsearch_u16`, standard CRC-16/CCITT-FALSE (`crc16` / `crc16_update`, `"123456789" -> 0x29B1`), and Marsaglia xorshift16 (`rng_seed`, `rng_next`, `rng_range`),
     - `lib/std_mem.a4` *(8.3-safe `/LIB/STD_MEM.A4`)* — fixed-RAM bump/reset `Arena` allocator (`arena_init`, `arena_alloc`, `arena_alloc_zero`, `arena_alloc_bytes`, `arena_mark`, `arena_restore`, `arena_reset`, `arena_used`, `arena_avail`) plus `mem_zero` / `mem_cmp`.
   - Fixed resident `ACT4C.PRG` (`mr4src/act4/apps/act4c.a4`) import-first file parse order in `act4c_parse_program()` (matching host `act4c.py` so `type`/`const` declarations in imported libraries like `Arena`/`OutBuf` are visible to callers) and raised `ACT4C_MAX_TOKENS` to `2048` (`_act4_bss_end = 0xF8B4`, `+587` words below `ASP = 0xFAFF`).
-  - Added `tools/test_stdlib.py` + `make test-stdlib` — verified **`6/6` PASS** (all 4 modules at `-O0` & `-O1`, exact **`1,326 B == 1,326 B`** zero-bloat DCE when importing all 4 modules, and live resident `ACT4C.PRG` + `ASM.PRG` compile/DCE/execution inside MR4OS) plus `test_os.py` `resident_compiler` (`4/4` PASS) & `resident_toolchain_e2e` (`1/1` PASS).
+  - Added `tools/test_stdlib.py` + `make test-stdlib` — verified **`6/6` PASS** (all 4 modules at `-O0` & `-O1`, exact **`1,326 B == 1,326 B`** zero-bloat DCE when importing all 4 modules, and live resident `ACT4C.PRG` + `ASM.PRG` compile/DCE/execution inside Mr OS) plus `test_os.py` `resident_compiler` (`4/4` PASS) & `resident_toolchain_e2e` (`1/1` PASS).
 - [x] **V.3 High-Value ACT4 Language Ergonomics (Host + Resident Parity)**
   - Implemented all 5 ergonomics upgrades with **100% parity** across host `tools/act4c.py` (`-O0` & `-O1`) and resident `mr4src/act4/apps/act4c.a4` (`ACT4C.PRG`, packing token metadata into 1 word/token to reclaim 2,048w of BSS; `_act4_bss_end = 0xF956`, `+425` words below `ASP = 0xFAFF`):
     - **`for (init; cond; step) { body }`** — optional init/cond/step clauses, `continue;` jumping directly to `step` before re-evaluating `cond`, `break;` exiting cleanly, full arbitrary nesting.
@@ -274,7 +274,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Extend filename support beyond 8.3 to **up to 31 characters** (matching `ThinServer`'s 31-char limit without the RAM overhead of full 255-char FAT32 LFNs):
     - Add compact 31-char VFAT LFN read/create/rename/unlink support in `mr4src/act4/os/os_fat32.a4` and `tools/mksdimage.py` (preserving backwards-compatible 8.3 SFN aliases).
     - Align `DirEntry`, `os_vfs.a4`, `os_vfs_thin.a4`, `os_shell.a4`, `lib/sys.a4`, and `/BIN/` tools (`ls`, `find`, `cat`, `act4c`, `asm`, `mbuild`, etc.) to 31-char filenames end-to-end.
-- [ ] **W.3 Adopt "Mr OS" Alias Across Docs, Banners & Code**
+- [x] **W.3 Adopt "Mr OS" Alias Across Docs, Banners & Code**
   - Keep the official name **MR4OS** where technical/ABI-relevant while adopting the friendlier **"Mr OS"** alias consistently across boot banners, prompts/help text, `/DOC/*.ROF` manuals, `Documentation/`, and comments.
 - [ ] **W.4 Complete Documentation, Universal `--help` / Usage & Mr OS Tutorial**
   - Audit every `/BIN/*.PRG` utility and shell built-in so every program prints crisp usage instructions and responds cleanly to `--help` (and `-h`), including filter tools like `cat`, `wc`, `grep`, `tail`, `more`, `diff`, `find`, `ls`, `ps`, `mbuild`, `roff`, `man`, `act4c`, `asm`, `xi`, and games.

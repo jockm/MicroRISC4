@@ -1,4 +1,4 @@
-.\" MR4OS Manual: TOOLS
+.\" Mr OS Manual: TOOLS
 .bo 1
 .ce 1
 TOOLS(1) - Classic Software Tools Suite (/BIN/)
@@ -24,7 +24,7 @@ MAN [-N] [topic]              Formatted on-board manual viewer
 MBUILD [-f F] [-B] [-n]       Native incremental ACT4/ASM builder
 XI [file]                     Full-screen ANSI text editor
 FETCH [-t|-u] <host> <p> [m]  ThinServer TCP/UDP/HTTP client
-REBOOT                        Kill all workers and reboot MR4OS
+REBOOT                        Kill all workers and reboot Mr OS
 G2048 [seed]                  Classic 2048 ANSI puzzle game
 CHECKERS                      8x8 Checkers with alpha-beta AI
 ROGUE [seed]                  Procedural rogue-lite dungeon crawler

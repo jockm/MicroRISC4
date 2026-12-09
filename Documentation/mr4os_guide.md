@@ -1,4 +1,4 @@
-# MicroRISC4 Operating System (`mr4os`) Guide
+# MicroRISC4 Operating System (`mr4os` or `Mr OS`) Guide
 
 **Architecture, Design Theory, User Experience, and Developer API Reference**
 
@@ -39,9 +39,9 @@
 
 ## 1. Introduction & Design Philosophy
 
-The **MicroRISC4 Operating System (`mr4os`)** is a lightweight, multi-core microkernel-style OS written in **ACT4** (the native C-like language for the 16-bit MicroRISC4 architecture) paired with a compact 16-bit assembly worker stub (`worker_stub.asm`).
+The **MicroRISC4 Operating System (`mr4os` or it's less formal name `Mr OS`) **is a lightweight, multi-core microkernel-style OS written in **ACT4** (the native C-like language for the 16-bit MicroRISC4 architecture) paired with a compact 16-bit assembly worker stub (`worker_stub.asm`).
 
-Rather than forcing preemptive time-slicing, virtual memory, and an MMU onto a compact 16-bit FPGA soft-core, `mr4os` embraces the MicroRISC4 hardware's multi-core design through a **one-core-per-program** model:
+Rather than forcing preemptive time-slicing, virtual memory, and an MMU onto a compact 16-bit FPGA soft-core, `Mr OS` embraces the MicroRISC4 hardware's multi-core design through a **one-core-per-program** model:
 
 - **Core 0 (OS Kernel & Shell):** Owns all physical I/O peripherals (UART console and SPI SD card), mounts the FAT32 filesystem, manages the process table, routes console input/output, and serves syscalls from worker cores.
 - **Cores 1..N (Worker Cores):** Each worker core has its own completely private 64K-word (128 KB) RAM and runs a tiny resident stub (`0x0100–0x03FF`). When a program is launched, Core 0 streams its binary directly into an idle worker core's RAM at `0x0400` and lets it run at full hardware speed with zero context-switch overhead.
@@ -54,7 +54,7 @@ Rather than forcing preemptive time-slicing, virtual memory, and an MMU onto a c
 
 ### 2.1 Asymmetric Multi-Core Topology (2–255 Cores)
 
-The wire protocol encodes core IDs in an 8-bit field (`0..255`), allowing `mr4os` to scale from **2 cores** (Core 0 + 1 worker) up to **255 worker cores** (Core 0 + Cores 1..255).
+The wire protocol encodes core IDs in an 8-bit field (`0..255`), allowing `Mr OS` to scale from **2 cores** (Core 0 + 1 worker) up to **255 worker cores** (Core 0 + Cores 1..255).
 
 - **PID == Core ID:** Process IDs map 1:1 to physical core IDs. PID `0` is always the Core 0 OS kernel (`os_kernel`); PIDs `1..(MAX_CORES - 1)` are worker slots.
 - **Default Configuration:** `MAX_CORES = 4` in `mr4src/act4/os/os_proc.a4` (Core 0 + 3 worker cores, matching `make sim-os` `--workers 3`).
@@ -184,7 +184,7 @@ Core 0 maintains per-core state in `os_proc.a4`:
 
 ### 2.7 Console Ownership Model
 
-Because multiple cores can execute simultaneously while sharing a single UART terminal, `mr4os` enforces an explicit **console ownership model**:
+Because multiple cores can execute simultaneously while sharing a single UART terminal, `Mr OS` enforces an explicit **console ownership model**:
 
 - **`fg_pid` (Keyboard Input Owner):**
   - When `fg_pid == 0`, the Core 0 interactive shell owns UART RX.
@@ -258,7 +258,7 @@ The Core 0 shell (`os_shell.a4`) provides a non-blocking line editor with a **64
 
 ### 3.3 Explicit-Only Program Launching (`!`, `run`, `&`)
 
-`mr4os` enforces **strictly explicit program launching** — typing a bare program name like `fibers` or `LS.PRG` will **never** implicitly launch an executable; it reports `Unknown command: <name>`.
+`Mr OS` enforces **strictly explicit program launching** — typing a bare program name like `fibers` or `LS.PRG` will **never** implicitly launch an executable; it reports `Unknown command: <name>`.
 
 To launch a program on a worker core, you must use an explicit launcher:
 
@@ -283,7 +283,7 @@ For example, from `/WORK`, typing `!cat README.TXT` locates `/CAT.PRG` (or `/BIN
 
 ### 3.5 Script Files (`do` / `@`)
 
-`mr4os` supports sequential command scripts (no control flow) via **`do <file>`** or its shorthand alias **`@ <file>`** / **`@<file>`**:
+`Mr OS` supports sequential command scripts (no control flow) via **`do <file>`** or its shorthand alias **`@ <file>`** / **`@<file>`**:
 
 - **Path Resolution:**
   - If `<file>` contains `/` (a full or explicit path such as `@/work/setup.do`), that exact path is opened directly.

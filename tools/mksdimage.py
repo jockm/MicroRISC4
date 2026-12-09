@@ -17,8 +17,40 @@ SECTOR_SIZE = 512
 EOC_32 = 0x0FFFFFFF
 
 
-def to_83_name(filename: str) -> bytes:
-    """Convert a filename into an 11-byte FAT 8.3 directory entry name."""
+VALID_83_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~")
+
+
+def needs_lfn(filename: str) -> bool:
+    """Return True if filename cannot be represented losslessly as pure FAT 8.3."""
+    if filename in (".", ".."):
+        return False
+    if " " in filename or filename.startswith(".") or filename.endswith("."):
+        return True
+    up = filename.upper()
+    if up.count(".") > 1:
+        return True
+    if "." in up:
+        stem, ext = up.split(".", 1)
+    else:
+        stem, ext = up, ""
+    if not (1 <= len(stem) <= 8) or len(ext) > 3:
+        return True
+    if any(ch not in VALID_83_CHARS for ch in stem) or any(ch not in VALID_83_CHARS for ch in ext):
+        return True
+    return False
+
+
+def lfn_checksum(sfn11: bytes) -> int:
+    """Compute standard VFAT 8.3 short-name checksum."""
+    chk = 0
+    for b in sfn11:
+        chk = (((chk & 1) << 7) | (chk >> 1)) + b
+        chk &= 0xFF
+    return chk
+
+
+def to_83_name(filename: str, used_sfns: set[bytes] | None = None) -> bytes:
+    """Convert a filename into an 11-byte FAT 8.3 directory entry name (with ~N alias if LFN)."""
     name = filename.upper().strip()
     if name == ".":
         return b".          "
@@ -30,11 +62,56 @@ def to_83_name(filename: str) -> bytes:
     else:
         stem, ext = name, ""
 
-    # Strip invalid FAT 8.3 characters
-    valid_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~")
-    stem_clean = "".join(ch for ch in stem if ch in valid_chars)[:8].ljust(8, " ")
-    ext_clean = "".join(ch for ch in ext if ch in valid_chars)[:3].ljust(3, " ")
-    return (stem_clean + ext_clean).encode("ascii")
+    stem_filtered = "".join(ch for ch in stem if ch in VALID_83_CHARS)
+    ext_filtered = "".join(ch for ch in ext if ch in VALID_83_CHARS)[:3]
+
+    if not needs_lfn(filename):
+        sfn = (stem_filtered[:8].ljust(8, " ") + ext_filtered.ljust(3, " ")).encode("ascii")
+        if used_sfns is not None:
+            used_sfns.add(sfn)
+        return sfn
+
+    # Generate unique Microsoft-style BASE~N.EXT short-name alias
+    base_clean = stem_filtered if stem_filtered else "FILE"
+    for n in range(1, 1000):
+        suffix = f"~{n}"
+        prefix = base_clean[: 8 - len(suffix)]
+        cand = ((prefix + suffix).ljust(8, " ") + ext_filtered.ljust(3, " ")).encode("ascii")
+        if used_sfns is None or cand not in used_sfns:
+            if used_sfns is not None:
+                used_sfns.add(cand)
+            return cand
+    raise RuntimeError(f"Exhausted 8.3 short-name aliases for {filename!r}")
+
+
+def make_lfn_entries(filename: str, sfn11: bytes) -> List[bytes]:
+    """Build standard VFAT LFN 32-byte directory entries (in disk order, last-first)."""
+    name_trunc = filename[:31]
+    chk = lfn_checksum(sfn11)
+    # 13 UTF-16LE chars per LFN entry; NUL-terminated then 0xFFFF padded
+    codes = [ord(c) & 0xFF for c in name_trunc]
+    num_entries = (len(codes) + 12) // 13
+    total_slots = num_entries * 13
+    if len(codes) < total_slots:
+        codes.append(0x0000)
+        while len(codes) < total_slots:
+            codes.append(0xFFFF)
+
+    out: List[bytes] = []
+    for seq in range(num_entries, 0, -1):
+        chunk = codes[(seq - 1) * 13 : seq * 13]
+        ent = bytearray(32)
+        ent[0] = seq | (0x40 if seq == num_entries else 0x00)
+        ent[11] = 0x0F  # ATTR_LFN
+        ent[12] = 0x00  # LDIR_Type
+        ent[13] = chk
+        ent[26] = 0x00  # LDIR_FstClusLO
+        ent[27] = 0x00
+        offsets = (1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+        for ch_val, off in zip(chunk, offsets):
+            struct.pack_into("<H", ent, off, ch_val)
+        out.append(bytes(ent))
+    return out
 
 
 def build_fat32_image(
@@ -220,6 +297,7 @@ def build_fat32_image(
             [p for p in host_dir.iterdir() if not p.name.startswith(".")],
             key=lambda p: p.name.upper(),
         )
+        used_sfns: set[bytes] = set()
         for child in children:
             if child.is_dir():
                 sub_clus = next_clus
@@ -229,11 +307,17 @@ def build_fat32_image(
                 cluster_data[sub_clus] = bytearray(cluster_bytes)
                 fat_entries[sub_clus] = EOC_32
                 populate_dir(child, sub_clus, dir_clus, is_root=False)
-                entries.append(make_dir_entry(to_83_name(child.name), 0x10, sub_clus, 0))
+                sfn11 = to_83_name(child.name, used_sfns)
+                if needs_lfn(child.name):
+                    entries.extend(make_lfn_entries(child.name, sfn11))
+                entries.append(make_dir_entry(sfn11, 0x10, sub_clus, 0))
             elif child.is_file():
                 data = child.read_bytes()
                 first_clus = alloc_cluster_chain(data, child.name)
-                entries.append(make_dir_entry(to_83_name(child.name), 0x20, first_clus, len(data)))
+                sfn11 = to_83_name(child.name, used_sfns)
+                if needs_lfn(child.name):
+                    entries.extend(make_lfn_entries(child.name, sfn11))
+                entries.append(make_dir_entry(sfn11, 0x20, first_clus, len(data)))
                 total_files += 1
 
         write_dir_chain(dir_clus, b"".join(entries), host_dir.name)

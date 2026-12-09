@@ -1,6 +1,6 @@
 // ==============================================================================
 // FILE: mr4src/act4/os/os_script.a4
-// MR4OS Shell 2.0 Variables, Expressions, Conditionals & .DO Control Flow
+// Mr OS Shell 2.0 Variables, Expressions, Conditionals & .DO Control Flow
 //
 // Features:
 //   - Shell variables: set NAME=VAL, set NAME = A OP B, set NAME=expr ..., unset NAME

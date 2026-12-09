@@ -3,7 +3,7 @@
 // User-Space Universal Thin Server (ThinServer v1) Display-List & Event Library
 //
 // Builds native ThinServer v1 display-list packets and dispatches them through
-// MR4OS Trap-1 UI syscalls (SYS_UI_SEND / SYS_UI_RECV / SYS_UI_POLL).
+// Mr OS Trap-1 UI syscalls (SYS_UI_SEND / SYS_UI_RECV / SYS_UI_POLL).
 // Note: GUI apps should call `ui_ping()` (or send periodic UI updates) at least
 // once per minute while idle to refresh ThinServer's 60-second session lease.
 // ==============================================================================

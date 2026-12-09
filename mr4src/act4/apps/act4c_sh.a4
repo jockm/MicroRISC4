@@ -1,5 +1,5 @@
 // MicroRISC4 Stage 7 Self-Hosting ACT4 Compiler (ACT4C_SH.A4)
-// Compiles itself (<1,700 tokens) and Mr4OS ACT4 apps -> ASM.PRG -> PRG.
+// Compiles itself (<1,700 tokens) and Mr OS ACT4 apps -> ASM.PRG -> PRG.
 
 const u16 NONE    = 0xFFFF;
 const u16 MAX_SRC = 28672;

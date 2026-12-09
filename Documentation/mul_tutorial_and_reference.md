@@ -371,4 +371,4 @@ command substitution. The interpreter is implemented as an ACT4 userland
 program and packaged as `MUL.PRG`.
 
 For OS build and packaging details, see the
-[mr4os guide](mr4os_guide.md#mul-scripting-interpreter).
+[Mr OS guide](mr4os_guide.md#mul-scripting-interpreter).

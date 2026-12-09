@@ -1,7 +1,7 @@
-.\" MR4OS Manual: SYS
+.\" Mr OS Manual: SYS
 .bo 1
 .ce 1
-SYS(2) - MR4OS Trap-1 Syscall & Library ABI
+SYS(2) - Mr OS Trap-1 Syscall & Library ABI
 .sp 1
 .sh DESCRIPTION
 .in 4

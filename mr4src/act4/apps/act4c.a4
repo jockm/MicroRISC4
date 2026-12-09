@@ -1,7 +1,7 @@
 // =============================================================================
 // Resident ACT4 Compiler (ACT4C.PRG)
 // =============================================================================
-// Runs natively under Mr4OS, reads ACT4 source (with recursive imports), and
+// Runs natively under Mr OS, reads ACT4 source (with recursive imports), and
 // emits MicroRISC4 assembly compatible with the host and resident assemblers.
 //
 // Usage: ACT4C.PRG <source.a4> <output.asm>

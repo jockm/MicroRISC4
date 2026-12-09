@@ -14,7 +14,7 @@ The idea of using small risc cores to emulate larger architectures is being carr
 
 ## Hardware & ASIC Verification
 
-MicroRISC4 has been synthesized, timed, and verified on both live **Lattice ECP5-85F FPGA hardware (ULX3S-85F)** — including 96 MHz SDRAM with ODDR clock forwarding, onboard microSD SPI, the optional 1-DSP Math Accelerator, live 4-core MR4OS with FAT32 userland apps, and a live 32-core Lean Ring stress test — and end-to-end through **OpenROAD-flow-scripts (RTL-to-GDSII)** on public **SkyWater 130 nm (`sky130hd`)**, **IHP 130 nm (`ihp-sg13g2`)**, **Nangate45 (45 nm)**, and **ASAP7 (7 nm)** reference PDKs (both standalone `mr4_asic_top` and a hierarchical 4-tile `mr4_quad_top` macro layout). See [GettingStarted.md](GettingStarted.md) to build, simulate, program the ULX3S, or run the Dockerized OpenROAD flow.
+MicroRISC4 has been synthesized, timed, and verified on both live **Lattice ECP5-85F FPGA hardware (ULX3S-85F)** — including 96 MHz SDRAM with ODDR clock forwarding, onboard microSD SPI, the optional 1-DSP Math Accelerator, live 4-core MR4OS ("Mr OS") with FAT32 userland apps, and a live 32-core Lean Ring stress test — and end-to-end through **OpenROAD-flow-scripts (RTL-to-GDSII)** on public **SkyWater 130 nm (`sky130hd`)**, **IHP 130 nm (`ihp-sg13g2`)**, **Nangate45 (45 nm)**, and **ASAP7 (7 nm)** reference PDKs (both standalone `mr4_asic_top` and a hierarchical 4-tile `mr4_quad_top` macro layout). See [GettingStarted.md](GettingStarted.md) to build, simulate, program the ULX3S, or run the Dockerized OpenROAD flow.
 
 ### Measured Speeds & Configurations
 
@@ -22,7 +22,7 @@ MicroRISC4 has been synthesized, timed, and verified on both live **Lattice ECP5
 |---|---|---|---|---|
 | **ULX3S-85F (ECP5 FPGA)** | 1-Core 2K BRAM (4-stage pipeline) | **132.49 MHz** | 1,464 LUT4, 546 FF, 2 DP16KD | Timing-driven FPGA ceiling (`nextpnr-ecp5`) |
 | **ULX3S-85F (ECP5 FPGA)** | 1-Core + I/D Cache + 32 MB SDRAM | **114.89 MHz** | 2,268 LUT4, 1,198 FF, 4 DP16KD | Live HW verified at **96 MHz** (`0` errors) |
-| **ULX3S-85F (ECP5 FPGA)** | 4-Core MR4OS + SDRAM + Lean Ring + SPI + 4× Math | **104.74 MHz** | 14,617 LUT4 (17%), 5,318 FF, 4 DSP, 77 DP16KD | Live HW verified at **72 MHz** (`+32.7 MHz` slack; FAT32 + userland apps) |
+| **ULX3S-85F (ECP5 FPGA)** | 4-Core Mr OS + SDRAM + Lean Ring + SPI + 4× Math | **104.74 MHz** | 14,617 LUT4 (17%), 5,318 FF, 4 DSP, 77 DP16KD | Live HW verified at **72 MHz** (`+32.7 MHz` slack; FAT32 + userland apps) |
 | **ULX3S-85F (ECP5 FPGA)** | 4-Core (`4×2K`) + Lean Ring + SDRAM | **104.00 MHz** | 9,270 LUT4, 4,428 FF, 16 DP16KD | Passes **96 MHz** timing cleanly |
 | **ULX3S-85F (ECP5 FPGA)** | 16-Core (`16×2K` BRAM) + 16-Node Lean Ring | **93.12 MHz** | 21,230 LUT4 (25%), 10,210 FF, 128 DPR16X4, 32 DP16KD | Passes **72 MHz** (`+21.1 MHz` slack); Verilator 64-round stress PASS (`0` errors) |
 | **ULX3S-85F (ECP5 FPGA)** | 32-Core (`32×2K` BRAM) + 32-Node Lean Ring | **85.06 MHz** | 41,668 LUT4 (50%), 20,561 FF, 256 DPR16X4, 64 DP16KD | Live HW verified at **60 MHz** (`42,816+` rounds, `0` errors) |

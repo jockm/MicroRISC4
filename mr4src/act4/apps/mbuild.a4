@@ -1,6 +1,6 @@
 // ==============================================================================
 // FILE: mr4src/act4/apps/mbuild.a4
-// Native Resident MR4OS Incremental Build Tool (MBUILD.PRG)
+// Native Resident Mr OS Incremental Build Tool (MBUILD.PRG)
 //
 // Usage: ! MBUILD [-f <recipe>] [-B] [-n] [clean | <target>]
 //

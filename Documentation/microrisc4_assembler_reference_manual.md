@@ -167,7 +167,7 @@ above, and recognizes and expands the fixed macro set in `lib/common.inc`.
 The resident assembler does not implement general preprocessing: user-defined
 `.macro` blocks, conditional assembly, and includes other than `common.inc`
 are reported as errors. It also does not expand the polled UART `PUTC` and
-`GETC` macros; MR4OS applications should use the console syscalls instead.
+`GETC` macros; Mr OS applications should use the console syscalls instead.
 Source lines are limited to 127 bytes.
 
 ---

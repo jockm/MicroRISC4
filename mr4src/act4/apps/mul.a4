@@ -1,5 +1,5 @@
 // ==============================================================================
-// MuL: a small structured scripting interpreter for mr4os
+// MuL: a small structured scripting interpreter for Mr OS
 // Language design inspired by Picol by Salvatore Sanfilippo:
 // https://github.com/antirez/picol (BSD-2-Clause)
 // ==============================================================================

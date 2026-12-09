@@ -2,7 +2,7 @@
 // FILE: mr4src/act4/apps/ui_mon.a4
 // ThinServer Live Multi-Core CPU & Process Activity Monitor (UI_MON.PRG)
 //
-// Polls MR4OS process table (`sys_ps`) and uptime (`sys_uptime`), displaying
+// Polls Mr OS process table (`sys_ps`) and uptime (`sys_uptime`), displaying
 // an active-cores gauge and per-core status rows live in ThinServer.
 // ==============================================================================
 

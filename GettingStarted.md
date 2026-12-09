@@ -275,7 +275,7 @@ pipeline hazards, 1-DSP `MathAccelerator`, `ICache`/`DCache` + JEDEC SDRAM,
 Lean Ring NoC, `MemoryFactory` + `AsicBootRom`, `AsicTop`, and end-to-end
 `act4c.py --hw-math` co-simulation).
 
-### 2. Build MR4OS, userland apps, and run the OS regression suite
+### 2. Build MR4OS ("Mr OS"), userland apps, and run the OS regression suite
 
 ```sh
 make apps
@@ -310,9 +310,9 @@ python3 tools/mr4sim.py --enable-math build/my_app.bin
 
 ## ULX3S-85F FPGA flow (OSS CAD Suite)
 
-### Build and boot live 4-core MR4OS on ULX3S-85F
+### Build and boot live 4-core MR4OS ("Mr OS") on ULX3S-85F
 
-1. Build the 4-core MR4OS bitstream (`os_main.a4` on Core 0 + `worker_stub.asm`
+1. Build the 4-core Mr OS bitstream (`os_main.a4` on Core 0 + `worker_stub.asm`
    on Workers 1–3 + 32 MB SDRAM I/D caches + Lean Ring NoC + microSD SPI +
    4× 1-DSP Math Accelerators at 72 MHz):
 

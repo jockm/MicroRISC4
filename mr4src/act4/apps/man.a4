@@ -1,6 +1,6 @@
 // ==============================================================================
 // FILE: mr4src/act4/apps/man.a4
-// MR4OS On-Board Manual Viewer (MAN.PRG) — formats /DOC/<TOPIC>.ROF with paging
+// Mr OS On-Board Manual Viewer (MAN.PRG) — formats /DOC/<TOPIC>.ROF with paging
 // Usage: ! MAN [-N] [topic]   (no args lists available manual topics in /DOC)
 // ==============================================================================
 
@@ -47,7 +47,7 @@ void list_topics(void) {
     u16 ch  = 0;
     u16 cnt = 0;
 
-    rf_puts("MR4OS On-Board Manual Topics (! MAN <topic>):");
+    rf_puts("Mr OS On-Board Manual Topics (! MAN <topic>):");
     rf_emit_nl();
     if (sys_opendir("/DOC", &fd) != 0) {
         rf_puts("  (no /DOC directory found)");

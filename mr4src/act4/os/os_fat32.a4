@@ -1,6 +1,6 @@
 // ==============================================================================
 // FILE: mr4src/act4/os/os_fat32.a4
-// Core 0 FAT32 Filesystem Driver (8.3 Names, Subdirectories & Path Traversal)
+// Core 0 FAT32 Filesystem Driver (31-Char VFAT LFN + 8.3 SFN, Subdirectories)
 // ==============================================================================
 
 const u16 FD_MAX          = 8;
@@ -31,6 +31,9 @@ u16 fat_mounted    = 0;
 u16 cwd_clus_lo    = 0;
 u16 cwd_clus_hi    = 0;
 
+// VFAT LFN UTF-16LE character byte offsets within a 32-byte directory entry (ROM table, 0 BSS)
+const u16 LFN_CHAR_OFF[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+
 // Last directory / entry lookup result globals
 u16 fat_dir_clus_lo    = 0;
 u16 fat_dir_clus_hi    = 0;
@@ -42,7 +45,18 @@ u16 fat_ent_attr       = 0;
 u16 fat_ent_lba_lo     = 0;
 u16 fat_ent_lba_hi     = 0;
 u16 fat_ent_off        = 0;
-u16 fat_leaf_name[8];                   // 16-byte packed leaf component
+u16 fat_leaf_name[16];                  // 32-byte packed leaf component (up to 31 chars)
+u16 fat_ent_name[16];                   // Resolved LFN or 8.3 name of last match
+
+// Working VFAT LFN assembly state (up to 3 entries = 39 chars, truncated to 31 chars + NUL)
+u16 fat_lfn_buf[16];
+u16 fat_lfn_valid      = 0;
+u16 fat_lfn_chk        = 0;
+u16 fat_lfn_expect     = 0;
+u16 fat_lfn_cnt        = 0;
+u16 fat_lfn_lba_hi[3];
+u16 fat_lfn_lba_lo[3];
+u16 fat_lfn_off[3];
 
 type FileHandle {
     u16 in_use;
@@ -320,6 +334,372 @@ u16 fat32_is_dot(u16 *name) {
     }
     if (c0 == 46 && c1 == 46 && c2 == 0) {
         return 2;
+    }
+    return 0;
+}
+
+// ==============================================================================
+// Compact 31-Character VFAT Long Filename (LFN) Helpers
+// ==============================================================================
+
+// Standard VFAT 8.3 short-name checksum over 11 bytes starting at `sec_buf[off]`.
+u16 fat32_lfn_checksum_sec(u16 off) {
+    u16 chk = 0;
+    u16 i   = 0;
+    while (i < 11) {
+        chk = ((((chk & 1) << 7) | (chk >> 1)) + getbyte(sec_buf, off + i)) & 0x00FF;
+        i++;
+    }
+    return chk;
+}
+
+// Standard VFAT 8.3 short-name checksum over 11-byte packed buffer `sfn11`.
+u16 fat32_lfn_checksum_buf(u16 *sfn11) {
+    u16 chk = 0;
+    u16 i   = 0;
+    while (i < 11) {
+        chk = ((((chk & 1) << 7) | (chk >> 1)) + getbyte(sfn11, i)) & 0x00FF;
+        i++;
+    }
+    return chk;
+}
+
+void fat32_lfn_reset(void) {
+    fat_lfn_valid = 0;
+    fat_lfn_cnt   = 0;
+}
+
+// Copy packed NUL-terminated name (up to 31 chars + NUL) from `src` to `dst`.
+void fat32_copy_name(u16 *dst, u16 *src) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < 31) {
+        ch = getbyte(src, i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            if ((i & 1) == 0) {
+                setbyte(dst, i + 1, 0);
+            }
+            return;
+        }
+        i++;
+    }
+    setbyte(dst, 31, 0);
+}
+
+// Feed one VFAT LFN 32-byte entry at `sec_buf[off]` into `fat_lfn_buf`.
+void fat32_lfn_feed(u16 lba_hi, u16 lba_lo, u16 off) {
+    u16 ord     = getbyte(sec_buf, off);
+    u16 seq     = ord & 0x001F;
+    u16 is_last = ord & 0x0040;
+    u16 chk     = getbyte(sec_buf, off + 13);
+    u16 k       = 0;
+    u16 base    = 0;
+    u16 pos     = 0;
+    u16 lo      = 0;
+    u16 hi      = 0;
+
+    if (is_last != 0) {
+        fat_lfn_valid = 0;
+        fat_lfn_cnt   = 0;
+        if (seq < 1 || seq > 3) {
+            return;
+        }
+        k = 0;
+        while (k < 16) {
+            fat_lfn_buf[k] = 0;
+            k++;
+        }
+        fat_lfn_valid  = 1;
+        fat_lfn_chk    = chk;
+        fat_lfn_expect = seq;
+    } else {
+        if (fat_lfn_valid == 0 || seq != fat_lfn_expect || chk != fat_lfn_chk) {
+            fat_lfn_valid = 0;
+            fat_lfn_cnt   = 0;
+            return;
+        }
+    }
+
+    if (fat_lfn_cnt < 3) {
+        fat_lfn_lba_hi[fat_lfn_cnt] = lba_hi;
+        fat_lfn_lba_lo[fat_lfn_cnt] = lba_lo;
+        fat_lfn_off[fat_lfn_cnt]    = off;
+        fat_lfn_cnt++;
+    }
+
+    base = (seq - 1) * 13;
+    k = 0;
+    while (k < 13) {
+        pos = base + k;
+        if (pos < 31) {
+            lo = getbyte(sec_buf, off + LFN_CHAR_OFF[k]);
+            hi = getbyte(sec_buf, off + LFN_CHAR_OFF[k] + 1);
+            if (lo == 0 && hi == 0) {
+                setbyte(fat_lfn_buf, pos, 0);
+                break;
+            }
+            if (lo == 0xFF && hi == 0xFF) {
+                break;
+            }
+            if (hi != 0) {
+                setbyte(fat_lfn_buf, pos, 63);      // '?' for non-ASCII UTF-16
+            } else {
+                setbyte(fat_lfn_buf, pos, lo);
+            }
+        }
+        k++;
+    }
+    setbyte(fat_lfn_buf, 31, 0);
+    fat_lfn_expect--;
+}
+
+// Resolve directory entry at `sec_buf[off]` into `out_name` (up to 31 chars).
+// Returns 1 if a valid LFN matched checksum (leaving fat_lfn_cnt intact), else 0.
+u16 fat32_lfn_resolve(u16 off, u16 *out_name) {
+    u16 ok = 0;
+    if (fat_lfn_valid != 0 && fat_lfn_expect == 0
+        && fat32_lfn_checksum_sec(off) == fat_lfn_chk
+        && getbyte(fat_lfn_buf, 0) != 0) {
+        fat32_copy_name(out_name, fat_lfn_buf);
+        ok = 1;
+    } else {
+        fat_lfn_cnt = 0;
+        format_83_name(off, out_name);
+    }
+    fat_lfn_valid = 0;
+    return ok;
+}
+
+// Return 1 if `ch` (uppercase) is valid in a FAT 8.3 short name.
+u16 fat32_is_83_char(u16 ch) {
+    u16 u = ascii_upper(ch);
+    if ((u >= 65 && u <= 90) || (u >= 48 && u <= 57)) {
+        return 1;
+    }
+    if (u == 95 || u == 45 || u == 33 || u == 35 || u == 36 || u == 37
+        || u == 38 || u == 39 || u == 40 || u == 41 || u == 64 || u == 94
+        || u == 96 || u == 123 || u == 125 || u == 126) {
+        return 1;
+    }
+    return 0;
+}
+
+// Return 1 if `name` requires VFAT LFN entries (cannot fit losslessly in pure 8.3).
+u16 fat32_needs_lfn(u16 *name) {
+    u16 i        = 0;
+    u16 ch       = 0;
+    u16 dots     = 0;
+    u16 stem_len = 0;
+    u16 ext_len  = 0;
+
+    if (fat32_is_dot(name) != 0) {
+        return 0;
+    }
+    if (getbyte(name, 0) == 46) {
+        return 1;
+    }
+    while (true) {
+        ch = getbyte(name, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 46) {
+            dots++;
+            if (dots > 1) {
+                return 1;
+            }
+        } else {
+            if (fat32_is_83_char(ch) == 0) {
+                return 1;
+            }
+            if (dots == 0) {
+                stem_len++;
+            } else {
+                ext_len++;
+            }
+        }
+        i++;
+    }
+    if (stem_len == 0 || stem_len > 8 || ext_len > 3) {
+        return 1;
+    }
+    if (dots == 1 && ext_len == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+// Return 1 if raw 11-byte SFN `sfn11` already exists in directory (dir_hi:dir_lo).
+u16 fat32_sfn_exists(u16 dir_hi, u16 dir_lo, u16 *sfn11) {
+    u16 scan_hi = dir_hi;
+    u16 scan_lo = dir_lo;
+    u16 sec_idx = 0;
+    u16 off     = 0;
+    u16 first   = 0;
+    u16 attr    = 0;
+    u16 k       = 0;
+    u16 eq      = 0;
+
+    while (true) {
+        sec_idx = 0;
+        while (sec_idx < sec_per_clus) {
+            cluster_to_lba(scan_hi, scan_lo);
+            add32(tmp32_hi, tmp32_lo, 0, sec_idx);
+            if (fat32_read_sec(tmp32_hi, tmp32_lo) != 0) {
+                return 0;
+            }
+            off = 0;
+            while (off < 512) {
+                first = getbyte(sec_buf, off);
+                attr  = getbyte(sec_buf, off + 11);
+                if (first == 0x00) {
+                    return 0;
+                }
+                if (first != 0xE5 && attr != ATTR_LFN && (attr & ATTR_VOLUME_ID) == 0) {
+                    eq = 1;
+                    k  = 0;
+                    while (k < 11) {
+                        if (getbyte(sec_buf, off + k) != getbyte(sfn11, k)) {
+                            eq = 0;
+                            break;
+                        }
+                        k++;
+                    }
+                    if (eq != 0) {
+                        return 1;
+                    }
+                }
+                off = off + 32;
+            }
+            sec_idx++;
+        }
+        if (fat32_next_cluster(scan_hi, scan_lo) != 0) {
+            return 0;
+        }
+        scan_hi = tmp32_hi;
+        scan_lo = tmp32_lo;
+    }
+    return 0;
+}
+
+// Generate 11-byte FAT 8.3 SFN (pure 8.3 if is_lfn==0, else unique BASE~N.EXT alias).
+void fat32_make_sfn(u16 dir_hi, u16 dir_lo, u16 *name, u16 *sfn11, u16 is_lfn) {
+    u16 i        = 0;
+    u16 o        = 0;
+    u16 ch       = 0;
+    u16 last_dot = 0xFFFF;
+    u16 n        = 1;
+    u16 pref_lim = 6;
+    u16 base[4];                            // Up to 6 valid uppercase stem chars
+    u16 blen     = 0;
+    u16 ext[2];                             // Up to 3 valid uppercase ext chars
+    u16 elen     = 0;
+
+    if (is_lfn == 0) {
+        encode_83_name(name, sfn11);
+        return;
+    }
+
+    while (true) {
+        ch = getbyte(name, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 46) {
+            last_dot = i;
+        }
+        i++;
+    }
+
+    i = 0;
+    while (true) {
+        ch = getbyte(name, i);
+        if (ch == 0 || i == last_dot) {
+            break;
+        }
+        if (fat32_is_83_char(ch) != 0 && blen < 6) {
+            setbyte(base, blen, ascii_upper(ch));
+            blen++;
+        }
+        i++;
+    }
+    if (blen == 0) {
+        setbyte(base, 0, 70);               // 'F'
+        blen = 1;
+    }
+
+    if (last_dot != 0xFFFF) {
+        i = last_dot + 1;
+        while (elen < 3) {
+            ch = getbyte(name, i);
+            if (ch == 0) {
+                break;
+            }
+            if (fat32_is_83_char(ch) != 0) {
+                setbyte(ext, elen, ascii_upper(ch));
+                elen++;
+            }
+            i++;
+        }
+    }
+
+    while (n < 100) {
+        i = 0;
+        while (i < 11) {
+            setbyte(sfn11, i, 32);
+            i++;
+        }
+        pref_lim = 6;
+        if (n >= 10) {
+            pref_lim = 5;
+        }
+        o = 0;
+        while (o < blen && o < pref_lim) {
+            setbyte(sfn11, o, getbyte(base, o));
+            o++;
+        }
+        setbyte(sfn11, o, 126);             // '~'
+        o++;
+        if (n >= 10) {
+            setbyte(sfn11, o, 48 + (n / 10));
+            o++;
+            setbyte(sfn11, o, 48 + (n % 10));
+        } else {
+            setbyte(sfn11, o, 48 + n);
+        }
+        i = 0;
+        while (i < elen) {
+            setbyte(sfn11, 8 + i, getbyte(ext, i));
+            i++;
+        }
+        if (fat32_sfn_exists(dir_hi, dir_lo, sfn11) == 0) {
+            return;
+        }
+        n++;
+    }
+}
+
+// Mark SFN slot and any recorded preceding LFN slots (0..3) as deleted (0xE5).
+u16 fat32_delete_entry_slots(u16 sfn_hi, u16 sfn_lo, u16 sfn_off,
+                             u16 lfn_cnt, u16 *lfn_hi, u16 *lfn_lo, u16 *lfn_off) {
+    u16 k = 0;
+    if (fat32_read_sec(sfn_hi, sfn_lo) != 0) {
+        return 1;
+    }
+    setbyte(sec_buf, sfn_off, 0xE5);
+    if (fat32_write_sec(sfn_hi, sfn_lo) != 0) {
+        return 1;
+    }
+    while (k < lfn_cnt) {
+        if (fat32_read_sec(lfn_hi[k], lfn_lo[k]) != 0) {
+            return 1;
+        }
+        setbyte(sec_buf, lfn_off[k], 0xE5);
+        if (fat32_write_sec(lfn_hi[k], lfn_lo[k]) != 0) {
+            return 1;
+        }
+        k++;
     }
     return 0;
 }

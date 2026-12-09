@@ -277,7 +277,7 @@ help:
 	@echo "                                   ULX3S_MEM_WORDS=65536|2048 ULX3S_WORKER_MEM_WORDS=2048"
 	@echo "                                   ULX3S_WORKER_PROGRAM=... ULX3S_NOC_FIFO_DEPTH=16"
 	@echo "  make ulx3s-bit        - Synthesize, place & route, and pack $(ULX3S_BIT)"
-	@echo "  make ulx3s-mr4os      - Build live 4-core MR4OS + SDRAM + SPI + Math ULX3S bitstream"
+	@echo "  make ulx3s-mr4os      - Build live 4-core Mr OS + SDRAM + SPI + Math ULX3S bitstream"
 	@echo "  make ulx3s-timing     - Show Fmax and critical path from $(ULX3S_BLD)/nextpnr.log"
 	@echo "  make ulx3s-prog       - Load $(ULX3S_BIT) into ULX3S SRAM ($(OPENFPGALOADER))"
 	@echo "  make ulx3s-flash      - Write $(ULX3S_BIT) to ULX3S SPI flash"
@@ -414,7 +414,7 @@ test-mat:
 	@$(DOT_CLEAN_CMD)
 
 test-mesh2d:
-	@echo "==> Running Track L 2D Mesh topology discovery, MR4OS ps, and mesh_heat suite..."
+	@echo "==> Running Track L 2D Mesh topology discovery, Mr OS ps, and mesh_heat suite..."
 	@$(PYTHON) tools/test_mesh2d.py
 	@$(DOT_CLEAN_CMD)
 
@@ -1836,7 +1836,7 @@ tapeout-verify:
 tapeout-package:
 	@$(PYTHON) tapeout/scripts/package_release.py --target "$(TAPEOUT_TARGET)"
 
-# Phase 4 Track N.2: Automated Live-FPGA Soak Harness offline self-test (real MR4OS sim + mocks)
+# Phase 4 Track N.2: Automated Live-FPGA Soak Harness offline self-test (real Mr OS sim + mocks)
 .PHONY: hw-soak-selftest
 hw-soak-selftest:
 	@$(PYTHON) tools/hw_soak.py --selftest

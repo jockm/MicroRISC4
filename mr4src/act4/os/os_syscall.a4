@@ -325,7 +325,7 @@ void handle_syscall(void) {
         if (con_remote_mode != 0) {
             thins_console_set_mode(0);
         }
-        uart_puts("\r\nRebooting MR4OS...\r\n");
+        uart_puts("\r\nRebooting system...\r\n");
         asm {
             LOAD16  R0, 0x0100
             JMP     R0

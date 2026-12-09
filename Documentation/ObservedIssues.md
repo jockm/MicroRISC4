@@ -31,4 +31,87 @@ Once that has been added we can add vectors of FP16 and FP4x4 as optional additi
 ### Act4 language
 I don't have a fixed goal here, but we should look for obvious missing features, build a standard library of useful features (and a way to only bring in just the used code), etc
 
-## Where do we go from here? (Phase 5)
+## Where do we go from here? (Phase 5b)
+
+### Act4 Conditional Compilation
+It would be nice to add conditional compilation to lthe language. So to achive this we will extend the `import` syntax to take an optional `[condition]` syntax:
+
+`import[NORMAL_SHELL] os_shell.a4` will import the file `os_shell.a4` if an only if the constant NORMAL_SHELL is not 0.
+
+`import[!NORMAL_SHELL] x_shell.a4` will import the file `x_shell.a4` if an only if the constant NORMAL_SHELL is 0 or not defined.
+
+It would be nice to get to the point where development for the os can happen within the OS
+
+### Mr4OS
+
+#### Name
+While the official name is MR4 OS, adopt the more whimsical alias "Mr OS" as much as possible in the documentation, code, etc
+
+#### BootOS
+In the particleman os over in the Particle project, we have the idea of StubOS which is a small bootloader that then loads the OS from SDCARD or ThinServer.  I would like to introduce a similar idea here.  We will call it BootOS, it is copied into Core 0's memory from SPI at boot time, and it contains just enough to boot from SDCard if it is present, or Thin Server if the network is present, display messages to the console, and set the boot configuration.
+
+It then loads a file call MR.OS from the root of the boot device into memory, and then continues to boot the full operating system from there.  This also mean we one day might be able to compile Mr OS on Mr OS and then reboot into the new version of the OS.
+
+#### Network support
+Thin Server gives us a network proxy API we need to add support for it
+
+#### Long file names
+It would be nice to support file names that are longer than 8.3.  Thin Server supports 31 character names (iirc), so perhaps we can adopt something like that without going to the full 255ish names of FAT32
+
+### Documentation!
+
+At this point we want to make sure all documentation is up to date, all programs print usage (or at least respond to --help for something like `cat`), the OS has a tutorial, etc
+
+---
+
+## Where do we go from here? (Phase 6)
+
+With Phase 5 we have reached a realistic level of performance, and a more mature operating system.  While no system is ever *done*, it has reached a reasonable level of completeness.  It can stand on it's own, one can do resident development on it, and the like. So what remains is refinement.
+
+### Sleep
+We need the ability to put a core to sleep and be woken up by a trap.  This way they don't draw power when sitting idle waiting for a program
+
+### Power Consumption
+We now run very fast, but we are power hungry.  64K cores can fit in the size of a credit card but needs 5000A at 0.77v 1.8v.  We need to explore making power consumption lower.  It's hard to establish a goal here but I would like a version of a cluster that can run with passive cooling only from a USB3.x Power Bank if at all possible.
+
+So we need to investigate low power options, including turning off parts of the core not in use.
+
+### Memory Conveyer
+See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
+
+### Mr4OS
+???
+
+#### Possible Resident Compiler/Assembler Refactors
+Right now the built in `ASM.PRG` and `ACT4C.PRG` are single files that do everything.  However this carries some limits with it.  We should investigate if it might make sense to break these programs into multiple sub programs (`ASM_1.PRG`, `ASM_2.PRG`, etc; or `ACT4C_1.PRG`, `ACT4C_2.PRG`, etc) that have a master or shell program (`ASM.PRG`, `ACT4C.PRG`) that triggers each sub program (either writing temp files or using `spawn` and streaming the data between them).
+
+This has the potential to allow for bigger programs, more symbols, or the like to be supported.  However as it would slow down the process we should make sure the gains are real, significant, and well defined to decide if they are worth making.
+
+### Make Sure We Are Using ROHD To The Fullest
+
+The latest version of ROHD is much more efficient at simulating memory now, we might not need the compile iverilog option.  Additionally we are taking advantage of all of the ROHD features we can, CoSim, the debugger, waveform viewer, etc and then especially:
+
+#### ROHD-VF
+
+The ROHD Verification Framework could be invaluable in building out better tests, we should investigate
+
+#### ROHD-HCL
+
+The ROHD Hardware Component Library is a valuable collection of pre made, vetted, and tested components.  We should make sure we are using them whereever we can, and make sure we have a very good reason if we don't
+
+
+---
+
+## Where do we go from here? (Phase 7)
+
+At this point we have reached a point of completion where I want to start talking about it in public.  It needs hand some hand written things:
+
+- A presentation/deck that gives an overview of 
+    - The history
+    - Goals
+    - MR4 core
+    - Mr OS
+        - BootOS
+    - Pocket Supercomputer
+- The oral history of the project
+- The vision of a pocket supercomputer

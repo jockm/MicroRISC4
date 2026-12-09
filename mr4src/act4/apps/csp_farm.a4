@@ -1,8 +1,8 @@
 // ==============================================================================
 // FILE: mr4src/act4/apps/csp_farm.a4
-// MR4OS Multi-Core CSP Worker-Farm Demo (Track F.3)
+// Mr OS Multi-Core CSP Worker-Farm Demo (Track F.3)
 //
-// Demonstrates all five ACT4 CSP primitives running live on MR4OS:
+// Demonstrates all five ACT4 CSP primitives running live on Mr OS:
 //   - `spawn("/bin/csp_sq.prg")` launches 2 worker cores concurrently
 //   - `chan` holds each worker's hardware NoC core handle
 //   - `send(w1, ...)` / `send(w2, ...)` dispatches jobs directly core-to-core

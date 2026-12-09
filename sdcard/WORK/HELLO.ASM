@@ -1,4 +1,4 @@
-; HELLO.ASM - a minimal MR4OS console-output example.
+; HELLO.ASM - a minimal Mr OS console-output example.
 ; From /WORK, assemble and run it with:
 ;   ! ASM.PRG HELLO.ASM HELLO.PRG
 ;   ! HELLO.PRG
@@ -6,7 +6,7 @@
 
 .include "common.inc"           ; Supplies the LOAD16 and LD0 macros.
 
-.org 0x0400                     ; MR4OS loads application programs here.
+.org 0x0400                     ; Mr OS loads application programs here.
 _main:
     LOAD16  R1, hello_message
     LOAD16  R2, 10              ; String is 20 bytes including NUL: 10 words.
@@ -21,4 +21,4 @@ _main:
     TRAP    R0, 0x01             ; SYS_EXIT(0); this syscall does not return.
 
 hello_message:
-    .asciz  "Hello from Mr4OS!\r\n" ; Two bytes per word; ASCIZ appends NUL.
+    .asciz  "Hello from Mr OS!\r\n" ; Two bytes per word; ASCIZ appends NUL.

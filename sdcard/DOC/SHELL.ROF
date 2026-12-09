@@ -1,7 +1,7 @@
-.\" MR4OS Manual: SHELL
+.\" Mr OS Manual: SHELL
 .bo 1
 .ce 1
-SHELL(1) - MR4OS Shell 2.0 Command & Scripting Reference
+SHELL(1) - Mr OS Shell 2.0 Command & Scripting Reference
 .sp 1
 .sh SYNOPSIS
 .in 4
@@ -14,7 +14,7 @@ command [args] [< infile] [> outfile | >> outfile]
 do <file.do> [args...]   or   @<file.do> [args...]
 .sh DESCRIPTION
 .in 4
-MR4OS Shell 2.0 runs on Core 0 and dispatches built-in commands,
+Mr OS Shell 2.0 runs on Core 0 and dispatches built-in commands,
 foreground (!), and background (&) worker applications across all
 available MicroRISC4 cores. Up to 4-stage pipelines stream live through
 bounded kernel ring-buffer pipes on multi-core systems and fall back

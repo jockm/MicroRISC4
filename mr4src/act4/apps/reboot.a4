@@ -1,12 +1,13 @@
 // ==============================================================================
 // FILE: mr4src/act4/apps/reboot.a4
-// Cleanly kills all running worker cores, quiesces I/O, and reboots MR4OS.
+// Cleanly kills all running worker cores, quiesces I/O, and reboots Mr OS.
 // Usage: ! REBOOT
 // ==============================================================================
 
 import "sys.a4";
 
 void main(void) {
+    // TODO JEM print message
     sys_reboot();
     sys_exit(0);
 }

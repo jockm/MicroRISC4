@@ -1,4 +1,4 @@
-.\" MR4OS Manual: MBUILD
+.\" Mr OS Manual: MBUILD
 .bo 1
 .ce 1
 MBUILD(1) - Native Resident Incremental Build Tool

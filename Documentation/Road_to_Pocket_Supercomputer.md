@@ -103,7 +103,7 @@ Full 32-bit Giga-Cluster address:  4 bytes = 4,294,967,296 unique MR4 cores!
 
 ## 4. Full 64K-Word (`128 KB`) Private Memory Architecture per Core (L1 Cache + Backing DRAM)
 
-**Design Guarantee:** Every single MicroRISC4 core — whether inside a 256-core Node, a 65,536-core Cluster, or a 16.7M-core Mega Cluster — retains access to its **full architectural 64K-word (`128 KB`, `0x0000–0xFFFF`) private address space**, preserving 100% binary compatibility with MR4OS, `worker_stub.asm` (`RSP = 0xFEFF`, `ASP = 0xFAFF`), `XI.PRG`, `ASM.PRG`, `ACT4C.PRG`, and all ACT4 userland apps.
+**Design Guarantee:** Every single MicroRISC4 core — whether inside a 256-core Node, a 65,536-core Cluster, or a 16.7M-core Mega Cluster — retains access to its **full architectural 64K-word (`128 KB`, `0x0000–0xFFFF`) private address space**, preserving 100% binary compatibility with Mr OS, `worker_stub.asm` (`RSP = 0xFEFF`, `ASP = 0xFAFF`), `XI.PRG`, `ASM.PRG`, `ACT4C.PRG`, and all ACT4 userland apps.
 
 ### 4.1 Why Full `128 KB` per Core Scales Effortlessly
 - **Per Tile (`1` core):** `65,536 words × 2 bytes = 128 KB`.
@@ -250,7 +250,7 @@ void main(void) {
 ```
 - **Two Composable Execution Modes:**
   1. **SPMD (Single Program, Multiple Data):** Broadcast 1 kernel to all 65,536 cores via hardware boot wave; cores specialize by `(cluster_id, node_id, tile_id)` for cellular automata, PDE/CFD stencils, neural-net systolic arrays, ray tracing, SAT/combinatorial search, and Monte Carlo simulations.
-  2. **Hierarchical MR4OS Super-Cluster:** Node 0 Core 0 runs MR4OS (storage, console, job scheduler); Node coordinators `1..255` act as lightweight sub-schedulers allocating slices of 16, 64, or 256 cores via `spawn_group(n, "/bin/job.prg")`!
+  2. **Hierarchical Mr OS Super-Cluster:** Node 0 Core 0 runs Mr OS (storage, console, job scheduler); Node coordinators `1..255` act as lightweight sub-schedulers allocating slices of 16, 64, or 256 cores via `spawn_group(n, "/bin/job.prg")`!
 
 ---
 
@@ -269,4 +269,4 @@ Each stage is independently verifiable in software/Verilator/FPGA long before ta
 - [ ] **Stage PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Simulation**
   - Implement `NOC_DST_CLUSTER` (`0x002B`) 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, and simulate multi-Cluster workloads (`256K–1M+` virtual cores) with fault injection and dead-node bypass verification.
 - [ ] **Stage PS-6: Pocket Supercomputer Hardware Target (130 nm / 28 nm / Chiplet Demonstrator)**
-  - Design a compact carrier PCB hosting `4` to `16` packaged MR4 Node chiplets (starting with open-source 130 nm / Tiny Tapeout or university MPW shuttles, scaling toward advanced-node UCIe chiplet assemblies) with USB-C host bridge, microSD storage, and live MR4OS Cluster shell.
+  - Design a compact carrier PCB hosting `4` to `16` packaged MR4 Node chiplets (starting with open-source 130 nm / Tiny Tapeout or university MPW shuttles, scaling toward advanced-node UCIe chiplet assemblies) with USB-C host bridge, microSD storage, and live Mr OS Cluster shell.

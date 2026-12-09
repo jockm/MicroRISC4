@@ -53,6 +53,8 @@ u16 mesh_cols = 0;                  // 2D mesh width from NOC_INFO[11:8] (0 = 1D
 u16 mesh_rows = 0;                  // 2D mesh height from NOC_INFO[15:12] (0 = 1D ring)
 u16 proc_last_words = 0;            // Word count of last streamed binary
 u16 proc_last_err   = 0;            // Last spawn error (SPAWN_*)
+u16 fg_pipe_pids[4];                // Active foreground pipeline worker PIDs (for Ctrl-C)
+u16 fg_pipe_count   = 0;
 u16 noc_req_mask    = 0;            // Bitmask (1 << pid) of pending worker doorbells
 u16 noc_rr_cursor   = 1;            // Round-robin worker arbitration cursor
 
@@ -329,6 +331,33 @@ u16 proc_alloc_core(void) {
     return 0;
 }
 
+// Count currently FREE worker cores (1..num_cores-1)
+u16 proc_free_count(void) {
+    u16 i = 1;
+    u16 n = 0;
+    while (i < num_cores) {
+        if (procs[i].state == PROC_FREE) {
+            n++;
+        }
+        i++;
+    }
+    return n;
+}
+
+// Kill all workers belonging to the active foreground pipeline
+void proc_kill_fg_pipeline(void) {
+    u16 i = 0;
+    u16 p = 0;
+    while (i < fg_pipe_count) {
+        p = fg_pipe_pids[i];
+        if (p > 0 && p < num_cores && procs[p].state != PROC_FREE) {
+            proc_kill(p);
+        }
+        i++;
+    }
+    fg_pipe_count = 0;
+}
+
 // Reclaim a worker core after SYS_EXIT or crash.
 // Returns 1 if the exited worker was the active fg_pid (caller should reprint prompt).
 u16 proc_mark_exited(u16 pid, u16 code) {
@@ -341,6 +370,7 @@ u16 proc_mark_exited(u16 pid, u16 code) {
     vfs_reset_cwd(pid);
     if (fg_pid == pid) {
         fg_pid = 0;
+        fg_pipe_count = 0;
         fg_rx_clear();
         was_fg = 1;
     }

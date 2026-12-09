@@ -362,6 +362,267 @@ void main(void) {
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Shared Tiny Filter Apps for Track T.2 Pipeline Tests (GREP & WC)
+# ------------------------------------------------------------------------------
+MINI_GREP_SRC = """
+import "sys.a4";
+u16 pat[32];
+u16 line[64];
+
+u16 has_substr(u16 *hay, u16 hlen, u16 *ndl) {
+    u16 nlen = 0;
+    u16 i    = 0;
+    u16 j    = 0;
+    while (getbyte(ndl, nlen) != 0) { nlen++; }
+    if (nlen == 0) { return 1; }
+    if (nlen > hlen) { return 0; }
+    while ((i + nlen) <= hlen) {
+        j = 0;
+        while (j < nlen && getbyte(hay, i + j) == getbyte(ndl, j)) {
+            j++;
+        }
+        if (j == nlen) { return 1; }
+        i++;
+    }
+    return 0;
+}
+
+void main(void) {
+    u16 ch   = 0;
+    u16 llen = 0;
+    pat[0] = 0;
+    sys_getargs(pat, 32);
+    while (sys_getchar(&ch) == 0) {
+        if (ch == 13) { continue; }
+        if (ch == 10) {
+            setbyte(line, llen, 0);
+            if (has_substr(line, llen, pat) != 0) {
+                sys_puts(line);
+                sys_putc(10);
+            }
+            llen = 0;
+        } else if (llen < 120) {
+            setbyte(line, llen, ch);
+            llen++;
+        }
+    }
+    if (llen > 0) {
+        setbyte(line, llen, 0);
+        if (has_substr(line, llen, pat) != 0) {
+            sys_puts(line);
+            sys_putc(10);
+        }
+    }
+    sys_exit(0);
+}
+"""
+
+MINI_WC_SRC = """
+import "sys.a4";
+void put_dec(u16 v) {
+    u16 d[5];
+    u16 n = 0;
+    if (v == 0) { sys_putc(48); return; }
+    while (v > 0) { d[n] = (v % 10) + 48; v = v / 10; n++; }
+    while (n > 0) { n--; sys_putc(d[n]); }
+}
+void main(void) {
+    u16 ch    = 0;
+    u16 lines = 0;
+    u16 bytes = 0;
+    while (sys_getchar(&ch) == 0) {
+        if (ch == 13) { continue; }
+        if (ch == 10) { lines++; }
+        bytes++;
+    }
+    sys_puts("WC:");
+    put_dec(lines);
+    sys_putc(47);
+    put_dec(bytes);
+    sys_puts("\\n");
+    sys_exit(0);
+}
+"""
+
+
+# ------------------------------------------------------------------------------
+# Test T.2a: Shell Redirection (<, >, >>) on Built-ins and Apps (FG & BG)
+# ------------------------------------------------------------------------------
+def test_t2_shell_redirection() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "cat.prg", root / "BIN" / "CAT.PRG")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=3)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # Built-in echo > and >>
+            h.run_cmd("echo first line > LOG.TXT", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("echo second line >> LOG.TXT", expect_prompt="mr4:/WORK> ")
+            log_text = (root / "WORK" / "LOG.TXT").read_text(encoding="utf-8")
+            assert "first line" in log_text and "second line" in log_text, f"Bad LOG.TXT: {log_text!r}"
+
+            # Built-in ls > DIR.TXT
+            h.run_cmd("ls > DIR.TXT", expect_prompt="mr4:/WORK> ")
+            dir_text = (root / "WORK" / "DIR.TXT").read_text(encoding="utf-8")
+            assert "LOG.TXT" in dir_text, f"Expected LOG.TXT in DIR.TXT: {dir_text!r}"
+
+            # Foreground app with < and >
+            h.run_cmd("! CAT < LOG.TXT > COPY.TXT", expect_prompt="mr4:/WORK> ")
+            assert (root / "WORK" / "COPY.TXT").read_text(encoding="utf-8") == log_text
+
+            # Foreground app with >> append
+            h.run_cmd("! CAT LOG.TXT >> COPY.TXT", expect_prompt="mr4:/WORK> ")
+            assert (root / "WORK" / "COPY.TXT").read_text(encoding="utf-8") == log_text + log_text
+
+            # Background app with < and >
+            out_bg = h.run_cmd("& CAT < LOG.TXT > BG.TXT", expect_prompt="mr4:/WORK> ")
+            assert "Spawned PID" in out_bg
+            h.step_until_pred(
+                lambda: (root / "WORK" / "BG.TXT").exists()
+                and (root / "WORK" / "BG.TXT").read_text(encoding="utf-8") == log_text,
+                "BG.TXT written by background worker",
+            )
+
+            assert_no_pipe_leaks(h, pipe_max=2)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test T.2b: Concurrent Multi-Core Shell Pipelines (! / & / Built-in Stage 0)
+# ------------------------------------------------------------------------------
+def test_t2_concurrent_pipelines() -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "cat.prg", root / "BIN" / "CAT.PRG")
+        compile_prg(MINI_GREP_SRC, root / "BIN" / "GREP.PRG")
+        compile_prg(MINI_WC_SRC, root / "BIN" / "WC.PRG")
+
+        (root / "WORK" / "DATA.TXT").write_text(
+            "alpha ok\nbeta skip\ngamma ok\ndelta skip\nepsilon ok\n",
+            encoding="utf-8",
+        )
+        # Matching lines: "alpha ok\n" (9) + "gamma ok\n" (9) + "epsilon ok\n" (11) = 3 lines, 29 bytes!
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=3)
+        try:
+            h.step_until("mr4:/> ")
+            out = h.run_cmd("thinsrv connect", expect_prompt="mr4:/> ")
+            assert "ThinServer connected" in out
+            h.run_cmd("cd /WORK", expect_prompt="mr4:/WORK> ")
+
+            # 1. Foreground 3-stage concurrent pipeline (unified leading '!')
+            out = h.run_cmd("! CAT DATA.TXT | GREP ok | WC", expect_prompt="mr4:/WORK> ", max_steps=20_000_000)
+            assert "WC:3/29" in out, f"Unexpected 3-stage pipeline output:\n{out}"
+
+            # 2. Foreground 3-stage concurrent pipeline with < and >
+            out = h.run_cmd(
+                "! CAT < DATA.TXT | GREP ok | WC > RES.TXT",
+                expect_prompt="mr4:/WORK> ",
+                max_steps=20_000_000,
+            )
+            assert "WC:3/29" not in out, f"Redirected pipeline leaked to console:\n{out}"
+            assert (root / "WORK" / "RES.TXT").read_text(encoding="utf-8").strip() == "WC:3/29"
+
+            # 3. Built-in Stage 0 live streaming into concurrent worker pipeline
+            out = h.run_cmd("ls | GREP .TXT | WC", expect_prompt="mr4:/WORK> ", max_steps=16_000_000)
+            assert "WC:2/" in out, f"Unexpected built-in ls | GREP | WC output:\n{out}"
+
+            out = h.run_cmd("echo hello world | WC", expect_prompt="mr4:/WORK> ", max_steps=12_000_000)
+            assert "WC:1/12" in out, f"Unexpected echo | WC output:\n{out}"
+
+            # 4. Background pipeline (unified leading '&') with > output and muted console
+            out_bg = h.run_cmd(
+                "& CAT DATA.TXT | GREP ok | WC > BGRES.TXT",
+                expect_prompt="mr4:/WORK> ",
+                max_steps=16_000_000,
+            )
+            assert "Spawned pipeline" in out_bg and "WC:3/29" not in out_bg
+            h.step_until_pred(
+                lambda: (root / "WORK" / "BGRES.TXT").exists()
+                and (root / "WORK" / "BGRES.TXT").read_text(encoding="utf-8").strip() == "WC:3/29",
+                "Background pipeline BGRES.TXT completion",
+                max_steps=20_000_000,
+            )
+
+            # Wait for all workers to finish so pipe leak check is clean
+            procs_addr = h.sim.sym_to_addr["_procs"]
+            h.step_until_pred(
+                lambda: all(h.sim.mem[procs_addr + pid * 10] == 0 for pid in (1, 2, 3)),
+                "All background pipeline workers exited",
+                max_steps=10_000_000,
+            )
+
+            # 5. Mixing '&' inside pipeline is rejected cleanly
+            out_err = h.run_cmd("! CAT DATA.TXT | & WC", expect_prompt="mr4:/WORK> ")
+            assert "cannot mix '&'" in out_err, f"Expected syntax rejection:\n{out_err}"
+
+            assert_no_pipe_leaks(h, pipe_max=4)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test T.2c: Automatic Temp-File Fallback on 1-Worker-Core Config (3-Stage Pipe!)
+# ------------------------------------------------------------------------------
+def test_t2_single_worker_tempfile_fallback() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "cat.prg", root / "BIN" / "CAT.PRG")
+        compile_prg(MINI_GREP_SRC, root / "BIN" / "GREP.PRG")
+        compile_prg(MINI_WC_SRC, root / "BIN" / "WC.PRG")
+        (root / "WORK" / "DATA.TXT").write_text(
+            "one ok\ntwo no\nthree ok\n",
+            encoding="utf-8",
+        )
+        # Matching: "one ok\n" (7) + "three ok\n" (9) = 2 lines, 16 bytes!
+
+        # ONLY 1 worker core -> 3-stage pipeline automatically falls back to /__P0.TMP / /__P1.TMP!
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=1)
+        try:
+            h.step_until("mr4:/WORK> ")
+            out = h.run_cmd(
+                "! CAT DATA.TXT | GREP ok | WC > FALL.TXT",
+                expect_prompt="mr4:/WORK> ",
+                max_steps=25_000_000,
+            )
+            assert "WC:2/16" not in out
+            assert (root / "WORK" / "FALL.TXT").read_text(encoding="utf-8").strip() == "WC:2/16"
+            # Verify temp files were automatically cleaned up
+            assert not (root / "__P0.TMP").exists(), "Leaked /__P0.TMP"
+            assert not (root / "__P1.TMP").exists(), "Leaked /__P1.TMP"
+
+            # Also verify console output in 1-worker fallback mode
+            out = h.run_cmd("! CAT DATA.TXT | GREP ok | WC", expect_prompt="mr4:/WORK> ", max_steps=25_000_000)
+            assert "WC:2/16" in out, f"Unexpected 1-worker fallback console output:\n{out}"
+            assert not (root / "__P0.TMP").exists()
+            assert not (root / "__P1.TMP").exists()
+            assert_no_pipe_leaks(h, pipe_max=2)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS Shell 2.0 (Track T) regression suite")
     ap.add_argument(
@@ -375,6 +636,9 @@ def main() -> int:
         ("t1_file_stdio_dup2", test_t1_file_stdio_dup2),
         ("t1_concurrent_3core_pipe", test_t1_concurrent_3core_pipe),
         ("t1_broken_pipe_cleanup", test_t1_broken_pipe_cleanup),
+        ("t2_shell_redirection", test_t2_shell_redirection),
+        ("t2_concurrent_pipelines", test_t2_concurrent_pipelines),
+        ("t2_single_worker_tempfile_fallback", test_t2_single_worker_tempfile_fallback),
     ]
 
     passed = 0

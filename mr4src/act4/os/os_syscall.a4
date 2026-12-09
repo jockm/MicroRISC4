@@ -118,7 +118,7 @@ void handle_syscall(void) {
         }
         if (proc_mark_exited(pid, arg1) != 0) {
             shell_time_finish();
-            if (sh_script_fd == 0xFFFF) {
+            if (sh_script_fd == 0xFFFF && con_redir_active == 0) {
                 shell_prompt();
             }
         }

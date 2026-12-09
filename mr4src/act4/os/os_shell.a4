@@ -3,13 +3,22 @@
 // Non-Blocking Line Editor & Shell Commands
 // ==============================================================================
 
-const u16 LINE_MAX   = 64;
+const u16 LINE_MAX   = 80;
 const u16 LINE_WORDS = LINE_MAX >> 1;
 const u16 HIST_MAX   = 4;
 const u16 HIST_TOTAL = HIST_MAX * LINE_WORDS;
 
-u16 sh_line[LINE_WORDS]; // 64 bytes packed
+const u16 PIPE_STAGES_MAX  = 4;
+const u16 PIPE_STAGE_WORDS = 24;        // 48 bytes per pipeline stage
+
+u16 sh_line[LINE_WORDS]; // 80 bytes packed
 u16 sh_len = 0;
+
+u16 sh_pipe_stages[PIPE_STAGES_MAX * PIPE_STAGE_WORDS];
+u16 sh_redir_in[16];                    // 32-byte '<' path
+u16 sh_redir_out[16];                   // 32-byte '>' / '>>' path
+u16 sh_redir_app = 0;                   // 1 = '>>' append, 0 = '>' truncate
+u16 sh_redir_cmd[LINE_WORDS];           // Cleaned command without redirection tokens
 
 u16 sh_hist[HIST_TOTAL]; // 4-entry command history ring
 u16 sh_hist_count = 0;
@@ -1021,7 +1030,7 @@ void shell_cmd_time(void) {
     }
 }
 
-void shell_exec(void) {
+void shell_exec_simple(void) {
     u16 pid = 0;
     u16 err = 0;
     u16 i   = 0;
@@ -1148,6 +1157,682 @@ void shell_exec(void) {
         uart_puts("Unknown command: ");
         uart_puts(sh_cmd);
         uart_nl();
+    }
+}
+
+// ------------------------------------------------------------------------------
+// Shell 2.0 Redirection (<, >, >>) & Multi-Stage Pipelines (|)
+// ------------------------------------------------------------------------------
+
+// Return 1 if command token `cmd` is a Core 0 shell built-in eligible for redirection/stage 0.
+u16 shell_is_builtin(u16 *cmd) {
+    if (str_eq(cmd, "ls") == 1 || str_eq(cmd, "ps") == 1 || str_eq(cmd, "cat") == 1 ||
+        str_eq(cmd, "echo") == 1 || str_eq(cmd, "pwd") == 1 || str_eq(cmd, "stat") == 1 ||
+        str_eq(cmd, "df") == 1 || str_eq(cmd, "date") == 1 || str_eq(cmd, "help") == 1 ||
+        str_eq(cmd, "thinsrv") == 1 || str_eq(cmd, "console") == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+// Parse `< infile`, `> outfile`, `>> outfile` out of `src` (respecting "..." quotes).
+// Writes cleaned command to `out_cmd` and paths to sh_redir_in / sh_redir_out / sh_redir_app.
+// Returns 0 = OK, 1 = syntax error.
+u16 shell_parse_redir(u16 *src, u16 *out_cmd, u16 max_cmd) {
+    u16 i      = 0;
+    u16 o      = 0;
+    u16 ch     = 0;
+    u16 in_q   = 0;
+    u16 is_in  = 0;
+    u16 j      = 0;
+    u16 *dst   = sh_redir_out;
+
+    setbyte(sh_redir_in, 0, 0);
+    setbyte(sh_redir_out, 0, 0);
+    sh_redir_app = 0;
+
+    while (true) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 34) {                     // '"'
+            in_q = in_q ^ 1;
+            if (o < (max_cmd - 1)) {
+                setbyte(out_cmd, o, ch);
+                o++;
+            }
+            i++;
+            continue;
+        }
+        if (in_q == 0 && (ch == 60 || ch == 62)) {
+            is_in = 0;
+            if (ch == 60) {                 // '<'
+                is_in = 1;
+                dst = sh_redir_in;
+                i++;
+            } else {                        // '>' or '>>'
+                dst = sh_redir_out;
+                i++;
+                if (getbyte(src, i) == 62) {
+                    sh_redir_app = 1;
+                    i++;
+                } else {
+                    sh_redir_app = 0;
+                }
+            }
+            while (getbyte(src, i) == 32) {
+                i++;
+            }
+            j = 0;
+            while (j < 31) {
+                ch = getbyte(src, i);
+                if (ch == 0 || ch == 32 || ch == 60 || ch == 62 || ch == 124) {
+                    break;
+                }
+                setbyte(dst, j, ch);
+                j++;
+                i++;
+            }
+            setbyte(dst, j, 0);
+            if (j == 0) {
+                uart_puts("Redirection syntax error: missing filename\r\n");
+                return 1;
+            }
+            continue;
+        }
+        if (o < (max_cmd - 1)) {
+            setbyte(out_cmd, o, ch);
+            o++;
+        }
+        i++;
+    }
+    while (o > 0 && getbyte(out_cmd, o - 1) == 32) {
+        o--;
+    }
+    setbyte(out_cmd, o, 0);
+    return 0;
+}
+
+// Spawn a single pipeline/redirected worker app from stage text `cmd_str` (without leading !/&).
+// Returns allocated PID (>0) on success, or 0 on error (also closes in_fd/out_fd on failure).
+u16 shell_spawn_stage_app(u16 *cmd_str, u16 in_fd, u16 out_fd, u16 con_mode) {
+    u16 prog[16];
+    u16 exec_path[16];
+    u16 i       = 0;
+    u16 j       = 0;
+    u16 ch      = 0;
+    u16 arg_off = 0;
+    u16 pid     = 0;
+
+    while (getbyte(cmd_str, i) == 32) {
+        i++;
+    }
+    while (j < 31) {
+        ch = getbyte(cmd_str, i);
+        if (ch == 0 || ch == 32) {
+            break;
+        }
+        setbyte(prog, j, ch);
+        j++;
+        i++;
+    }
+    setbyte(prog, j, 0);
+    while (getbyte(cmd_str, i) == 32) {
+        i++;
+    }
+    arg_off = i;
+
+    if (j == 0) {
+        stdio_close_fd(in_fd);
+        stdio_close_fd(out_fd);
+        return 0;
+    }
+
+    shell_resolve_exec_path(prog, exec_path);
+    spawn_next_stdin  = in_fd;
+    spawn_next_stdout = out_fd;
+    pid = proc_spawn_from_file(0, exec_path, cmd_str, arg_off, con_mode);
+    if (pid == 0) {
+        if (proc_last_err == SPAWN_ERR_CORE) {
+            uart_puts("No free worker core\r\n");
+        } else {
+            uart_puts("Failed to load file: ");
+            uart_puts(prog);
+            uart_nl();
+        }
+    }
+    return pid;
+}
+
+// Wait synchronously for a worker PID while pumping NoC syscalls, keepalive & Ctrl-C.
+// Returns 0 = exited normally, 1 = aborted by Ctrl-C.
+u16 shell_wait_pid(u16 pid) {
+    u16 ch = 0;
+    while (pid > 0 && pid < num_cores && procs[pid].state != PROC_FREE) {
+        noc_poll_syscalls();
+        thins_tick_idle();
+        ch = thins_poll_console_getc();
+        if (ch == 3) {
+            proc_kill(pid);
+            uart_puts("\r\n^C Killed PID ");
+            uart_put_dec16(pid);
+            uart_nl();
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Execute a single command containing `<`, `>`, or `>>` redirection.
+void shell_exec_redir(void) {
+    u16 in_fd   = STDIO_CON;
+    u16 out_fd  = STDIO_CON;
+    u16 i       = 0;
+    u16 c0      = 0;
+    u16 is_app  = 0;
+
+    if (shell_parse_redir(sh_line, sh_redir_cmd, LINE_MAX) != 0) {
+        return;
+    }
+    if (getbyte(sh_redir_cmd, 0) == 0) {
+        return;
+    }
+
+    if (getbyte(sh_redir_in, 0) != 0) {
+        in_fd = vfs_open(0, sh_redir_in);
+        if (in_fd == 0xFFFF) {
+            uart_puts("Cannot open input: ");
+            uart_puts(sh_redir_in);
+            uart_nl();
+            return;
+        }
+    }
+    if (getbyte(sh_redir_out, 0) != 0) {
+        if (sh_redir_app != 0) {
+            out_fd = vfs_open_append(0, sh_redir_out);
+        } else {
+            out_fd = vfs_open_write(0, sh_redir_out);
+        }
+        if (out_fd == 0xFFFF) {
+            if (in_fd != STDIO_CON) {
+                vfs_close(in_fd);
+            }
+            uart_puts("Cannot open output: ");
+            uart_puts(sh_redir_out);
+            uart_nl();
+            return;
+        }
+    }
+
+    str_copy(sh_line, sh_redir_cmd, LINE_MAX);
+    while (getbyte(sh_line, i) == 32) {
+        i++;
+    }
+    c0 = getbyte(sh_line, i);
+    if (c0 == 33 || c0 == 38) {             // '!' or '&'
+        is_app = 1;
+    } else {
+        shell_tokenize();
+        if (str_eq(sh_cmd, "run") == 1) {
+            is_app = 1;
+        }
+    }
+
+    if (is_app != 0) {
+        spawn_next_stdin  = in_fd;
+        spawn_next_stdout = out_fd;
+        shell_exec_simple();
+        // If command failed before proc_spawn_from_file, ensure no FD leak
+        stdio_abort_spawn();
+        return;
+    }
+
+    // Core 0 built-in redirection
+    if (in_fd != STDIO_CON) {
+        vfs_close(in_fd);
+        // Convenience: `cat < IN.TXT > OUT.TXT` supplies IN.TXT as cat's filename
+        if (str_eq(sh_cmd, "cat") == 1 && getbyte(sh_arg, 0) == 0) {
+            shell_build_path(sh_line, "cat ", sh_redir_in, "");
+        }
+    }
+    if (out_fd != STDIO_CON) {
+        con_redir_begin(out_fd);
+        shell_exec_simple();
+        con_redir_end();
+    } else {
+        shell_exec_simple();
+    }
+}
+
+// Execute a multi-stage pipeline:
+//   ! cmd0 | cmd1 [| cmd2 [| cmd3]]   (foreground job: final stage owns console / prompt wait)
+//   & cmd0 | cmd1 [| cmd2 [| cmd3]]   (background job: muted console; > / >> still works)
+//   builtin | cmd1 [| cmd2]           (Core 0 built-in streams into Pipe 0 live!)
+// Uses true concurrent multi-core kernel ring-buffer pipes when free cores & pipes suffice,
+// falling back seamlessly to sequential /__P0.TMP / /__P1.TMP staging on 1-worker configs.
+void shell_exec_pipeline(void) {
+    u16 nstages    = 0;
+    u16 i          = 0;
+    u16 o          = 0;
+    u16 ch         = 0;
+    u16 in_q       = 0;
+    u16 base       = 0;
+    u16 pipe_bg    = 0;
+    u16 st0_is_app = 0;
+    u16 app_stages = 0;
+    u16 k          = 0;
+    u16 p          = 0;
+    u16 in_fd      = STDIO_CON;
+    u16 out_fd     = STDIO_CON;
+    u16 pipes[4];
+    u16 pids[4];
+    u16 tok[16];
+    u16 st_in[16];
+    u16 st_out[16];
+    u16 st_app     = 0;
+    u16 con_m      = 0;
+    u16 s_in       = STDIO_CON;
+    u16 s_out      = STDIO_CON;
+    u16 use_temp   = 0;
+    u16 *tmp_a     = "/__P0.TMP";
+    u16 *tmp_b     = "/__P1.TMP";
+    u16 *cur_tmp   = 0;
+    u16 *nxt_tmp   = 0;
+
+    // 1. Split sh_line on unquoted '|' into sh_pipe_stages[0..nstages-1]
+    base = 0;
+    o = 0;
+    while (true) {
+        ch = getbyte(sh_line, i);
+        if (ch == 34) {
+            in_q = in_q ^ 1;
+        }
+        if (ch == 0 || (in_q == 0 && ch == 124)) {
+            while (o > 0 && getbyte(&sh_pipe_stages[base], o - 1) == 32) {
+                o--;
+            }
+            setbyte(&sh_pipe_stages[base], o, 0);
+            if (o == 0) {
+                uart_puts("Pipeline syntax error: empty stage\r\n");
+                return;
+            }
+            nstages++;
+            if (ch == 0) {
+                break;
+            }
+            if (nstages >= PIPE_STAGES_MAX) {
+                uart_puts("Pipeline too long (max 4 stages)\r\n");
+                return;
+            }
+            base = nstages * PIPE_STAGE_WORDS;
+            o = 0;
+            i++;
+            while (getbyte(sh_line, i) == 32) {
+                i++;
+            }
+            continue;
+        }
+        if (o == 0 && ch == 32) {
+            i++;
+            continue;
+        }
+        if (o < ((PIPE_STAGE_WORDS << 1) - 1)) {
+            setbyte(&sh_pipe_stages[base], o, ch);
+            o++;
+        }
+        i++;
+    }
+
+    if (nstages < 2) {
+        shell_exec_simple();
+        return;
+    }
+
+    // 2. Determine job mode from Stage 0 leading '!' or '&' (unified across whole pipeline)
+    ch = getbyte(&sh_pipe_stages[0], 0);
+    if (ch == 33 || ch == 38) {
+        if (ch == 38) {
+            pipe_bg = 1;
+        }
+        st0_is_app = 1;
+        i = 1;
+        while (getbyte(&sh_pipe_stages[0], i) == 32) {
+            i++;
+        }
+        o = 0;
+        while (true) {
+            ch = getbyte(&sh_pipe_stages[0], i + o);
+            setbyte(&sh_pipe_stages[0], o, ch);
+            if (ch == 0) {
+                break;
+            }
+            o++;
+        }
+    }
+
+    // Validate downstream stages: forbid mixing '&', strip optional redundant '!'
+    k = 1;
+    while (k < nstages) {
+        base = k * PIPE_STAGE_WORDS;
+        ch = getbyte(&sh_pipe_stages[base], 0);
+        if (ch == 38) {
+            uart_puts("Pipeline error: cannot mix '&' inside pipeline\r\n");
+            return;
+        }
+        if (ch == 33) {
+            i = 1;
+            while (getbyte(&sh_pipe_stages[base], i) == 32) {
+                i++;
+            }
+            o = 0;
+            while (true) {
+                ch = getbyte(&sh_pipe_stages[base], i + o);
+                setbyte(&sh_pipe_stages[base], o, ch);
+                if (ch == 0) {
+                    break;
+                }
+                o++;
+            }
+        }
+        k++;
+    }
+
+    // 3. Parse optional '< infile' on Stage 0 and '> outfile' / '>> outfile' on final stage
+    setbyte(st_in, 0, 0);
+    setbyte(st_out, 0, 0);
+    st_app = 0;
+
+    if (shell_parse_redir(&sh_pipe_stages[0], sh_redir_cmd, PIPE_STAGE_WORDS << 1) != 0) {
+        return;
+    }
+    str_copy(&sh_pipe_stages[0], sh_redir_cmd, PIPE_STAGE_WORDS << 1);
+    str_copy(st_in, sh_redir_in, 32);
+
+    base = (nstages - 1) * PIPE_STAGE_WORDS;
+    if (shell_parse_redir(&sh_pipe_stages[base], sh_redir_cmd, PIPE_STAGE_WORDS << 1) != 0) {
+        return;
+    }
+    str_copy(&sh_pipe_stages[base], sh_redir_cmd, PIPE_STAGE_WORDS << 1);
+    str_copy(st_out, sh_redir_out, 32);
+    st_app = sh_redir_app;
+
+    // Decide if Stage 0 is a built-in (only when no leading !/& was given)
+    if (st0_is_app == 0) {
+        i = 0;
+        while (i < 15) {
+            ch = getbyte(&sh_pipe_stages[0], i);
+            if (ch == 0 || ch == 32) {
+                break;
+            }
+            setbyte(tok, i, ch);
+            i++;
+        }
+        setbyte(tok, i, 0);
+        if (shell_is_builtin(tok) == 0) {
+            st0_is_app = 1;
+        }
+    }
+
+    // Open optional Stage-0 input and final-stage output files
+    if (getbyte(st_in, 0) != 0) {
+        in_fd = vfs_open(0, st_in);
+        if (in_fd == 0xFFFF) {
+            uart_puts("Cannot open input: ");
+            uart_puts(st_in);
+            uart_nl();
+            return;
+        }
+    }
+    if (getbyte(st_out, 0) != 0) {
+        if (st_app != 0) {
+            out_fd = vfs_open_append(0, st_out);
+        } else {
+            out_fd = vfs_open_write(0, st_out);
+        }
+        if (out_fd == 0xFFFF) {
+            if (in_fd != STDIO_CON) {
+                vfs_close(in_fd);
+            }
+            uart_puts("Cannot open output: ");
+            uart_puts(st_out);
+            uart_nl();
+            return;
+        }
+    }
+
+    app_stages = nstages;
+    if (st0_is_app == 0) {
+        app_stages = nstages - 1;
+    }
+
+    // Choose true concurrent multi-core ring-buffer pipes vs temp-file fallback
+    use_temp = 0;
+    if (proc_free_count() < app_stages || (nstages - 1) > PIPE_MAX) {
+        use_temp = 1;
+    }
+
+    if (use_temp == 0) {
+        // --- PATH A: Concurrent Multi-Core Kernel Ring-Buffer Pipes ---
+        k = 0;
+        while (k < (nstages - 1)) {
+            pipes[k] = pipe_alloc();
+            if (pipes[k] == 0xFFFF) {
+                // Free already-allocated pipes & fall back to temp-file mode
+                while (k > 0) {
+                    k--;
+                    pipe_close_rd(pipes[k]);
+                    pipe_close_wr(pipes[k]);
+                }
+                use_temp = 1;
+                break;
+            }
+            k++;
+        }
+    }
+
+    if (use_temp == 0) {
+        fg_pipe_count = 0;
+        k = 0;
+        while (k < PIPE_STAGES_MAX) {
+            pids[k] = 0;
+            k++;
+        }
+
+        // Start index: if Stage 0 is built-in, spawn downstream workers 1..N-1 first!
+        if (st0_is_app == 0) {
+            k = 1;
+        } else {
+            k = 0;
+        }
+
+        while (k < nstages) {
+            base = k * PIPE_STAGE_WORDS;
+            if (k == 0) {
+                s_in = in_fd;
+                in_fd = STDIO_CON;
+            } else {
+                s_in = STDIO_PIPE_RD_BASE | pipes[k - 1];
+            }
+            if (k == (nstages - 1)) {
+                s_out = out_fd;
+                out_fd = STDIO_CON;
+                if (pipe_bg == 0) {
+                    con_m = 2;
+                } else {
+                    con_m = 0;
+                }
+            } else {
+                s_out = STDIO_PIPE_WR_BASE | pipes[k];
+                con_m = 0;
+            }
+            p = shell_spawn_stage_app(&sh_pipe_stages[base], s_in, s_out, con_m);
+            if (p == 0) {
+                // Roll back already-spawned workers and unattached pipe ends
+                i = 0;
+                while (i < k) {
+                    if (pids[i] != 0) {
+                        proc_kill(pids[i]);
+                    }
+                    i++;
+                }
+                i = k;
+                while (i < (nstages - 1)) {
+                    pipe_close_rd(pipes[i]);
+                    pipe_close_wr(pipes[i]);
+                    i++;
+                }
+                if (st0_is_app == 0) {
+                    pipe_close_wr(pipes[0]);
+                }
+                if (in_fd != STDIO_CON) {
+                    vfs_close(in_fd);
+                }
+                if (out_fd != STDIO_CON) {
+                    vfs_close(out_fd);
+                }
+                fg_pipe_count = 0;
+                return;
+            }
+            pids[k] = p;
+            if (pipe_bg == 0) {
+                fg_pipe_pids[fg_pipe_count] = p;
+                fg_pipe_count++;
+            }
+            k++;
+        }
+
+        // If Stage 0 is a Core 0 built-in, run it streaming live into Pipe 0!
+        if (st0_is_app == 0) {
+            if (in_fd != STDIO_CON) {
+                vfs_close(in_fd);
+                in_fd = STDIO_CON;
+            }
+            str_copy(sh_line, &sh_pipe_stages[0], LINE_MAX);
+            con_redir_begin(STDIO_PIPE_WR_BASE | pipes[0]);
+            shell_exec_simple();
+            con_redir_end();                // Flushes & closes write end -> EOF to Stage 1
+        }
+
+        if (pipe_bg != 0) {
+            uart_puts("Spawned pipeline (PIDs");
+            k = 0;
+            while (k < nstages) {
+                if (pids[k] != 0) {
+                    uart_putc(32);
+                    uart_put_dec16(pids[k]);
+                }
+                k++;
+            }
+            uart_puts(")\r\n");
+        }
+        return;
+    }
+
+    // --- PATH B: Automatic Sequential Temp-File Fallback (1-worker / deep pipeline) ---
+    cur_tmp = tmp_a;
+    nxt_tmp = tmp_b;
+    k = 0;
+    while (k < nstages) {
+        base = k * PIPE_STAGE_WORDS;
+        if (k == 0) {
+            s_in = in_fd;
+            in_fd = STDIO_CON;
+        } else {
+            s_in = vfs_open(0, cur_tmp);
+            if (s_in == 0xFFFF) {
+                break;
+            }
+        }
+        if (k == (nstages - 1)) {
+            s_out = out_fd;
+            out_fd = STDIO_CON;
+        } else {
+            s_out = vfs_open_write(0, nxt_tmp);
+            if (s_out == 0xFFFF) {
+                stdio_close_fd(s_in);
+                break;
+            }
+        }
+
+        if (k == 0 && st0_is_app == 0) {
+            if (s_in != STDIO_CON) {
+                vfs_close(s_in);
+            }
+            str_copy(sh_line, &sh_pipe_stages[0], LINE_MAX);
+            con_redir_begin(s_out);
+            shell_exec_simple();
+            con_redir_end();
+        } else {
+            if (k == (nstages - 1) && pipe_bg == 0) {
+                con_m = 1;                  // Output enabled; shell_wait_pid waits synchronously
+            } else {
+                con_m = 0;
+            }
+            p = shell_spawn_stage_app(&sh_pipe_stages[base], s_in, s_out, con_m);
+            if (p == 0) {
+                break;
+            }
+            if (shell_wait_pid(p) != 0) {
+                break;
+            }
+        }
+
+        if (k > 0) {
+            vfs_unlink(cur_tmp);
+        }
+        // Swap cur_tmp / nxt_tmp for next stage
+        if (cur_tmp == tmp_a) {
+            cur_tmp = tmp_b;
+            nxt_tmp = tmp_a;
+        } else {
+            cur_tmp = tmp_a;
+            nxt_tmp = tmp_b;
+        }
+        k++;
+    }
+
+    if (in_fd != STDIO_CON) {
+        vfs_close(in_fd);
+    }
+    if (out_fd != STDIO_CON) {
+        vfs_close(out_fd);
+    }
+    vfs_unlink(tmp_a);
+    vfs_unlink(tmp_b);
+}
+
+// Top-level shell command entry: dispatches pipelines, redirections, or plain commands.
+void shell_exec(void) {
+    u16 i        = 0;
+    u16 ch       = 0;
+    u16 in_q     = 0;
+    u16 has_pipe = 0;
+    u16 has_red  = 0;
+
+    while (true) {
+        ch = getbyte(sh_line, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 34) {
+            in_q = in_q ^ 1;
+        } else if (in_q == 0) {
+            if (ch == 124) {
+                has_pipe = 1;
+            } else if (ch == 60 || ch == 62) {
+                has_red = 1;
+            }
+        }
+        i++;
+    }
+
+    if (has_pipe != 0) {
+        shell_exec_pipeline();
+    } else if (has_red != 0) {
+        shell_exec_redir();
+    } else {
+        shell_exec_simple();
     }
 }
 
@@ -1395,9 +2080,13 @@ void shell_poll(void) {
             if (sh_script_fd == 0xFFFF) {
                 shell_prompt();
             }
-        } else if (ch == 3) {           // Ctrl-C: kill foreground worker (+ abort script)
+        } else if (ch == 3) {           // Ctrl-C: kill foreground worker/pipeline (+ abort script)
             pid = fg_pid;
-            proc_kill(pid);
+            if (fg_pipe_count > 1) {
+                proc_kill_fg_pipeline();
+            } else {
+                proc_kill(pid);
+            }
             shell_script_close();
             uart_puts("\r\n^C Killed PID ");
             uart_put_dec16(pid);

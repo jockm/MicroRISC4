@@ -3,6 +3,8 @@
 // Core 0 OS Kernel Entry (Dual-Backend VFS: Local FAT32 SD + Remote ThinServer)
 // ==============================================================================
 
+const u16 MAX_CORES = 16;               // ULX3S-85F supports up to 16 cores (4x4 Mesh)
+
 import "os_uart.a4";
 import "os_fs_types.a4";
 import "os_sd.a4";
@@ -39,5 +41,6 @@ void main(void) {
         noc_poll_syscalls();
         shell_poll();
         shell_script_step();
+        thins_tick_idle();
     }
 }

@@ -118,13 +118,34 @@ u16 local_rx_buf[LOCAL_RX_CAP];
 u16 local_rx_head = 0;
 u16 local_rx_tail = 0;
 
-// Queued remote console RX bytes (from THINS_MSG_CON_RX 0x83, used by S.2)
+// Queued remote console RX bytes (from THINS_MSG_CON_RX 0x83)
 const u16 CON_RX_CAP    = 32;
 const u16 CON_RX_MASK   = CON_RX_CAP - 1;
 u16 thins_con_rx_buf[CON_RX_CAP];
 u16 thins_con_rx_head   = 0;
 u16 thins_con_rx_tail   = 0;
-u16 thins_console_remote = 0;
+
+// Buffered remote console TX chunk (sent via THINS_MSG_CON_TX 0x82)
+const u16 CON_TX_WORDS  = 32;               // 64 bytes max per chunk
+u16 thins_con_tx_buf[CON_TX_WORDS];
+u16 thins_con_tx_len    = 0;
+
+// Monotonic tick counter, wall-clock boot anchor & automatic 60s lease keepalive
+u16 os_ticks_lo         = 0;
+u16 os_ticks_hi         = 0;
+u16 os_boot_secs_lo     = 0;
+u16 os_boot_secs_hi     = 0;
+u16 os_time_synced      = 0;
+u16 thins_idle_lo       = 0;
+u16 thins_idle_hi       = 0;
+u16 thins_keepalive_hi  = 25;               // ~1.6M idle loop ticks (~20s @ 48MHz < 60s lease)
+u16 thins_keepalive_pings = 0;
+
+// 32-bit divmod scratch outputs
+u16 div32_q_lo          = 0;
+u16 div32_q_hi          = 0;
+u16 div32_r_lo          = 0;
+u16 div32_r_hi          = 0;
 
 // Queued async UI events (from THINS_MSG_UI_EVT 0x30, used by S.3)
 const u16 UI_EVT_CAP    = 4;
@@ -380,8 +401,8 @@ u16 thins_poll_console_getc(void) {
     u16 res = 0;
     u16 lim = 0;
 
-    if (thins_console_remote != 0) {
-        // Drain any incoming frames first
+    if (con_remote_mode != 0) {
+        // Drain incoming UART frames; local Ctrl-\ (0x1C) detaches back to local UART
         while (lim < 64) {
             ch = uart_raw_poll_getc();
             if (ch == 0xFFFF) {
@@ -391,6 +412,9 @@ u16 thins_poll_console_getc(void) {
             if (thins_rx_ready != 0) {
                 thins_rx_ready = 0;
                 thins_dispatch_async();
+            } else if (res == 28) {
+                thins_console_set_mode(0);
+                return 0xFFFF;
             } else if (res != 0xFFFF) {
                 local_rx_push(res);
             }
@@ -423,7 +447,7 @@ u16 thins_poll_console_getc(void) {
 
 // Send request in thins_tx_pkt[0..6+payload_words-1] and wait for matching reply.
 // Returns 0 on reply received (check thins_last_status and thins_rx_pkt[0]>>8),
-// or 1 on timeout.
+// or 1 on timeout. Resets the idle keepalive timer on every transaction.
 u16 thins_rpc(u16 msg_type, u16 flags, u16 sid, u16 payload_bytes, u16 timeout_outer) {
     u16 seq    = thins_next_seq();
     u16 nwords = THINS_HEADER_WORDS + ((payload_bytes + 1) >> 1);
@@ -431,6 +455,9 @@ u16 thins_rpc(u16 msg_type, u16 flags, u16 sid, u16 payload_bytes, u16 timeout_o
     u16 inner  = 0;
     u16 ch     = 0;
     u16 res    = 0;
+
+    thins_idle_lo = 0;
+    thins_idle_hi = 0;
 
     thins_tx_pkt[0] = (msg_type << 8) | THINS_PROTO_VER;
     thins_tx_pkt[1] = flags;
@@ -478,7 +505,16 @@ void thins_init(void) {
     thins_seq = 1;
     thins_rx_state = 0;
     thins_rx_ready = 0;
-    thins_console_remote = 0;
+    con_remote_mode = 0;
+    thins_con_tx_len = 0;
+    os_ticks_lo = 0;
+    os_ticks_hi = 0;
+    os_boot_secs_lo = 0;
+    os_boot_secs_hi = 0;
+    os_time_synced = 0;
+    thins_idle_lo = 0;
+    thins_idle_hi = 0;
+    thins_keepalive_pings = 0;
     setbyte(thins_cwd_rel, 0, 46);          // "."
     setbyte(thins_cwd_rel, 1, 0);
     while (i < THINS_FD_MAX) {
@@ -596,6 +632,9 @@ u16 thins_connect(u16 timeout_outer) {
     }
     thins_caps = thins_rx_pkt[9];
     thins_connected = 1;
+    if ((thins_caps & 0x0002) != 0) {
+        thins_time_get(thins_path_a);
+    }
     return 0;
 }
 
@@ -1056,4 +1095,354 @@ u16 thins_rename(u16 *from_rel, u16 *to_rel) {
         return 3;                           // EXISTS
     }
     return 1;
+}
+
+// ------------------------------------------------------------------------------
+// Remote Console Multiplexing (THINS_MSG_CONSOLE_ATTACH / DETACH / TX / RX)
+// ------------------------------------------------------------------------------
+void thins_con_flush(void) {
+    u16 len = thins_con_tx_len;
+    u16 nw  = 0;
+    u16 i   = 0;
+
+    if (len == 0) {
+        return;
+    }
+    thins_con_tx_len = 0;
+    if (thins_connected == 0 || con_remote_mode == 0) {
+        return;
+    }
+
+    if ((len & 0x0001) != 0) {
+        setbyte(thins_con_tx_buf, len, 0);
+    }
+    nw = (len + 1) >> 1;
+    thins_tx_pkt[6] = len;
+    thins_tx_pkt[7] = 0;                    // reserved
+    i = 0;
+    while (i < nw) {
+        thins_tx_pkt[8 + i] = thins_con_tx_buf[i];
+        i++;
+    }
+    thins_rpc(THINS_MSG_CON_TX, 0, thins_session_id, 4 + (nw << 1), 20);
+}
+
+void thins_con_putc(u16 ch) {
+    setbyte(thins_con_tx_buf, thins_con_tx_len, ch & 0x00FF);
+    thins_con_tx_len++;
+    if (thins_con_tx_len >= 48 || ch == 10 || ch == 13) {
+        thins_con_flush();
+    }
+}
+
+void thins_con_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(thins_con_tx_buf, thins_con_tx_len, ch);
+        thins_con_tx_len++;
+        if (thins_con_tx_len >= 60) {
+            thins_con_flush();
+        }
+        i++;
+    }
+}
+
+// Switch between local UART console (remote=0) and ThinServer 80x25 Console (remote=1).
+// Returns 0 = OK, 1 = not connected / RPC failed.
+u16 thins_console_set_mode(u16 remote) {
+    if (remote != 0) {
+        if (thins_connected == 0) {
+            if (thins_connect(20) != 0) {
+                return 1;
+            }
+        }
+        thins_tx_pkt[6] = 1;                // reset_flag = 1 (clear remote terminal)
+        if (thins_rpc(THINS_MSG_CON_ATTACH, THINS_FLAG_ACK_REQ, thins_session_id, 2, 20) != 0) {
+            return 1;
+        }
+        if (thins_last_status != 0) {
+            return 1;
+        }
+        thins_con_tx_len = 0;
+        thins_con_rx_head = 0;
+        thins_con_rx_tail = 0;
+        con_remote_mode = 1;
+        return 0;
+    }
+
+    if (con_remote_mode != 0) {
+        thins_con_flush();
+        con_remote_mode = 0;
+        if (thins_connected != 0) {
+            thins_rpc(THINS_MSG_CON_DETACH, THINS_FLAG_ACK_REQ, thins_session_id, 0, 20);
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// Wall-Clock Time (THINS_MSG_TIME_GET 0x50), Uptime, Sleep & Calendar Format
+// ------------------------------------------------------------------------------
+// Query ThinServer wall-clock time into 6-word array:
+//   [0]=secs_lo, [1]=secs_hi, [2]=millis, [3]=tz_west, [4]=tz_minutes, [5]=dst
+// Returns 0 = OK, 1 = offline / error.
+u16 thins_time_get(u16 *out6) {
+    u16 i = 0;
+    if (thins_connected == 0) {
+        while (i < 6) {
+            out6[i] = 0;
+            i++;
+        }
+        return 1;
+    }
+    if (thins_rpc(THINS_MSG_TIME_GET, 0, thins_session_id, 0, 20) != 0) {
+        return 1;
+    }
+    if ((thins_rx_pkt[0] >> 8) != THINS_MSG_TIME_RESP || thins_last_status != 0) {
+        return 1;
+    }
+    i = 0;
+    while (i < 6) {
+        out6[i] = thins_rx_pkt[6 + i];
+        i++;
+    }
+    if (os_time_synced == 0) {
+        os_boot_secs_lo = out6[0];
+        os_boot_secs_hi = out6[1];
+        os_time_synced  = 1;
+    }
+    return 0;
+}
+
+// Return 16-bit uptime in seconds (ThinServer wall-clock delta if synced, else monotonic ticks).
+u16 os_uptime_secs(void) {
+    u16 t[6];
+    u16 d_lo = 0;
+    if (thins_connected != 0 && thins_time_get(t) == 0 && os_time_synced != 0) {
+        d_lo = t[0] - os_boot_secs_lo;
+        return d_lo;
+    }
+    return os_ticks_hi;
+}
+
+// Bounded millisecond sleep (keeps polling NoC/UART framing & keepalive; ~1ms per loop chunk).
+void os_sleep_ms(u16 ms) {
+    u16 m = 0;
+    u16 k = 0;
+    u16 ch = 0;
+    u16 res = 0;
+
+    while (m < ms) {
+        k = 0;
+        while (k < 200) {
+            ch = uart_raw_poll_getc();
+            if (ch != 0xFFFF) {
+                res = thins_feed_byte(ch);
+                if (thins_rx_ready != 0) {
+                    thins_rx_ready = 0;
+                    thins_dispatch_async();
+                } else if (res != 0xFFFF) {
+                    local_rx_push(res);
+                }
+            }
+            k++;
+        }
+        os_ticks_lo++;
+        if (os_ticks_lo == 0) {
+            os_ticks_hi++;
+        }
+        m++;
+    }
+}
+
+// Called once per Core 0 main-loop iteration:
+//   1. Advances monotonic os_ticks
+//   2. Flushes any buffered remote console output immediately
+//   3. Sends automatic SESSION_PING well before ThinServer's 60-second idle lease expires
+void thins_tick_idle(void) {
+    os_ticks_lo++;
+    if (os_ticks_lo == 0) {
+        os_ticks_hi++;
+    }
+    if (thins_con_tx_len != 0) {
+        thins_con_flush();
+    }
+    if (thins_connected != 0) {
+        thins_idle_lo++;
+        if (thins_idle_lo == 0) {
+            thins_idle_hi++;
+            if (thins_idle_hi >= thins_keepalive_hi) {
+                thins_idle_hi = 0;
+                if (thins_ping() == 0) {
+                    thins_keepalive_pings++;
+                }
+            }
+        }
+    }
+}
+
+// Unsigned 32-bit shift-subtract division: (n_hi:n_lo) / (d_hi:d_lo)
+// Writes quotient to (div32_q_hi:div32_q_lo) and remainder to (div32_r_hi:div32_r_lo).
+void u32_divmod(u16 n_hi, u16 n_lo, u16 d_hi, u16 d_lo) {
+    u16 q_hi = 0;
+    u16 q_lo = 0;
+    u16 r_hi = 0;
+    u16 r_lo = 0;
+    u16 bit  = 0;
+    u16 i    = 0;
+    u16 ge   = 0;
+    u16 borrow = 0;
+
+    if (d_hi == 0 && d_lo == 0) {
+        div32_q_hi = 0;
+        div32_q_lo = 0;
+        div32_r_hi = 0;
+        div32_r_lo = 0;
+        return;
+    }
+
+    while (i < 32) {
+        bit = 0;
+        if ((n_hi & 0x8000) != 0) {
+            bit = 1;
+        }
+        n_hi = n_hi << 1;
+        if ((n_lo & 0x8000) != 0) {
+            n_hi = n_hi | 0x0001;
+        }
+        n_lo = n_lo << 1;
+
+        r_hi = r_hi << 1;
+        if ((r_lo & 0x8000) != 0) {
+            r_hi = r_hi | 0x0001;
+        }
+        r_lo = (r_lo << 1) | bit;
+
+        q_hi = q_hi << 1;
+        if ((q_lo & 0x8000) != 0) {
+            q_hi = q_hi | 0x0001;
+        }
+        q_lo = q_lo << 1;
+
+        ge = 0;
+        if (r_hi > d_hi) {
+            ge = 1;
+        } else if (r_hi == d_hi && r_lo >= d_lo) {
+            ge = 1;
+        }
+
+        if (ge != 0) {
+            borrow = 0;
+            if (r_lo < d_lo) {
+                borrow = 1;
+            }
+            r_lo = r_lo - d_lo;
+            r_hi = r_hi - d_hi - borrow;
+            q_lo = q_lo | 0x0001;
+        }
+        i++;
+    }
+
+    div32_q_hi = q_hi;
+    div32_q_lo = q_lo;
+    div32_r_hi = r_hi;
+    div32_r_lo = r_lo;
+}
+
+void uart_put_dec2(u16 v) {
+    u16 tens = v / 10;
+    u16 ones = v % 10;
+    uart_putc(tens + 48);
+    uart_putc(ones + 48);
+}
+
+u16 os_is_leap_year(u16 y) {
+    if ((y % 400) == 0) {
+        return 1;
+    }
+    if ((y % 100) == 0) {
+        return 0;
+    }
+    if ((y % 4) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 os_days_in_month(u16 y, u16 m) {
+    if (m == 2) {
+        if (os_is_leap_year(y) != 0) {
+            return 29;
+        }
+        return 28;
+    }
+    if (m == 4 || m == 6 || m == 9 || m == 11) {
+        return 30;
+    }
+    return 31;
+}
+
+// Print Unix epoch seconds (hi:lo) as "YYYY-MM-DD HH:MM:SS" (or "YYYY-MM-DD HH:MM" if show_secs==0).
+void os_print_epoch(u16 hi, u16 lo, u16 show_secs) {
+    u16 days  = 0;
+    u16 year  = 1970;
+    u16 month = 1;
+    u16 yd    = 0;
+    u16 md    = 0;
+    u16 hour  = 0;
+    u16 rem   = 0;
+    u16 min   = 0;
+    u16 sec   = 0;
+
+    // Divide by 86400 (0x0001_5180)
+    u32_divmod(hi, lo, 0x0001, 0x5180);
+    days = div32_q_lo;
+
+    // Divide remainder (0..86399) by 3600 (0x0E10)
+    u32_divmod(div32_r_hi, div32_r_lo, 0, 3600);
+    hour = div32_q_lo;
+    rem  = div32_r_lo;
+    min  = rem / 60;
+    sec  = rem % 60;
+
+    while (true) {
+        if (os_is_leap_year(year) != 0) {
+            yd = 366;
+        } else {
+            yd = 365;
+        }
+        if (days < yd) {
+            break;
+        }
+        days = days - yd;
+        year++;
+    }
+
+    while (month <= 12) {
+        md = os_days_in_month(year, month);
+        if (days < md) {
+            break;
+        }
+        days = days - md;
+        month++;
+    }
+
+    uart_put_dec16(year);
+    uart_putc(45);                          // '-'
+    uart_put_dec2(month);
+    uart_putc(45);
+    uart_put_dec2(days + 1);
+    uart_putc(32);                          // ' '
+    uart_put_dec2(hour);
+    uart_putc(58);                          // ':'
+    uart_put_dec2(min);
+    if (show_secs != 0) {
+        uart_putc(58);
+        uart_put_dec2(sec);
+    }
 }

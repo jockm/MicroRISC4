@@ -13,7 +13,6 @@ u16 noc_mbox_data @ 0x0026;
 u16 noc_mbox_src  @ 0x0027;
 u16 noc_info      @ 0x002A;
 
-const u16 MAX_CORES      = 16;      // Up to 16 cores (Core 0 = OS, Cores 1..15 = Workers)
 const u16 PROC_FREE      = 0;
 const u16 PROC_LOAD      = 1;
 const u16 PROC_RUN       = 2;

@@ -10,6 +10,9 @@ const u16 SYS_PUTC      = 0x02;
 const u16 SYS_GETC      = 0x03;
 const u16 SYS_KILL      = 0x04;
 const u16 SYS_CLOSE     = 0x05;
+const u16 SYS_UPTIME    = 0x06;
+const u16 SYS_SLEEP_MS  = 0x07;
+const u16 SYS_CON_MODE  = 0x08;
 
 // Class B: Buffer Out (0x10..0x1F)
 const u16 SYS_WRITE_CON = 0x10;
@@ -31,6 +34,7 @@ const u16 SYS_PS        = 0x22;
 const u16 SYS_GETARGS   = 0x23;
 const u16 SYS_STAT_GET  = 0x24;
 const u16 SYS_GETCWD    = 0x25;
+const u16 SYS_TIME      = 0x26;
 
 // Error & Fault Exit Codes
 const u16 ERR_OK          = 0x0000;
@@ -107,6 +111,7 @@ void handle_syscall(void) {
             uart_puts(")\r\n");
         }
         if (proc_mark_exited(pid, arg1) != 0) {
+            shell_time_finish();
             if (sh_script_fd == 0xFFFF) {
                 shell_prompt();
             }
@@ -160,6 +165,41 @@ void handle_syscall(void) {
         vfs_close(arg1);
         noc_tx_word(ERR_OK);
         noc_tx_word(0);
+        return;
+    }
+
+    if (id == SYS_UPTIME) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        arg1 = os_uptime_secs();
+        noc_tx_word(ERR_OK);
+        noc_tx_word(arg1);
+        return;
+    }
+
+    if (id == SYS_SLEEP_MS) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        os_sleep_ms(arg1);
+        noc_tx_word(ERR_OK);
+        noc_tx_word(0);
+        return;
+    }
+
+    if (id == SYS_CON_MODE) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        if (arg1 == 0xFFFF) {
+            noc_tx_word(ERR_OK);
+            noc_tx_word(con_remote_mode);
+        } else {
+            if (thins_console_set_mode(arg1) == 0) {
+                noc_tx_word(ERR_OK);
+            } else {
+                noc_tx_word(ERR_IO);
+            }
+            noc_tx_word(con_remote_mode);
+        }
         return;
     }
 
@@ -558,6 +598,34 @@ void handle_syscall(void) {
         while (extra < i) {
             noc_tx_word(sys_buf[extra]);
             extra++;
+        }
+        return;
+    }
+
+    if (id == SYS_TIME) {
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+        if (wlen > 6) {
+            wlen = 6;
+        }
+        arg1 = thins_time_get(sys_buf);
+        if (arg1 == 0) {
+            noc_tx_word(ERR_OK);
+        } else {
+            // Offline fallback: return monotonic uptime seconds in secs_lo
+            sys_buf[0] = os_ticks_hi;
+            sys_buf[1] = 0;
+            sys_buf[2] = 0;
+            sys_buf[3] = 0;
+            sys_buf[4] = 0;
+            sys_buf[5] = 0;
+            noc_tx_word(ERR_IO);
+        }
+        noc_tx_word(wlen);
+        i = 0;
+        while (i < wlen) {
+            noc_tx_word(sys_buf[i]);
+            i++;
         }
         return;
     }

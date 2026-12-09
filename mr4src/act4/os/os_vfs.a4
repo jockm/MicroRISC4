@@ -7,7 +7,7 @@
 //   8..15 -> Remote ThinServer (os_thinserver.a4)
 // ==============================================================================
 
-const u16 VFS_MAX_CORES = 16;
+const u16 VFS_MAX_CORES = MAX_CORES;
 
 u16 vfs_cwd_is_net = 0;                     // Active Core/Syscall CWD backend (0=FAT32, 1=ThinServer)
 u16 vfs_proc_cwd_hi[VFS_MAX_CORES];

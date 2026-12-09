@@ -9,6 +9,9 @@ const u16 SYS_PUTC      = 0x02;
 const u16 SYS_GETC      = 0x03;
 const u16 SYS_KILL      = 0x04;
 const u16 SYS_CLOSE     = 0x05;
+const u16 SYS_UPTIME    = 0x06;
+const u16 SYS_SLEEP_MS  = 0x07;
+const u16 SYS_CON_MODE  = 0x08;
 
 const u16 SYS_WRITE_CON = 0x10;
 const u16 SYS_SPAWN     = 0x11;
@@ -28,6 +31,11 @@ const u16 SYS_PS        = 0x22;
 const u16 SYS_GETARGS   = 0x23;
 const u16 SYS_STAT_GET  = 0x24;
 const u16 SYS_GETCWD    = 0x25;
+const u16 SYS_TIME      = 0x26;
+
+const u16 CON_LOCAL     = 0;
+const u16 CON_REMOTE    = 1;
+const u16 CON_QUERY     = 0xFFFF;
 
 const u16 O_RDONLY      = 0;
 const u16 O_WRONLY      = 1;
@@ -44,6 +52,15 @@ type ProcEntry {
     u16 state;
     u16 exit_code;
     u16 name[8];
+};
+
+type SysTime {
+    u16 secs_lo;
+    u16 secs_hi;
+    u16 millis;
+    u16 tz_west;
+    u16 tz_minutes;
+    u16 dst;
 };
 
 u16 _sys_p1 = 0;
@@ -502,5 +519,77 @@ u16 sys_getcwd(u16 *dst_buf, u16 max_words) {
         LOAD16  R0, __sys_r2
         LD      (R0), R2
     }
+    return _sys_r1;
+}
+
+
+u16 sys_time(SysTime *out_time) {
+    _sys_p1 = out_time;
+    _sys_p2 = 6;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LOAD16  R0, __sys_p2
+        LD      R2, (R0)
+        LD0     R3
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x26
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    return _sys_r1;
+}
+
+u16 sys_uptime(u16 *out_secs) {
+    asm {
+        LD0     R1
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x06
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    _sys_w = out_secs;
+    _sys_w[0] = _sys_r2;
+    return _sys_r1;
+}
+
+u16 sys_sleep_ms(u16 ms) {
+    _sys_p1 = ms;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x07
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+    }
+    return _sys_r1;
+}
+
+u16 sys_console_mode(u16 mode, u16 *out_mode) {
+    _sys_p1 = mode;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x08
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    _sys_w = out_mode;
+    _sys_w[0] = _sys_r2;
     return _sys_r1;
 }

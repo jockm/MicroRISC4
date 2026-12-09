@@ -6,6 +6,8 @@
 // LFE5U-25F while mounting ThinServer directly at "/" over a single UART.
 // ==============================================================================
 
+const u16 MAX_CORES = 4;                // Colorlight 5A-75B (LFE5U-25F, 1 OS + up to 3 workers)
+
 import "os_uart.a4";
 import "os_fs_types.a4";
 import "os_thinserver.a4";
@@ -41,5 +43,6 @@ void main(void) {
         noc_poll_syscalls();
         shell_poll();
         shell_script_step();
+        thins_tick_idle();
     }
 }

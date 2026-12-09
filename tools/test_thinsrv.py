@@ -21,7 +21,9 @@ Tests:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -30,6 +32,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
+LIB_DIR = REPO_ROOT / "lib"
 BUILD_DIR = REPO_ROOT / "build"
 OS_BUILD = BUILD_DIR / "os"
 
@@ -77,6 +80,9 @@ class ThinServerSimHarness:
         if sd_image is not None:
             self.sim.sd_card = mr4sim.SpiSdCard(sd_image.read_bytes())
         self.sim.load_binary(str(kernel_bin))
+        lst_path = kernel_bin.with_suffix(".lst")
+        if lst_path.exists():
+            self.sim.load_symbols(str(lst_path))
         self.sim.pc = 0x0100
 
         worker_bin = BUILD_DIR / "worker_stub.bin"
@@ -130,6 +136,33 @@ class ThinServerSimHarness:
     def send_keys(self, text: str) -> None:
         for ch in text:
             self.rx_queue.append(ord(ch))
+
+    def send_remote_console_keys(self, text: str, sid: int = 1) -> None:
+        pkt = self.server.make_console_rx_packet(sid, text.encode("utf-8"))
+        for b in tp.encode_uart_frame(pkt):
+            self.rx_queue.append(b)
+
+    def step_n(self, steps: int) -> None:
+        for _ in range(steps):
+            for c in self.cores:
+                if not c.halted:
+                    c.step()
+
+    def step_until_remote_console(self, needle: str, sid: int = 1, max_steps: int = 8_000_000) -> str:
+        check_every = 2000
+        for _ in range(0, max_steps, check_every):
+            self.step_n(check_every)
+            sess = self.server.sessions.get(sid)
+            if sess is not None:
+                text = sess.console_tx_log.decode("utf-8", errors="replace")
+                if needle in text:
+                    return text
+        sess = self.server.sessions.get(sid)
+        got = sess.console_tx_log.decode("utf-8", errors="replace") if sess else ""
+        raise AssertionError(
+            f"Timed out waiting for remote console {needle!r} after {max_steps:,} steps.\n"
+            f"--- Captured remote console ---\n{got}\n-------------------------------"
+        )
 
     def step_until(self, needle: str, max_steps: int = 8_000_000) -> str:
         check_every = 2000
@@ -353,6 +386,195 @@ def test_dual_backend_sd_and_net(sd_image: Path) -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test 4: Track S.2 Wall-Clock Time, date, time <cmd>, ls -l & Time Syscalls
+# ------------------------------------------------------------------------------
+def test_s2_time_syscalls_and_shell() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists(), f"Missing {kernel}; run make os-build"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "ps.prg", root / "BIN" / "PS.PRG")
+        hi = root / "WORK" / "HI.TXT"
+        hi.write_text("Hello from ThinServer!\n", encoding="utf-8")
+        # Set deterministic mtime (2026-02-02 02:40:00 UTC)
+        os.utime(hi, (1770000000, 1770000000))
+
+        # Compile a user-space .PRG exercising sys_time, sys_uptime, sys_sleep_ms, sys_console_mode
+        app_src = root / "timeapp.a4"
+        app_asm = root / "timeapp.asm"
+        app_prg = root / "BIN" / "TIMEAPP.PRG"
+        app_src.write_text(
+            """
+import "sys.a4";
+
+void put_hex_n(u16 d) {
+    d = d & 0x000F;
+    if (d < 10) { sys_putc(d + 48); } else { sys_putc(d + 55); }
+}
+void put_hex16(u16 w) {
+    put_hex_n(w >> 12);
+    put_hex_n(w >> 8);
+    put_hex_n(w >> 4);
+    put_hex_n(w);
+}
+
+void main(void) {
+    SysTime t;
+    u16 up = 0;
+    u16 cm = 99;
+    u16 rc = sys_time(&t);
+    sys_uptime(&up);
+    sys_sleep_ms(1);
+    sys_console_mode(CON_QUERY, &cm);
+    sys_puts("RC="); put_hex16(rc);
+    sys_puts(" HI="); put_hex16(t.secs_hi);
+    sys_puts(" LO="); put_hex16(t.secs_lo);
+    sys_puts(" MS="); put_hex16(t.millis);
+    sys_puts(" TZ="); put_hex16(t.tz_minutes);
+    sys_puts(" CM="); put_hex16(cm);
+    sys_puts("\\r\\n");
+    sys_exit(0);
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "act4c.py"),
+                str(app_src),
+                "-o",
+                str(app_asm),
+                "-I",
+                str(LIB_DIR),
+                "--org",
+                "0x0400",
+                "--nopreamble",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "mr4asm.py"),
+                "-I",
+                str(LIB_DIR),
+                "--sparsebin",
+                str(app_asm),
+                "-o",
+                str(app_prg),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        # 1770000000 = 0x697FEA80 = 2026-02-02 02:40:00 UTC -> 2026-02-01 18:40:00 UTC-08:00
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=1, fixed_time_secs=1770000000)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # 1. `date` formats Gregorian calendar + negative TZ offset accurately
+            out = h.run_cmd("date", expect_prompt="mr4:/WORK> ")
+            assert "2026-02-01 18:40:00 UTC-08:00" in out, f"Unexpected date:\n{out}"
+
+            # 2. `ls -l` shows size + mtime timestamp
+            out = h.run_cmd("ls -l", expect_prompt="mr4:/WORK> ")
+            assert "- rw 23  2026-02-02 02:40  HI.TXT" in out, f"Unexpected ls -l:\n{out}"
+
+            # 3. `time <builtin>` and `time !<app>` both report elapsed time
+            out = h.run_cmd("time echo hello_timer", expect_prompt="mr4:/WORK> ")
+            assert "hello_timer" in out and "[time: " in out, f"Unexpected time builtin:\n{out}"
+
+            out = h.run_cmd("time !PS", expect_prompt="mr4:/WORK> ")
+            assert "os_kernel" in out and "[time: " in out, f"Unexpected time !PS:\n{out}"
+
+            # 4. User-space worker calling sys_time / sys_uptime / sys_sleep_ms / sys_console_mode
+            out = h.run_cmd("!TIMEAPP", expect_prompt="mr4:/WORK> ")
+            assert "RC=0000 HI=6980 LO=0E80 MS=00FA TZ=01E0 CM=0000" in out, (
+                f"Unexpected TIMEAPP output:\n{out}"
+            )
+
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 5: Track S.2 Live Local <-> Remote Console Switching & Idle Keepalive
+# ------------------------------------------------------------------------------
+def test_s2_remote_console_and_keepalive() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists(), f"Missing {kernel}; run make os-build"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "WORK").mkdir()
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=1, fixed_time_secs=1770000000)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # Initially local
+            out = h.run_cmd("console status", expect_prompt="mr4:/WORK> ")
+            assert "Console: local (UART)" in out
+
+            # Switch to remote ThinServer 80x25 Console
+            h.clear_output()
+            h.send_keys("console remote\r")
+            rem = h.step_until_remote_console("mr4:/WORK> ")
+            sess = h.server.sessions[1]
+            assert sess.console_attached is True, "Expected CONSOLE_ATTACH on ThinServer"
+            assert "MicroRISC4 OS Remote Console" in rem
+
+            # Send command from ThinServer UI console window via CONSOLE_RX (0x83)
+            sess.console_tx_log.clear()
+            h.send_remote_console_keys("pwd\r")
+            rem = h.step_until_remote_console("mr4:/WORK> ")
+            assert "/WORK" in rem, f"Expected /WORK in remote console:\n{rem}"
+            # Verify MR4OS ACKed the CONSOLE_RX packet
+            assert any(m == tp.THINS_MSG_ACK for m, _, _ in h.server.packets_seen), (
+                "Expected ACK reply to server-initiated CONSOLE_RX"
+            )
+
+            # Switch back to local console from inside the remote console!
+            h.clear_output()
+            h.send_remote_console_keys("console local\r")
+            out = h.step_until("mr4:/WORK> ")
+            assert sess.console_attached is False, "Expected CONSOLE_DETACH on ThinServer"
+            assert "Console switched to local" in out
+
+            # Verify automatic idle SESSION_PING keepalive fires with zero user input
+            ka_addr = h.sim.sym_to_addr["_thins_keepalive_hi"]
+            lo_addr = h.sim.sym_to_addr["_thins_idle_lo"]
+            h.sim.mem[ka_addr] = 1
+            h.sim.mem[lo_addr] = 65000  # Roll over to hi=1 in ~536 idle loop iterations
+            pings_before = sum(1 for m, _, _ in h.server.packets_seen if m == tp.THINS_MSG_SESSION_PING)
+            fired = False
+            for _ in range(100):
+                h.step_n(20_000)
+                pings_now = sum(1 for m, _, _ in h.server.packets_seen if m == tp.THINS_MSG_SESSION_PING)
+                if pings_now > pings_before:
+                    fired = True
+                    break
+            assert fired, "Expected automatic idle SESSION_PING keepalive to fire"
+
+            out = h.run_cmd("thinsrv status", expect_prompt="mr4:/WORK> ")
+            assert "pings=1" in out or "pings=2" in out, f"Expected pings>=1 in status:\n{out}"
+
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS ThinServer integration regression tests")
     ap.add_argument(
@@ -366,6 +588,8 @@ def main() -> int:
         ("proto_and_framing", test_proto_and_framing),
         ("thin_kernel_end_to_end", test_thin_kernel_end_to_end),
         ("dual_backend_sd_and_net", lambda: test_dual_backend_sd_and_net(Path(args.sd_image))),
+        ("s2_time_syscalls_and_shell", test_s2_time_syscalls_and_shell),
+        ("s2_remote_console_and_keepalive", test_s2_remote_console_and_keepalive),
     ]
 
     passed = 0

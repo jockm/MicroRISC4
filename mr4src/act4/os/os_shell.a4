@@ -31,6 +31,49 @@ u16 sh_sc_pos    = 0;
 u16 sh_sc_len    = 0;
 u16 sh_sc_expand_len = 0;
 
+// Active `time <cmd>` measurement state
+u16 sh_time_active = 0;
+u16 sh_time_net    = 0;
+u16 sh_t0_secs     = 0;
+u16 sh_t0_ms       = 0;
+u16 sh_t0_tick_lo  = 0;
+u16 sh_t0_tick_hi  = 0;
+
+void shell_time_finish(void) {
+    u16 t[6];
+    u16 dsec = 0;
+    u16 dms  = 0;
+    u16 dt   = 0;
+
+    if (sh_time_active == 0) {
+        return;
+    }
+    sh_time_active = 0;
+
+    if (sh_time_net != 0 && thins_time_get(t) == 0) {
+        dsec = t[0] - sh_t0_secs;
+        if (t[2] >= sh_t0_ms) {
+            dms = t[2] - sh_t0_ms;
+        } else {
+            if (dsec > 0) {
+                dsec--;
+            }
+            dms = (1000 + t[2]) - sh_t0_ms;
+        }
+        uart_puts("[time: ");
+        uart_put_dec16(dsec);
+        uart_putc(46);                      // '.'
+        uart_putc((dms / 100) + 48);
+        uart_put_dec2(dms % 100);
+        uart_puts("s]\r\n");
+    } else {
+        dt = os_ticks_lo - sh_t0_tick_lo;
+        uart_puts("[time: ");
+        uart_put_dec16(dt);
+        uart_puts(" ticks]\r\n");
+    }
+}
+
 void shell_prompt(void) {
     uart_puts("mr4:");
     if (getbyte(cwd_path, 0) == 0) {
@@ -94,25 +137,80 @@ void shell_tokenize(void) {
 }
 
 void shell_cmd_ls(void) {
-    u16 fd = vfs_opendir(0, sh_arg);
+    u16 long_fmt = 0;
+    u16 dir_arg[16];
+    u16 entry_path[32];
+    DirEntry st_tmp;
+    u16 fd = 0xFFFF;
+    u16 *target = sh_arg;
+    u16 plen = 0;
+
+    if (str_eq(sh_arg, "-l") == 1) {
+        long_fmt = 1;
+        shell_get_arg2(dir_arg, 32);
+        target = dir_arg;
+    }
+
+    fd = vfs_opendir(0, target);
     if (fd == 0xFFFF) {
         if (vfs_mounted() == 0) {
             uart_puts("No filesystem mounted\r\n");
         } else {
             uart_puts("Directory not found: ");
-            uart_puts(sh_arg);
+            uart_puts(target);
             uart_nl();
         }
         return;
     }
     while (vfs_readdir(fd, &sh_ent) == 0) {
-        if ((sh_ent.attr & 0x0010) != 0) {
-            uart_puts("<DIR>  ");
+        if (long_fmt != 0) {
+            if ((sh_ent.attr & ATTR_DIRECTORY) != 0) {
+                uart_puts("d ");
+            } else {
+                uart_puts("- ");
+            }
+            if ((sh_ent.attr & ATTR_READONLY) != 0) {
+                uart_puts("r- ");
+            } else {
+                uart_puts("rw ");
+            }
+            if (sh_ent.size_hi != 0) {
+                uart_puts("0x");
+                uart_put_hex16(sh_ent.size_hi);
+                uart_put_hex16(sh_ent.size_lo);
+            } else {
+                uart_put_dec16(sh_ent.size_lo);
+            }
+            uart_puts("  ");
+            if (fd >= THINS_FD_BASE) {
+                if (getbyte(target, 0) != 0) {
+                    str_copy(sys_buf, target, 32);
+                    plen = thins_strlen(sys_buf);
+                    if (plen > 0 && getbyte(sys_buf, plen - 1) != 47 && plen < 30) {
+                        setbyte(sys_buf, plen, 47);
+                        plen++;
+                        setbyte(sys_buf, plen, 0);
+                    }
+                    shell_build_path(entry_path, sys_buf, sh_ent.name, "");
+                } else {
+                    str_copy(entry_path, sh_ent.name, 32);
+                }
+                if (vfs_stat(entry_path, &st_tmp) == 0 && (thins_last_mtime_hi != 0 || thins_last_mtime_lo != 0)) {
+                    os_print_epoch(thins_last_mtime_hi, thins_last_mtime_lo, 0);
+                    uart_puts("  ");
+                }
+            }
+            uart_puts(sh_ent.name);
+            uart_nl();
         } else {
-            uart_puts("       ");
+            if ((sh_ent.attr & 0x0010) != 0) {
+                uart_puts("<DIR>  ");
+            } else {
+                uart_puts("       ");
+            }
+            uart_puts(sh_ent.name);
+            uart_nl();
         }
-        uart_puts(sh_ent.name);
-        uart_nl();
     }
     vfs_close(fd);
 }
@@ -795,6 +893,8 @@ void shell_cmd_thinsrv(void) {
             uart_put_dec16(thins_session_id);
             uart_puts(", caps=0x");
             uart_put_hex16(thins_caps);
+            uart_puts(", pings=");
+            uart_put_dec16(thins_keepalive_pings);
             uart_puts(")\r\n");
         } else {
             uart_puts("ThinServer disconnected\r\n");
@@ -808,6 +908,116 @@ void shell_cmd_thinsrv(void) {
         uart_puts(")\r\n");
     } else {
         uart_puts("ThinServer connect failed\r\n");
+    }
+}
+
+void shell_cmd_date(void) {
+    u16 t[6];
+    u16 s_lo   = 0;
+    u16 s_hi   = 0;
+    u16 tz_sec = 0;
+    u16 tz_h   = 0;
+    u16 tz_m   = 0;
+
+    if (thins_time_get(t) != 0) {
+        uart_puts("Clock not synced (uptime: ");
+        uart_put_dec16(os_uptime_secs());
+        uart_puts("s)\r\n");
+        return;
+    }
+
+    s_lo = t[0];
+    s_hi = t[1];
+    tz_sec = t[4] * 60;
+    if (tz_sec != 0) {
+        if (t[3] != 0) {
+            if (s_lo < tz_sec) {
+                s_hi--;
+            }
+            s_lo = s_lo - tz_sec;
+        } else {
+            s_lo = s_lo + tz_sec;
+            if (s_lo < tz_sec) {
+                s_hi++;
+            }
+        }
+    }
+
+    os_print_epoch(s_hi, s_lo, 1);
+    if (t[4] == 0) {
+        uart_puts(" UTC\r\n");
+    } else {
+        tz_h = t[4] / 60;
+        tz_m = t[4] % 60;
+        uart_puts(" UTC");
+        if (t[3] != 0) {
+            uart_putc(45);                  // '-'
+        } else {
+            uart_putc(43);                  // '+'
+        }
+        uart_put_dec2(tz_h);
+        uart_putc(58);                      // ':'
+        uart_put_dec2(tz_m);
+        uart_nl();
+    }
+}
+
+void shell_cmd_console(void) {
+    if (str_eq(sh_arg, "remote") == 1) {
+        if (thins_console_set_mode(1) == 0) {
+            uart_puts("\r\n=== MicroRISC4 OS Remote Console (console local or Ctrl-\\ to detach) ===\r\n");
+        } else {
+            uart_puts("Remote console attach failed\r\n");
+        }
+        return;
+    }
+    if (str_eq(sh_arg, "local") == 1) {
+        thins_console_set_mode(0);
+        uart_puts("Console switched to local\r\n");
+        return;
+    }
+    if (con_remote_mode != 0) {
+        uart_puts("Console: remote (ThinServer)\r\n");
+    } else {
+        uart_puts("Console: local (UART)\r\n");
+    }
+}
+
+void shell_cmd_time(void) {
+    u16 t[6];
+    u16 i  = 0;
+    u16 ch = 0;
+
+    if (getbyte(sh_arg, 0) == 0) {
+        uart_puts("Usage: time <command>\r\n");
+        return;
+    }
+
+    // Shift subcommand in sh_line[sh_arg_idx..] down to byte 0
+    while ((sh_arg_idx + i) < (LINE_MAX - 1)) {
+        ch = getbyte(sh_line, sh_arg_idx + i);
+        setbyte(sh_line, i, ch);
+        if (ch == 0) {
+            break;
+        }
+        i++;
+    }
+    setbyte(sh_line, i, 0);
+    sh_len = i;
+
+    if (thins_connected != 0 && thins_time_get(t) == 0) {
+        sh_time_net = 1;
+        sh_t0_secs  = t[0];
+        sh_t0_ms    = t[2];
+    } else {
+        sh_time_net   = 0;
+        sh_t0_tick_lo = os_ticks_lo;
+        sh_t0_tick_hi = os_ticks_hi;
+    }
+    sh_time_active = 1;
+    shell_exec();
+    if (fg_pid == 0) {
+        shell_time_finish();
     }
 }
 
@@ -875,7 +1085,7 @@ void shell_exec(void) {
     }
 
     if (str_eq(sh_cmd, "help") == 1) {
-        uart_puts("Commands: ps, ! <file> [args], run/& <file> [args], do/@ <file> [args] ($1, $2, ...), fg [--fgoutput] <pid>, bg <pid>, kill <pid>, pwd, cd [dir], ls [dir], mkdir <dir>, rmdir <dir>, cat <file>, stat <path>, write/append <file> <text>, cp/mv <src> <dst>, rm <file>, df, thinsrv [connect|ping|status], echo <text>, clear\r\n");
+        uart_puts("Commands: ps, ! <file> [args], run/& <file> [args], do/@ <file> [args] ($1, $2, ...), fg [--fgoutput] <pid>, bg <pid>, kill <pid>, pwd, cd [dir], ls [-l] [dir], mkdir <dir>, rmdir <dir>, cat <file>, stat <path>, write/append <file> <text>, cp/mv <src> <dst>, rm <file>, df, date, time <cmd>, console [local|remote|status], thinsrv [connect|ping|status], echo <text>, clear\r\n");
     } else if (str_eq(sh_cmd, "do") == 1) {
         shell_cmd_do(sh_arg, sh_rest_idx);
     } else if (str_eq(sh_cmd, "ps") == 1) {
@@ -924,6 +1134,12 @@ void shell_exec(void) {
         shell_cmd_stat();
     } else if (str_eq(sh_cmd, "thinsrv") == 1) {
         shell_cmd_thinsrv();
+    } else if (str_eq(sh_cmd, "date") == 1) {
+        shell_cmd_date();
+    } else if (str_eq(sh_cmd, "time") == 1) {
+        shell_cmd_time();
+    } else if (str_eq(sh_cmd, "console") == 1) {
+        shell_cmd_console();
     } else if (str_eq(sh_cmd, "echo") == 1) {
         shell_cmd_echo();
     } else if (str_eq(sh_cmd, "clear") == 1) {

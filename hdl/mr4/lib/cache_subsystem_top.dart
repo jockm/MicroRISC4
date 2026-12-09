@@ -443,6 +443,8 @@ class SdramCacheCluster extends Module {
     int clkFreqMhz = 48,
     int casLatency = 2,
     int extraReadPipeCycles = 0,
+    int rowBits = 13,
+    int colBits = 9,
     int? initWaitCycles,
     int? refreshCycles,
     MemoryTarget memoryTarget = MemoryTarget.fpgaEcp5,
@@ -664,6 +666,8 @@ class SdramCacheCluster extends Module {
       clkFreqMhz: clkFreqMhz,
       casLatency: casLatency,
       extraReadPipeCycles: extraReadPipeCycles,
+      rowBits: rowBits,
+      colBits: colBits,
       burstLen: lineWords,
       initWaitCycles: initWaitCycles,
       refreshCycles: refreshCycles,
@@ -675,14 +679,14 @@ class SdramCacheCluster extends Module {
     sdramRdataValid <= sdram.output('rdata_valid');
     sdramWdataReady <= sdram.output('wdata_ready');
 
-    // Expose physical ULX3S SDRAM pins
+    // Expose physical SDRAM pins
     addOutput('sdram_cke') <= sdram.output('sdram_cke');
     addOutput('sdram_cs_n') <= sdram.output('sdram_cs_n');
     addOutput('sdram_ras_n') <= sdram.output('sdram_ras_n');
     addOutput('sdram_cas_n') <= sdram.output('sdram_cas_n');
     addOutput('sdram_we_n') <= sdram.output('sdram_we_n');
     addOutput('sdram_ba', width: 2) <= sdram.output('sdram_ba');
-    addOutput('sdram_a', width: 13) <= sdram.output('sdram_a');
+    addOutput('sdram_a', width: rowBits) <= sdram.output('sdram_a');
     addOutput('sdram_dqm', width: 2) <= sdram.output('sdram_dqm');
     addOutput('sdram_dq_out', width: 16) <= sdram.output('sdram_dq_out');
     addOutput('sdram_dq_oe') <= sdram.output('sdram_dq_oe');

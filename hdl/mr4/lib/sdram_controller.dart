@@ -56,6 +56,8 @@ class SdramController extends Module {
   final int clkFreqMhz;
   final int casLatency;
   final int burstLen;
+  final int rowBits;
+  final int colBits;
   final int initWaitCycles;
   final int refreshCycles;
   final bool useIobInputReg;
@@ -102,6 +104,8 @@ class SdramController extends Module {
     this.clkFreqMhz = 48,
     this.casLatency = 2,
     this.burstLen = 8,
+    this.rowBits = 13,
+    this.colBits = 9,
     this.useIobInputReg = true,
     this.extraReadPipeCycles = 0,
     int? initWaitCycles,
@@ -110,6 +114,16 @@ class SdramController extends Module {
   })  : initWaitCycles = initWaitCycles ?? (clkFreqMhz * 120),
         refreshCycles = refreshCycles ?? ((clkFreqMhz * 75) ~/ 10) {
     assert(casLatency == 2 || casLatency == 3, 'casLatency must be 2 or 3');
+    assert(rowBits >= 11 && rowBits <= 13,
+        'rowBits must be 11..13 (A10 is Precharge-All)');
+    assert(colBits >= 8 && colBits <= 10, 'colBits must be 8..10');
+    assert(colBits + rowBits + 2 <= 24,
+        'colBits + rowBits + 2 bank bits must fit in 24-bit cmdAddr');
+    final colPadWidth = rowBits - colBits;
+    final rowLo = colBits;
+    final rowHi = colBits + rowBits - 1;
+    final bankLo = colBits + rowBits;
+    final bankHi = bankLo + 1;
     final lmrVal = ((casLatency & 0x7) << 4) | _burstCode(burstLen);
 
     // Timing cycles derived from clkFreqMhz (IS42S16160G-7TL datasheet minimums)
@@ -158,7 +172,7 @@ class SdramController extends Module {
     final sdramCasN = addOutput('sdram_cas_n');
     final sdramWeN = addOutput('sdram_we_n');
     final sdramBa = addOutput('sdram_ba', width: 2);
-    final sdramA = addOutput('sdram_a', width: 13);
+    final sdramA = addOutput('sdram_a', width: rowBits);
     final sdramDqm = addOutput('sdram_dqm', width: 2);
     final sdramDqOut = addOutput('sdram_dq_out', width: 16);
     final sdramDqOe = addOutput('sdram_dq_oe');
@@ -184,8 +198,8 @@ class SdramController extends Module {
 
     final reqRw = Logic(name: 'req_rw');
     final reqBank = Logic(name: 'req_bank', width: 2);
-    final reqRow = Logic(name: 'req_row', width: 13);
-    final reqCol = Logic(name: 'req_col', width: 9);
+    final reqRow = Logic(name: 'req_row', width: rowBits);
+    final reqCol = Logic(name: 'req_col', width: colBits);
     final reqBurstLen = Logic(name: 'req_burst_len', width: 8);
 
     final isIdle = state.eq(Const(_stIdle, width: 4));
@@ -210,8 +224,8 @@ class SdramController extends Module {
       refPendingQ: Const(0),
       reqRw: Const(0),
       reqBank: Const(0, width: 2),
-      reqRow: Const(0, width: 13),
-      reqCol: Const(0, width: 9),
+      reqRow: Const(0, width: rowBits),
+      reqCol: Const(0, width: colBits),
       reqBurstLen: Const(burstLen, width: 8),
       rdata: Const(0, width: 16),
       rdataValid: Const(0),
@@ -222,7 +236,7 @@ class SdramController extends Module {
       sdramCasN: Const(1),
       sdramWeN: Const(1),
       sdramBa: Const(0, width: 2),
-      sdramA: Const(0, width: 13),
+      sdramA: Const(0, width: rowBits),
     }, [
       // Default NOP on SDRAM command pins every cycle
       sdramCsN < 0,
@@ -247,7 +261,7 @@ class SdramController extends Module {
           If(timer.eq(0), then: [
             sdramRasN < 0,
             sdramWeN < 0, // PRECHARGE ALL
-            sdramA < Const(1 << 10, width: 13),
+            sdramA < Const(1 << 10, width: rowBits),
             timer < Const(tRp - 1, width: timerWidth),
             state < Const(_stInitPre, width: 4),
           ], orElse: [
@@ -280,7 +294,7 @@ class SdramController extends Module {
               sdramCasN < 0,
               sdramWeN < 0, // LMR
               sdramBa < Const(0, width: 2),
-              sdramA < Const(lmrVal, width: 13),
+              sdramA < Const(lmrVal, width: rowBits),
               timer < Const(2, width: timerWidth),
               state < Const(_stLmr, width: 4),
             ]),
@@ -310,14 +324,14 @@ class SdramController extends Module {
           ], orElse: [
             If(cmdReq, then: [
               reqRw < cmdRw,
-              reqBank < cmdAddr.slice(23, 22),
-              reqRow < cmdAddr.slice(21, 9),
-              reqCol < cmdAddr.slice(8, 0),
+              reqBank < cmdAddr.slice(bankHi, bankLo),
+              reqRow < cmdAddr.slice(rowHi, rowLo),
+              reqCol < cmdAddr.slice(colBits - 1, 0),
               reqBurstLen <
                   mux(cmdBurstLen.eq(0), Const(burstLen, width: 8), cmdBurstLen),
               sdramRasN < 0, // ACTIVE
-              sdramBa < cmdAddr.slice(23, 22),
-              sdramA < cmdAddr.slice(21, 9),
+              sdramBa < cmdAddr.slice(bankHi, bankLo),
+              sdramA < cmdAddr.slice(rowHi, rowLo),
               timer < Const(tRcd - 1, width: timerWidth),
               state < Const(_stAct, width: 4),
             ]),
@@ -340,7 +354,7 @@ class SdramController extends Module {
             If(~reqRw, then: [
               sdramCasN < 0, // READ
               sdramBa < reqBank,
-              sdramA < [Const(0, width: 4), reqCol].swizzle(),
+              sdramA < [Const(0, width: colPadWidth), reqCol].swizzle(),
               casTimer < Const(effCasWait, width: 4),
               state < Const(_stRd, width: 4),
             ], orElse: [
@@ -362,7 +376,7 @@ class SdramController extends Module {
             If(burstCnt.lte(1), then: [
               sdramRasN < 0,
               sdramWeN < 0, // PRECHARGE ALL
-              sdramA < Const(1 << 10, width: 13),
+              sdramA < Const(1 << 10, width: rowBits),
               timer < Const(tRp - 1, width: timerWidth),
               state < Const(_stPchg, width: 4),
             ]),
@@ -375,7 +389,7 @@ class SdramController extends Module {
             sdramCasN < 0,
             sdramWeN < 0, // WRITE
             sdramBa < reqBank,
-            sdramA < [Const(0, width: 4), reqCol].swizzle(),
+            sdramA < [Const(0, width: colPadWidth), reqCol].swizzle(),
             sdramDqOe < 1,
             sdramDqOut < wdata,
             burstCnt < burstCnt - Const(1, width: 8),
@@ -405,7 +419,7 @@ class SdramController extends Module {
           If(timer.eq(0), then: [
             sdramRasN < 0,
             sdramWeN < 0, // PRECHARGE ALL
-            sdramA < Const(1 << 10, width: 13),
+            sdramA < Const(1 << 10, width: rowBits),
             timer < Const(tRp - 1, width: timerWidth),
             state < Const(_stPchg, width: 4),
           ], orElse: [

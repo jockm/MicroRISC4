@@ -3,9 +3,22 @@ import 'package:test/test.dart';
 import 'package:rohd/rohd.dart';
 import 'package:microrisc4_rohd/sdram_controller.dart';
 
-/// Pin-level behavioral JEDEC IS42S16160G SDRAM model (CL=2, BL=8) driven
-/// directly from physical SDRAM control/address/DQ pins.
+/// Pin-level behavioral JEDEC SDRAM model (CL=2, BL=8) driven directly from
+/// physical SDRAM control/address/DQ pins.
+/// Defaults to ULX3S IS42S16160G (rowBits=13, colBits=9); pass
+/// `rowBits: 11, colBits: 8` for Colorlight 5A-75B v8.0 M12L64322A.
 class JedecSdramSimModel {
+  final int rowBits;
+  final int colBits;
+  final int _rowMask;
+  final int _colMask;
+  final int _bankShift;
+
+  JedecSdramSimModel({this.rowBits = 13, this.colBits = 9})
+      : _rowMask = (1 << rowBits) - 1,
+        _colMask = (1 << colBits) - 1,
+        _bankShift = rowBits + colBits;
+
   final Map<int, int> mem = {};
   final List<int> openRow = List.filled(4, -1);
   int lmrVal = 0;
@@ -41,10 +54,11 @@ class JedecSdramSimModel {
     );
   }
 
-  /// Attach directly to [Ulx3sTop] physical SDRAM pins (`sdram_csn`, `sdram_d`, etc.).
+  /// Attach directly to [Ulx3sTop] / [Cl5Top] physical SDRAM pins.
+  /// Pass `csN: null` on boards where CS# is hardwired to GND (Colorlight v8.0).
   void attachPins({
     required Logic clk,
-    required Logic csN,
+    Logic? csN,
     required Logic rasN,
     required Logic casN,
     required Logic weN,
@@ -79,7 +93,7 @@ class JedecSdramSimModel {
 
   void _attachSignals({
     required Logic clk,
-    required Logic csN,
+    Logic? csN,
     required Logic rasN,
     required Logic casN,
     required Logic weN,
@@ -93,10 +107,13 @@ class JedecSdramSimModel {
     // Sample SDRAM pins at negedge so all Sequential outputs from the preceding
     // posedge are 100% settled (matches real JEDEC sampling at the next posedge).
     clk.negedge.listen((_) {
-      if (!csN.value.isValid || !rasN.value.isValid || !casN.value.isValid || !weN.value.isValid) {
+      if ((csN != null && !csN.value.isValid) ||
+          !rasN.value.isValid ||
+          !casN.value.isValid ||
+          !weN.value.isValid) {
         return;
       }
-      final csNVal = csN.value.toInt();
+      final csNVal = csN != null ? csN.value.toInt() : 0;
       final rasNVal = rasN.value.toInt();
       final casNVal = casN.value.toInt();
       final weNVal = weN.value.toInt();
@@ -111,20 +128,20 @@ class JedecSdramSimModel {
       var nextPipe0 = 0;
       var nextValid0 = false;
       if (_rdRem > 0) {
-        final addr24 = (_rdBank << 22) | (_rdRow << 9) | (_rdCol & 0x1FF);
-        nextPipe0 = mem[addr24] ?? 0;
+        final flatAddr = (_rdBank << _bankShift) | (_rdRow << colBits) | (_rdCol & _colMask);
+        nextPipe0 = mem[flatAddr] ?? 0;
         nextValid0 = true;
-        _rdCol = (_rdCol + 1) & 0x1FF;
+        _rdCol = (_rdCol + 1) & _colMask;
         _rdRem--;
       }
 
       // Advance ongoing write burst beats 1..N-1
       if (_wrRem > 0) {
         if (dqOeVal == 1) {
-          final addr24 = (_wrBank << 22) | (_wrRow << 9) | (_wrCol & 0x1FF);
-          mem[addr24] = dqOutVal & 0xFFFF;
+          final flatAddr = (_wrBank << _bankShift) | (_wrRow << colBits) | (_wrCol & _colMask);
+          mem[flatAddr] = dqOutVal & 0xFFFF;
         }
-        _wrCol = (_wrCol + 1) & 0x1FF;
+        _wrCol = (_wrCol + 1) & _colMask;
         _wrRem--;
       }
 
@@ -149,30 +166,30 @@ class JedecSdramSimModel {
         }
       } else if (cmd == 0x3) {
         // ACTIVE
-        openRow[baVal] = aVal & 0x1FFF;
+        openRow[baVal] = aVal & _rowMask;
       } else if (cmd == 0x4) {
         // WRITE (beat 0 on same clock edge!)
         final row = openRow[baVal];
-        final col = aVal & 0x1FF;
+        final col = aVal & _colMask;
         final bl = 1 << (lmrVal & 0x7);
         if (row >= 0 && dqOeVal == 1) {
-          mem[(baVal << 22) | (row << 9) | col] = dqOutVal & 0xFFFF;
+          mem[(baVal << _bankShift) | (row << colBits) | col] = dqOutVal & 0xFFFF;
         }
         _wrBank = baVal;
         _wrRow = row;
-        _wrCol = (col + 1) & 0x1FF;
+        _wrCol = (col + 1) & _colMask;
         _wrRem = bl - 1;
       } else if (cmd == 0x5) {
         // READ
         final row = openRow[baVal];
-        final col = aVal & 0x1FF;
+        final col = aVal & _colMask;
         final bl = 1 << (lmrVal & 0x7);
         if (row >= 0) {
-          nextPipe0 = mem[(baVal << 22) | (row << 9) | col] ?? 0;
+          nextPipe0 = mem[(baVal << _bankShift) | (row << colBits) | col] ?? 0;
           nextValid0 = true;
           _rdBank = baVal;
           _rdRow = row;
-          _rdCol = (col + 1) & 0x1FF;
+          _rdCol = (col + 1) & _colMask;
           _rdRem = bl - 1;
         }
       }

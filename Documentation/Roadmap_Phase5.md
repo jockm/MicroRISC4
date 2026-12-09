@@ -143,6 +143,12 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     2. `UI_MON.PRG` (`mr4src/act4/apps/ui_mon.a4`, `6,768 B`) — live multi-core CPU/process/uptime activity monitor (`sys_ps` + `sys_uptime`, active-cores `GAUGE`, per-core status rows, auto-refresh + manual `Refresh`),
     3. `UI_MAND.PRG` (`mr4src/act4/apps/ui_mand.a4`, `19,960 B`) — interactive IEEE-754 `f16` Mandelbrot zoom/pan viewer (`24×10` shaded ASCII across 10 `LABEL` rows <= 24 B << `THINS_MAX_TEXT_BYTES = 128`, `Zoom In/Out`, `Left/Right/Up/Down`, `Reset`, `Max Iter` slider, `ui_ping()`).
   - Verified **`make test-thinsrv` (`8/8` PASS)**: all S.1/S.2 tests plus end-to-end interactive `UI_DEMO`, `UI_MON`, and `UI_MAND` (`Zoom In` 1x→2x re-render) with `0` bad frames and `0` illegal low-memory writes.
+- [x] **S.4 Colorlight 5A-75B rev 8.0 Onboard SDRAM (`M12L64322A`) Parity with ULX3S**
+  - Parameterized `SdramController` (`hdl/mr4/lib/sdram_controller.dart`) and `SdramCacheCluster` (`hdl/mr4/lib/cache_subsystem_top.dart`) with `(rowBits, colBits)` (`13×9` default for ULX3S `IS42S16160G` bit-identical; `11×8` for Colorlight rev 8.0 ESMT `M12L64322A` 8 MB `2M×32`, using lower `DQ[15:0]` for 32 × 64K-word core slices).
+  - Wired `SdramCacheCluster`, ODDRX1F phase-shifted `sdram_clk`, and 16-bit IOB `sdram_d` capture into `Cl5Top` (`hdl/mr4/lib/cl5_top.dart`), `generate_cl5.dart`, `Makefile` (`CL5_SDRAM_CACHE=1` -> `CL5_MEM_WORDS=2048` rule matching ULX3S, updated `cl5-mr4os` to 4 cores, added `cl5-sdram-8core`), and `hdl/mr4/boards/cl5/cl5_v8.lpf` (canonical `litex-boards` `_io_v8_0` pinout).
+  - Verified **`dart test test/sdram_controller_test.dart test/cache_subsystem_test.dart test/cl5_top_test.dart` (`11/11` PASS)** including 4-core concurrent writeback/eviction/readback slice isolation on a pin-level `M12L64322A` model (`CS#=GND`), plus real ECP5-25F (`LFE5U-25F-6BG256C`) synthesis & `nextpnr-ecp5` P&R:
+    - **4-core `cl5-mr4os` (48 MHz):** `9,318 LUT4` (`10,506/24,288 TRELLIS_COMB` = 43%), `4,569 TRELLIS_FF` (18%), `96 DPR16X4`, `46/56 DP16KD` (82%), `2 IOLOGIC` + `15 SIOLOGIC` (`1 ODDRX1F` + all 16 DQ IOBs), **`102.44 MHz`** post-route $F_{\max}$ (PASS).
+    - **8-core `cl5-sdram-8core` (72 MHz, 8× full 64K-word SDRAM cores!):** `18,624 LUT4` (`20,760/24,288 TRELLIS_COMB` = 85%), `8,789 TRELLIS_FF` (36%), `192 DPR16X4`, `32/56 DP16KD` (57%), `2 IOLOGIC` + `15 SIOLOGIC`, 8/8 `cl5_rst_core_*` repeaters preserved, **`104.18 MHz`** post-route $F_{\max}$ (PASS at 72 MHz).
 
 ---
 

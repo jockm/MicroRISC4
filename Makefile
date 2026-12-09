@@ -72,7 +72,17 @@ CL5_BLD                := $(BUILD_DIR)/cl5
 CL5_PROGRAM            ?= mr4src/asm/monitor.asm
 CL5_WORKER_PROGRAM     ?=
 CL5_NOC_CORES          ?= 0
+CL5_NOC_TOPOLOGY       ?= ring
+CL5_MESH_COLS          ?= 0
+CL5_MESH_ROWS          ?= 0
+CL5_PIPELINE_ROUTER    ?= 0
+CL5_SDRAM_CACHE        ?= 0
+CL5_CACHE_LINES        ?= 64
+ifeq ($(CL5_SDRAM_CACHE),1)
+CL5_MEM_WORDS          ?= 2048
+else
 CL5_MEM_WORDS          ?= 32768
+endif
 CL5_WORKER_MEM_WORDS   ?= 2048
 CL5_NOC_CHANNELS       ?= 1
 CL5_NOC_FIFO_DEPTH     ?= 16
@@ -220,7 +230,7 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         test test-rohd test-act4c test-act4c-opt test-csp test-fp16 test-fp4 test-vec test-mat test-mesh2d test-xi test-asm test-thinsrv sim debug \
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh32 ulx3s-mesh40 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
-        generate-cl5 cl5-bit cl5-mr4os cl5-timing cl5-prog cl5-flash cl5-term \
+        generate-cl5 cl5-bit cl5-mr4os cl5-sdram-8core cl5-timing cl5-prog cl5-flash cl5-term \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls \
@@ -693,8 +703,13 @@ generate-cl5: setup | $(CL5_BLD)
 		--mem-words "$(CL5_MEM_WORDS)" \
 		--worker-mem-words "$(CL5_WORKER_MEM_WORDS)" \
 		--noc-cores "$(CL5_NOC_CORES)" \
+		--noc-topology "$(CL5_NOC_TOPOLOGY)" \
+		$(if $(filter-out 0,$(CL5_MESH_COLS)),--mesh-cols "$(CL5_MESH_COLS)",) \
+		$(if $(filter-out 0,$(CL5_MESH_ROWS)),--mesh-rows "$(CL5_MESH_ROWS)",) \
+		$(if $(filter 1,$(CL5_PIPELINE_ROUTER)),--pipeline-router,) \
 		--noc-channels "$(CL5_NOC_CHANNELS)" \
 		--noc-fifo-depth "$(CL5_NOC_FIFO_DEPTH)" \
+		$(if $(filter 1,$(CL5_SDRAM_CACHE)),--enable-sdram-cache --cache-lines "$(CL5_CACHE_LINES)",) \
 		$(if $(filter-out 0 none,$(CL5_ENABLE_MATH)),--enable-math "$(CL5_ENABLE_MATH)",) \
 		$(if $(filter 1,$(CL5_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(CL5_ENABLE_5STAGE)),--enable-5stage,) \
@@ -722,10 +737,21 @@ cl5-mr4os:
 	@"$(MAKE)" cl5-bit \
 		CL5_PROGRAM=mr4src/act4/os/os_main_thin.a4 \
 		CL5_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
-		CL5_NOC_CORES=3 \
+		CL5_NOC_CORES=4 \
+		CL5_SDRAM_CACHE=1 \
 		CL5_MEM_WORDS=32768 \
-		CL5_WORKER_MEM_WORDS=8192 \
+		CL5_WORKER_MEM_WORDS=2048 \
 		CL5_CLOCK_MHZ=48
+
+cl5-sdram-8core:
+	@"$(MAKE)" cl5-bit \
+		CL5_PROGRAM=mr4src/asm/monitor.asm \
+		CL5_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		CL5_NOC_CORES=8 \
+		CL5_SDRAM_CACHE=1 \
+		CL5_MEM_WORDS=2048 \
+		CL5_WORKER_MEM_WORDS=2048 \
+		CL5_CLOCK_MHZ=72
 
 cl5-timing:
 	@if [ ! -f "$(CL5_BLD)/nextpnr.log" ]; then \

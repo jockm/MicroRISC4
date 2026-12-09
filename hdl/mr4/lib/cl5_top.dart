@@ -9,6 +9,7 @@
 // ==============================================================================
 
 import 'package:rohd/rohd.dart';
+import 'cache_subsystem_top.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
 import 'cpu_core.dart';
@@ -21,6 +22,10 @@ import 'uart.dart';
 class Cl5Top extends Module {
   late final CpuCore cpu;
   late final List<CpuCore> cores;
+  late final bool hasSdram;
+  LogicNet? sdramDNet;
+  Logic? sdramDqOutDebug;
+  Logic? sdramDqOeDebug;
   final int clkFreqMhz;
   final int uartBaud;
   final int uartDivisor;
@@ -41,6 +46,7 @@ class Cl5Top extends Module {
   Cl5Top({
     required Logic clk25mhz,
     required Logic uartRxd,
+    LogicNet? sdramD,
     CpuConfig config = const CpuConfig(
       coreId: 0,
       enableCpuid: false,
@@ -51,6 +57,10 @@ class Cl5Top extends Module {
       memWords: 32768,
     ),
     int nocCores = 0,
+    NocTopology nocTopology = NocTopology.ring1d,
+    int meshCols = 0,
+    int meshRows = 0,
+    bool pipelineRouter = false,
     int workerMemWords = 2048,
     bool enableWorkerMathAccel = false,
     int mboxTrapVec = 0x0E,
@@ -58,6 +68,8 @@ class Cl5Top extends Module {
     this.uartBaud = 115200,
     int? uartDivisorOverride,
     int resetHoldBits = 2,
+    int? sdramInitWaitCycles,
+    int? sdramRefreshCycles,
     String? initHexFile = 'system_image.hex',
     String? workerInitHexFile,
     Map<int, int>? initialMemory,
@@ -80,6 +92,7 @@ class Cl5Top extends Module {
     // 25 MHz -> clkFreqMhz PLL (48/60/72/84/96 MHz)
     final pll = Ecp5Pll(clkIn: clk25mhz, clkFreqMhz: clkFreqMhz);
     final clkSys = pll.clkOut;
+    final sdramExtraReadPipeCycles = clkFreqMhz > 48 ? 1 : 0;
 
     // 2-FF synchronizer + power-on reset hold counter gated by PLL lock.
     // On ECP5 hardware, GSR initializes all TRELLIS_FFs to 0 and EHXPLLL.LOCK
@@ -125,6 +138,9 @@ class Cl5Top extends Module {
       coreCount: coreCount,
       prefix: 'cl5_rst',
     );
+    final useSdramCache = config.enableSdramCache &&
+        (config.memWords < 65536 || (useNoc && workerMemWords < 65536));
+    hasSdram = useSdramCache;
 
     final effectiveConfig = CpuConfig(
       coreId: config.coreId,
@@ -140,7 +156,7 @@ class Cl5Top extends Module {
       enableVec: config.enableVec,
       enableSpi: false,
       enableNoc: useNoc ? true : config.enableNoc,
-      enableSdramCache: false,
+      enableSdramCache: useSdramCache && config.memWords < 65536,
       isPipelined: config.isPipelined,
       enable5Stage: config.enable5Stage,
       pipelineDepth: config.pipelineDepth,
@@ -169,12 +185,38 @@ class Cl5Top extends Module {
       coreCount,
       (i) => Logic(name: 'core_ext_trap_req_$i'),
     );
+    final icReqReadyPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'ic_req_ready_core$i'),
+    );
+    final icRespValidPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'ic_resp_valid_core$i'),
+    );
+    final icRespDataPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'ic_resp_data_core$i', width: 16),
+    );
+    final dcReqReadyPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'dc_req_ready_core$i'),
+    );
+    final dcRespValidPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'dc_resp_valid_core$i'),
+    );
+    final dcRespDataPerCore = List.generate(
+      coreCount,
+      (i) => Logic(name: 'dc_resp_data_core$i', width: 16),
+    );
     final mboxTrapVecConst = Const(mboxTrapVec & 0x0F, width: 4);
 
     cpuRxData <= [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
     cpuTxStatus <= mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     // Core 0: Primary UART / Monitor / OS core
+    final core0ExtCache =
+        effectiveConfig.enableSdramCache && effectiveConfig.memWords < 65536;
     cpu = CpuCore(
       clk: clkSys,
       rstN: resetTree.coreRstN[0],
@@ -187,6 +229,12 @@ class Cl5Top extends Module {
           ? mboxTrapVecConst
           : null,
       nocRdata: useNoc ? nocRdataPerCore[0] : null,
+      icReqReady: core0ExtCache ? icReqReadyPerCore[0] : null,
+      icRespValid: core0ExtCache ? icRespValidPerCore[0] : null,
+      icRespData: core0ExtCache ? icRespDataPerCore[0] : null,
+      dcReqReady: core0ExtCache ? dcReqReadyPerCore[0] : null,
+      dcRespValid: core0ExtCache ? dcRespValidPerCore[0] : null,
+      dcRespData: core0ExtCache ? dcRespDataPerCore[0] : null,
       config: effectiveConfig,
       initHexFile: initHexFile,
       initialMemory: initialMemory,
@@ -197,6 +245,7 @@ class Cl5Top extends Module {
 
     // Worker Cores 1..N-1 (instantiated whenever nocCores >= 2)
     if (useNoc) {
+      final workerExtCache = useSdramCache && workerMemWords < 65536;
       for (var c = 1; c < nocCores; c++) {
         final workerCfg = CpuConfig(
           coreId: c,
@@ -212,7 +261,7 @@ class Cl5Top extends Module {
           enableVec: effectiveConfig.enableVec,
           enableSpi: false,
           enableNoc: true,
-          enableSdramCache: false,
+          enableSdramCache: workerExtCache,
           isPipelined: effectiveConfig.isPipelined,
           enable5Stage: effectiveConfig.enable5Stage,
           pipelineDepth: effectiveConfig.pipelineDepth,
@@ -245,6 +294,12 @@ class Cl5Top extends Module {
                 ? mboxTrapVecConst
                 : null,
             nocRdata: nocRdataPerCore[c],
+            icReqReady: workerExtCache ? icReqReadyPerCore[c] : null,
+            icRespValid: workerExtCache ? icRespValidPerCore[c] : null,
+            icRespData: workerExtCache ? icRespDataPerCore[c] : null,
+            dcReqReady: workerExtCache ? dcReqReadyPerCore[c] : null,
+            dcRespValid: workerExtCache ? dcRespValidPerCore[c] : null,
+            dcRespData: workerExtCache ? dcRespDataPerCore[c] : null,
             config: workerCfg,
             initHexFile: workerMem != null ? null : workerInitHexFile,
             initialMemory: workerMem,
@@ -254,6 +309,117 @@ class Cl5Top extends Module {
       }
     }
     cores = List.unmodifiable(instantiatedCores);
+
+    if (useSdramCache) {
+      // Colorlight 5A-75B rev 8.0 onboard ESMT M12L64322A (2M x 32-bit SDRAM):
+      // 4 banks x 2048 rows (A[10:0]) x 256 cols; CS#/DQM tied GND, CKE tied 3V3.
+      // Lower 16 data bits DQ[15:0] provide 2M x 16-bit words (32 x 64K-word slices).
+      final sdramClkOut = addOutput('sdram_clk');
+      final sdramRasnOut = addOutput('sdram_rasn');
+      final sdramCasnOut = addOutput('sdram_casn');
+      final sdramWenOut = addOutput('sdram_wen');
+      final sdramBaOut = addOutput('sdram_ba', width: 2);
+      final sdramAOut = addOutput('sdram_a', width: 11);
+      final dqNet = addInOut(
+        'sdram_d',
+        sdramD ?? LogicNet(name: 'sdram_d_net', width: 16),
+        width: 16,
+      );
+      sdramDNet = dqNet;
+
+      final icReqValidList = <Logic>[];
+      final icReqAddrList = <Logic>[];
+      final dcReqValidList = <Logic>[];
+      final dcReqWeList = <Logic>[];
+      final dcReqAddrList = <Logic>[];
+      final dcReqWdataList = <Logic>[];
+
+      for (var c = 0; c < coreCount; c++) {
+        final core = cores[c];
+        final coreHasExt =
+            core.config.enableSdramCache && core.config.memWords < 65536;
+        if (coreHasExt) {
+          icReqValidList.add(core.output('ic_req_valid'));
+          icReqAddrList.add(core.output('ic_req_addr'));
+          dcReqValidList.add(core.output('dc_req_valid'));
+          dcReqWeList.add(core.output('dc_req_we'));
+          dcReqAddrList.add(core.output('dc_req_addr'));
+          dcReqWdataList.add(core.output('dc_req_wdata'));
+        } else {
+          icReqValidList.add(Const(0));
+          icReqAddrList.add(Const(0, width: 16));
+          dcReqValidList.add(Const(0));
+          dcReqWeList.add(Const(0));
+          dcReqAddrList.add(Const(0, width: 16));
+          dcReqWdataList.add(Const(0, width: 16));
+        }
+      }
+
+      final cacheCluster = SdramCacheCluster(
+        clk: clkSys,
+        rstN: sysRstN,
+        icReqValid: icReqValidList,
+        icReqAddr: icReqAddrList,
+        dcReqValid: dcReqValidList,
+        dcReqWe: dcReqWeList,
+        dcReqAddr: dcReqAddrList,
+        dcReqWdata: dcReqWdataList,
+        sdramDqIn: dqNet,
+        numCores: coreCount,
+        numLines: effectiveConfig.cacheLines,
+        lineWords: effectiveConfig.cacheLineWords,
+        clkFreqMhz: clkFreqMhz,
+        casLatency: 2,
+        extraReadPipeCycles: sdramExtraReadPipeCycles,
+        rowBits: 11,
+        colBits: 8,
+        initWaitCycles: sdramInitWaitCycles,
+        refreshCycles: sdramRefreshCycles,
+        name: 'cl5_sdram_cluster',
+      );
+
+      for (var c = 0; c < coreCount; c++) {
+        icReqReadyPerCore[c] <= cacheCluster.output('ic_req_ready_$c');
+        icRespValidPerCore[c] <= cacheCluster.output('ic_resp_valid_$c');
+        icRespDataPerCore[c] <= cacheCluster.output('ic_resp_data_$c');
+        dcReqReadyPerCore[c] <= cacheCluster.output('dc_req_ready_$c');
+        dcRespValidPerCore[c] <= cacheCluster.output('dc_resp_valid_$c');
+        dcRespDataPerCore[c] <= cacheCluster.output('dc_resp_data_$c');
+      }
+
+      if (clkFreqMhz > 48) {
+        final sdramOddr =
+            Ecp5OddrClkFwd(clkIn: pll.clkSdram, name: 'sdram_clk_oddr');
+        sdramClkOut <= sdramOddr.clkOut;
+      } else {
+        final sdramOddr =
+            Ecp5OddrClkInv(clkIn: clkSys, name: 'sdram_clk_oddr');
+        sdramClkOut <= sdramOddr.clkOut;
+      }
+      sdramRasnOut <= cacheCluster.output('sdram_ras_n');
+      sdramCasnOut <= cacheCluster.output('sdram_cas_n');
+      sdramWenOut <= cacheCluster.output('sdram_we_n');
+      sdramBaOut <= cacheCluster.output('sdram_ba');
+      sdramAOut <= cacheCluster.output('sdram_a');
+
+      sdramDqOutDebug = cacheCluster.output('sdram_dq_out');
+      sdramDqOeDebug = cacheCluster.output('sdram_dq_oe');
+      final dqTri = TriStateBuffer(
+        cacheCluster.output('sdram_dq_out'),
+        enable: cacheCluster.output('sdram_dq_oe'),
+        name: 'sdram_dq_tri',
+      );
+      dqNet <= dqTri.out;
+    } else {
+      for (var c = 0; c < coreCount; c++) {
+        icReqReadyPerCore[c] <= Const(1);
+        icRespValidPerCore[c] <= Const(0);
+        icRespDataPerCore[c] <= Const(0, width: 16);
+        dcReqReadyPerCore[c] <= Const(1);
+        dcRespValidPerCore[c] <= Const(0);
+        dcRespDataPerCore[c] <= Const(0, width: 16);
+      }
+    }
 
     final uart = Uart(
       clk: clkSys,
@@ -306,6 +472,10 @@ class Cl5Top extends Module {
         numCores: nocCores,
         serverCoreId: 0,
         fifoDepth: effectiveConfig.nocFifoDepth,
+        topology: nocTopology,
+        meshCols: meshCols,
+        meshRows: meshRows,
+        pipelineRouter: pipelineRouter,
         name: 'cl5_noc_fabric',
       );
 
@@ -366,4 +536,10 @@ class Cl5Top extends Module {
   }
 
   Logic get uartTxd => output('uart_txd');
+  Logic get sdramClk => output('sdram_clk');
+  Logic get sdramRasn => output('sdram_rasn');
+  Logic get sdramCasn => output('sdram_casn');
+  Logic get sdramWen => output('sdram_wen');
+  Logic get sdramBa => output('sdram_ba');
+  Logic get sdramA => output('sdram_a');
 }

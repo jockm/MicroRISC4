@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:rohd/rohd.dart';
 import 'package:microrisc4_rohd/cl5_top.dart';
 import 'package:microrisc4_rohd/cpu_config.dart';
+import 'package:microrisc4_rohd/noc_cache_wrapper.dart';
 import 'package:microrisc4_rohd/tdp_bram.dart';
 
 void main(List<String> args) async {
@@ -16,8 +17,14 @@ void main(List<String> args) async {
   var memWords = 32768;
   var workerMemWords = 2048;
   var nocCores = 0;
+  var nocTopology = NocTopology.ring1d;
+  var meshCols = 0;
+  var meshRows = 0;
+  var pipelineRouter = false;
   var nocChannels = 1;
   var nocFifoDepth = 16;
+  var enableSdramCache = false;
+  var cacheLines = 64;
   var clkFreqMhz = 48;
   var uartBaud = 115200;
   int? resetHoldBits;
@@ -43,10 +50,22 @@ void main(List<String> args) async {
       workerMemWords = int.tryParse(args[++i]) ?? workerMemWords;
     } else if (args[i] == '--noc-cores' && i + 1 < args.length) {
       nocCores = int.tryParse(args[++i]) ?? nocCores;
+    } else if (args[i] == '--noc-topology' && i + 1 < args.length) {
+      nocTopology = NocTopology.parse(args[++i]);
+    } else if (args[i] == '--mesh-cols' && i + 1 < args.length) {
+      meshCols = int.tryParse(args[++i]) ?? meshCols;
+    } else if (args[i] == '--mesh-rows' && i + 1 < args.length) {
+      meshRows = int.tryParse(args[++i]) ?? meshRows;
+    } else if (args[i] == '--pipeline-router') {
+      pipelineRouter = true;
     } else if (args[i] == '--noc-channels' && i + 1 < args.length) {
       nocChannels = int.tryParse(args[++i]) ?? nocChannels;
     } else if (args[i] == '--noc-fifo-depth' && i + 1 < args.length) {
       nocFifoDepth = int.tryParse(args[++i]) ?? nocFifoDepth;
+    } else if (args[i] == '--enable-sdram-cache') {
+      enableSdramCache = true;
+    } else if (args[i] == '--cache-lines' && i + 1 < args.length) {
+      cacheLines = int.tryParse(args[++i]) ?? cacheLines;
     } else if (args[i] == '--clk-mhz' && i + 1 < args.length) {
       clkFreqMhz = int.tryParse(args[++i]) ?? clkFreqMhz;
     } else if (args[i] == '--baud' && i + 1 < args.length) {
@@ -84,7 +103,8 @@ void main(List<String> args) async {
     'Building MicroRISC4 Colorlight 5A-75B rev 8.0 (ECP5-25F) in ROHD '
     '(clk=${clkFreqMhz}MHz, baud=$uartBaud [div=$uartDiv, actual=$actualBaud], '
     'memWords=$memWords, nocCores=$nocCores'
-    '${nocCores >= 2 ? ', workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
+    '${nocCores >= 2 ? ', topo=${nocTopology.name}, workerMemWords=$workerMemWords, nocChannels=$nocChannels, nocFifoDepth=$nocFifoDepth' : ''}'
+    '${enableSdramCache ? ', sdramCache=M12L64322A(${cacheLines}x8w)' : ''}'
     '${enableCore0Math ? ', math=$mathMode' : ''}'
     '${enableFpu ? ', fpu=fp16' : ''}'
     '${enableFp4 ? ', fp4=e2m1' : ''}'
@@ -107,7 +127,8 @@ void main(List<String> args) async {
     enableVec: enableVec,
     enableSpi: false,
     enableNoc: nocCores >= 2,
-    enableSdramCache: false,
+    enableSdramCache: enableSdramCache,
+    cacheLines: cacheLines,
     enable5Stage: enable5Stage,
     pipelineDepth: pipelineDepth,
     btbEntries: btbEntries,
@@ -123,6 +144,10 @@ void main(List<String> args) async {
     uartRxd: uartRxd,
     config: cfg,
     nocCores: nocCores,
+    nocTopology: nocTopology,
+    meshCols: meshCols,
+    meshRows: meshRows,
+    pipelineRouter: pipelineRouter,
     workerMemWords: workerMemWords,
     enableWorkerMathAccel: enableWorkerMath,
     clkFreqMhz: clkFreqMhz,

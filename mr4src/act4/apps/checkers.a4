@@ -1,0 +1,753 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/checkers.a4
+// Classic 8x8 Checkers with Mandatory Jumps, Multi-Jump Chains & Alpha-Beta AI
+// Usage: ! CHECKERS   (WASD/Arrows=move cursor, Enter/Space=select/move,
+//                      Esc=cancel, m=1P/2P, r=restart, q=quit)
+// ==============================================================================
+
+import "sys.a4";
+import "term.a4";
+
+// Piece encoding:
+//   0 = empty, 1 = Red man (moves up), 2 = Red king,
+//   3 = Black man (moves down), 4 = Black king
+const u16 P_EMPTY  = 0;
+const u16 P_RMAN   = 1;
+const u16 P_RKING  = 2;
+const u16 P_BMAN   = 3;
+const u16 P_BKING  = 4;
+
+const u16 SIDE_RED   = 0;               // Human (bottom, moves row - 1)
+const u16 SIDE_BLACK = 1;               // AI / P2 (top, moves row + 1)
+
+const u16 MAX_MOVES  = 48;
+const u16 MAX_PLY    = 4;               // Ply 0..3 explicit alpha-beta stack (depth 3)
+
+u16 brd[64];
+u16 cur_r      = 5;
+u16 cur_c      = 2;
+u16 sel_sq     = 0xFFFF;                // Selected source square (0xFFFF = none)
+u16 chain_sq   = 0xFFFF;                // Forced multi-jump piece square (0xFFFF = none)
+u16 turn_side  = 0;                     // 0=Red, 1=Black
+u16 ai_enabled = 1;                     // 1=Black is AI, 0=2-player hotseat
+u16 winner     = 0xFFFF;                // 0=Red won, 1=Black won, 0xFFFF=ongoing
+u16 move_num   = 1;
+u16 last_from  = 0xFFFF;
+u16 last_to    = 0xFFFF;
+
+// Current-position legal move list (for UI + validation)
+u16 ui_mv_cnt = 0;
+u16 ui_mv_from[MAX_MOVES];
+u16 ui_mv_to[MAX_MOVES];
+u16 ui_mv_cap[MAX_MOVES];               // 0xFFFF if non-capture, else captured square
+
+// Explicit non-recursive alpha-beta search stack (zero ACT4 recursion issues!)
+u16 ab_brd[MAX_PLY * 64];
+u16 ab_mv_cnt[MAX_PLY];
+u16 ab_mv_idx[MAX_PLY];
+u16 ab_mv_from[MAX_PLY * MAX_MOVES];
+u16 ab_mv_to[MAX_PLY * MAX_MOVES];
+u16 ab_mv_cap[MAX_PLY * MAX_MOVES];
+u16 ab_alpha[MAX_PLY];
+u16 ab_beta[MAX_PLY];
+u16 ab_best[MAX_PLY];
+u16 ab_side[MAX_PLY];
+u16 ab_best_idx = 0;
+
+u16 is_side_piece(u16 p, u16 side) {
+    if (side == SIDE_RED) {
+        if (p == P_RMAN || p == P_RKING) { return 1; }
+    } else {
+        if (p == P_BMAN || p == P_BKING) { return 1; }
+    }
+    return 0;
+}
+
+u16 is_king(u16 p) {
+    if (p == P_RKING || p == P_BKING) { return 1; }
+    return 0;
+}
+
+u16 i16_gt(u16 a, u16 b) {
+    if ((a ^ 0x8000) > (b ^ 0x8000)) { return 1; }
+    return 0;
+}
+
+u16 i16_lt(u16 a, u16 b) {
+    if ((a ^ 0x8000) < (b ^ 0x8000)) { return 1; }
+    return 0;
+}
+
+void copy_board(u16 *dst, u16 *src) {
+    u16 i = 0;
+    while (i < 64) {
+        dst[i] = src[i];
+        i++;
+    }
+}
+
+// Generate all legal moves for `side` on `b` (enforcing mandatory capture & optional `only_sq`).
+// Writes into (out_from, out_to, out_cap) and returns move count.
+u16 gen_moves(u16 *b, u16 side, u16 only_sq, u16 *out_from, u16 *out_to, u16 *out_cap) {
+    u16 sq      = 0;
+    u16 p       = 0;
+    u16 r       = 0;
+    u16 c       = 0;
+    u16 d       = 0;
+    u16 dr      = 0;
+    u16 dc      = 0;
+    u16 mr      = 0;
+    u16 mc      = 0;
+    u16 tr      = 0;
+    u16 tc      = 0;
+    u16 mid_sq  = 0;
+    u16 dst_sq  = 0;
+    u16 opp     = side ^ 1;
+    u16 cnt     = 0;
+    u16 has_cap = 0;
+    u16 can_up  = 0;
+    u16 can_dn  = 0;
+
+    // Pass 1: Check captures (mandatory if any exist!)
+    sq = 0;
+    while (sq < 64) {
+        if (only_sq != 0xFFFF && sq != only_sq) {
+            sq++;
+            continue;
+        }
+        p = b[sq];
+        if (is_side_piece(p, side) == 0) {
+            sq++;
+            continue;
+        }
+        r = sq >> 3;
+        c = sq & 7;
+        can_up = 0;
+        can_dn = 0;
+        if (side == SIDE_RED || is_king(p) != 0) { can_up = 1; }
+        if (side == SIDE_BLACK || is_king(p) != 0) { can_dn = 1; }
+
+        d = 0;
+        while (d < 4) {
+            if (d < 2 && can_up == 0) { d++; continue; }
+            if (d >= 2 && can_dn == 0) { d++; continue; }
+            // d: 0=(-1,-1), 1=(-1,+1), 2=(+1,-1), 3=(+1,+1)
+            if (d < 2) {
+                if (r < 2) { d++; continue; }
+                mr = r - 1;
+                tr = r - 2;
+            } else {
+                if (r > 5) { d++; continue; }
+                mr = r + 1;
+                tr = r + 2;
+            }
+            if ((d & 1) == 0) {
+                if (c < 2) { d++; continue; }
+                mc = c - 1;
+                tc = c - 2;
+            } else {
+                if (c > 5) { d++; continue; }
+                mc = c + 1;
+                tc = c + 2;
+            }
+            mid_sq = (mr << 3) | mc;
+            dst_sq = (tr << 3) | tc;
+            if (is_side_piece(b[mid_sq], opp) != 0 && b[dst_sq] == P_EMPTY) {
+                if (cnt < MAX_MOVES) {
+                    out_from[cnt] = sq;
+                    out_to[cnt]   = dst_sq;
+                    out_cap[cnt]  = mid_sq;
+                    cnt++;
+                }
+                has_cap = 1;
+            }
+            d++;
+        }
+        sq++;
+    }
+
+    if (has_cap != 0 || only_sq != 0xFFFF) {
+        return cnt;
+    }
+
+    // Pass 2: Quiet single-step diagonal moves
+    sq = 0;
+    while (sq < 64) {
+        p = b[sq];
+        if (is_side_piece(p, side) == 0) {
+            sq++;
+            continue;
+        }
+        r = sq >> 3;
+        c = sq & 7;
+        can_up = 0;
+        can_dn = 0;
+        if (side == SIDE_RED || is_king(p) != 0) { can_up = 1; }
+        if (side == SIDE_BLACK || is_king(p) != 0) { can_dn = 1; }
+
+        d = 0;
+        while (d < 4) {
+            if (d < 2 && can_up == 0) { d++; continue; }
+            if (d >= 2 && can_dn == 0) { d++; continue; }
+            if (d < 2) {
+                if (r == 0) { d++; continue; }
+                tr = r - 1;
+            } else {
+                if (r == 7) { d++; continue; }
+                tr = r + 1;
+            }
+            if ((d & 1) == 0) {
+                if (c == 0) { d++; continue; }
+                tc = c - 1;
+            } else {
+                if (c == 7) { d++; continue; }
+                tc = c + 1;
+            }
+            dst_sq = (tr << 3) | tc;
+            if (b[dst_sq] == P_EMPTY && cnt < MAX_MOVES) {
+                out_from[cnt] = sq;
+                out_to[cnt]   = dst_sq;
+                out_cap[cnt]  = 0xFFFF;
+                cnt++;
+            }
+            d++;
+        }
+        sq++;
+    }
+    return cnt;
+}
+
+// Apply move on `b`. Returns 1 if piece was just promoted to king, else 0.
+u16 apply_move_board(u16 *b, u16 from_sq, u16 to_sq, u16 cap_sq) {
+    u16 p    = b[from_sq];
+    u16 tr   = to_sq >> 3;
+    u16 prom = 0;
+
+    b[from_sq] = P_EMPTY;
+    if (cap_sq != 0xFFFF) {
+        b[cap_sq] = P_EMPTY;
+    }
+    if (p == P_RMAN && tr == 0) {
+        p = P_RKING;
+        prom = 1;
+    } else if (p == P_BMAN && tr == 7) {
+        p = P_BKING;
+        prom = 1;
+    }
+    b[to_sq] = p;
+    return prom;
+}
+
+// Evaluate board from Black (AI) perspective (positive = good for Black).
+u16 eval_board(u16 *b) {
+    u16 sq = 0;
+    u16 p  = 0;
+    u16 r  = 0;
+    u16 c  = 0;
+    u16 sc = 0;
+    u16 v  = 0;
+
+    while (sq < 64) {
+        p = b[sq];
+        if (p != P_EMPTY) {
+            r = sq >> 3;
+            c = sq & 7;
+            if (p == P_BMAN) {
+                v = 100 + (r << 2);
+                if (r == 0) { v = v + 8; }
+                if (r >= 2 && r <= 5 && c >= 2 && c <= 5) { v = v + 6; }
+                sc = sc + v;
+            } else if (p == P_BKING) {
+                v = 185;
+                if (r >= 2 && r <= 5 && c >= 2 && c <= 5) { v = v + 10; }
+                sc = sc + v;
+            } else if (p == P_RMAN) {
+                v = 100 + ((7 - r) << 2);
+                if (r == 7) { v = v + 8; }
+                if (r >= 2 && r <= 5 && c >= 2 && c <= 5) { v = v + 6; }
+                sc = sc - v;
+            } else if (p == P_RKING) {
+                v = 185;
+                if (r >= 2 && r <= 5 && c >= 2 && c <= 5) { v = v + 10; }
+                sc = sc - v;
+            }
+        }
+        sq++;
+    }
+    return sc;
+}
+
+// Iterative explicit-stack Alpha-Beta Minimax (depth 3) for Black AI.
+// Populates `ab_best_idx` (index into `ui_mv_*` for current position).
+void ai_choose_move(void) {
+    u16 ply     = 0;
+    u16 max_d   = 3;
+    u16 idx     = 0;
+    u16 base    = 0;
+    u16 nbase   = 0;
+    u16 score   = 0;
+    u16 child_s = 0;
+    u16 p_side  = 0;
+
+    ab_best_idx = 0;
+    if (ui_mv_cnt <= 1) {
+        return;
+    }
+
+    // Seed ply 0 from current board & legal move list
+    copy_board(&ab_brd[0], brd);
+    ab_side[0]  = SIDE_BLACK;
+    ab_alpha[0] = 0x9000;                   // -28672
+    ab_beta[0]  = 0x7000;                   // +28672
+    ab_best[0]  = 0x9000;
+    ab_mv_cnt[0] = ui_mv_cnt;
+    ab_mv_idx[0] = 0;
+    idx = 0;
+    while (idx < ui_mv_cnt) {
+        ab_mv_from[idx] = ui_mv_from[idx];
+        ab_mv_to[idx]   = ui_mv_to[idx];
+        ab_mv_cap[idx]  = ui_mv_cap[idx];
+        idx++;
+    }
+
+    while (true) {
+        idx = ab_mv_idx[ply];
+        if (idx >= ab_mv_cnt[ply]) {
+            // Finished all children at `ply` -> back up `ab_best[ply]` to `ply - 1`
+            if (ply == 0) {
+                return;
+            }
+            score = ab_best[ply];
+            ply--;
+            p_side = ab_side[ply];
+            if (p_side == SIDE_BLACK) {     // Maximizer
+                if (i16_gt(score, ab_best[ply]) != 0) {
+                    ab_best[ply] = score;
+                    if (ply == 0) {
+                        ab_best_idx = ab_mv_idx[0] - 1;
+                    }
+                }
+                if (i16_gt(ab_best[ply], ab_alpha[ply]) != 0) {
+                    ab_alpha[ply] = ab_best[ply];
+                }
+            } else {                        // Minimizer
+                if (i16_lt(score, ab_best[ply]) != 0) {
+                    ab_best[ply] = score;
+                }
+                if (i16_lt(ab_best[ply], ab_beta[ply]) != 0) {
+                    ab_beta[ply] = ab_best[ply];
+                }
+            }
+            // Alpha-beta cutoff
+            if (i16_lt(ab_alpha[ply], ab_beta[ply]) == 0) {
+                ab_mv_idx[ply] = ab_mv_cnt[ply];
+            }
+            continue;
+        }
+
+        // Advance to child move `idx` at `ply`
+        ab_mv_idx[ply] = idx + 1;
+        base = ply * MAX_MOVES;
+        copy_board(&ab_brd[(ply + 1) * 64], &ab_brd[ply * 64]);
+        apply_move_board(
+            &ab_brd[(ply + 1) * 64],
+            ab_mv_from[base + idx],
+            ab_mv_to[base + idx],
+            ab_mv_cap[base + idx]
+        );
+        child_s = ab_side[ply] ^ 1;
+
+        if ((ply + 1) >= max_d) {
+            // Leaf evaluation
+            score = eval_board(&ab_brd[(ply + 1) * 64]);
+            p_side = ab_side[ply];
+            if (p_side == SIDE_BLACK) {
+                if (i16_gt(score, ab_best[ply]) != 0) {
+                    ab_best[ply] = score;
+                    if (ply == 0) {
+                        ab_best_idx = idx;
+                    }
+                }
+                if (i16_gt(ab_best[ply], ab_alpha[ply]) != 0) {
+                    ab_alpha[ply] = ab_best[ply];
+                }
+            } else {
+                if (i16_lt(score, ab_best[ply]) != 0) {
+                    ab_best[ply] = score;
+                }
+                if (i16_lt(ab_best[ply], ab_beta[ply]) != 0) {
+                    ab_beta[ply] = ab_best[ply];
+                }
+            }
+            if (i16_lt(ab_alpha[ply], ab_beta[ply]) == 0) {
+                ab_mv_idx[ply] = ab_mv_cnt[ply];
+            }
+        } else {
+            // Push child node onto search stack
+            ply++;
+            nbase = ply * MAX_MOVES;
+            ab_side[ply]  = child_s;
+            ab_alpha[ply] = ab_alpha[ply - 1];
+            ab_beta[ply]  = ab_beta[ply - 1];
+            if (child_s == SIDE_BLACK) {
+                ab_best[ply] = 0x9000;
+            } else {
+                ab_best[ply] = 0x7000;
+            }
+            ab_mv_idx[ply] = 0;
+            ab_mv_cnt[ply] = gen_moves(
+                &ab_brd[ply * 64],
+                child_s,
+                0xFFFF,
+                &ab_mv_from[nbase],
+                &ab_mv_to[nbase],
+                &ab_mv_cap[nbase]
+            );
+            if (ab_mv_cnt[ply] == 0) {
+                // No legal moves -> losing terminal state for `child_s`
+                if (child_s == SIDE_BLACK) {
+                    ab_best[ply] = 0xB000 + ply;    // -20480 + ply
+                } else {
+                    ab_best[ply] = 0x5000 - ply;    // +20480 - ply
+                }
+            }
+        }
+    }
+}
+
+void refresh_ui_moves(void) {
+    ui_mv_cnt = gen_moves(brd, turn_side, chain_sq, ui_mv_from, ui_mv_to, ui_mv_cap);
+    if (ui_mv_cnt == 0) {
+        winner = turn_side ^ 1;
+    }
+}
+
+void reset_game(void) {
+    u16 r = 0;
+    u16 c = 0;
+    u16 sq = 0;
+
+    while (sq < 64) {
+        brd[sq] = P_EMPTY;
+        sq++;
+    }
+    while (r < 8) {
+        c = 0;
+        while (c < 8) {
+            if (((r + c) & 1) == 1) {
+                sq = (r << 3) | c;
+                if (r < 3) {
+                    brd[sq] = P_BMAN;
+                } else if (r > 4) {
+                    brd[sq] = P_RMAN;
+                }
+            }
+            c++;
+        }
+        r++;
+    }
+    cur_r     = 5;
+    cur_c     = 2;
+    sel_sq    = 0xFFFF;
+    chain_sq  = 0xFFFF;
+    turn_side = SIDE_RED;
+    winner    = 0xFFFF;
+    move_num  = 1;
+    last_from = 0xFFFF;
+    last_to   = 0xFFFF;
+    refresh_ui_moves();
+}
+
+u16 is_legal_dest(u16 sq) {
+    u16 i = 0;
+    if (sel_sq == 0xFFFF) {
+        return 0;
+    }
+    while (i < ui_mv_cnt) {
+        if (ui_mv_from[i] == sel_sq && ui_mv_to[i] == sq) {
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+u16 is_legal_src(u16 sq) {
+    u16 i = 0;
+    while (i < ui_mv_cnt) {
+        if (ui_mv_from[i] == sq) {
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+void put_sq_name(u16 sq) {
+    u16 r = sq >> 3;
+    u16 c = sq & 7;
+    sys_putc(97 + c);                       // 'a'..'h'
+    sys_putc(56 - r);                       // '8'..'1'
+}
+
+void draw_board(void) {
+    u16 r      = 0;
+    u16 c      = 0;
+    u16 sq     = 0;
+    u16 p      = 0;
+    u16 bg     = 0;
+    u16 fg     = 0;
+    u16 r_cnt  = 0;
+    u16 b_cnt  = 0;
+
+    sq = 0;
+    while (sq < 64) {
+        if (brd[sq] == P_RMAN || brd[sq] == P_RKING) { r_cnt++; }
+        if (brd[sq] == P_BMAN || brd[sq] == P_BKING) { b_cnt++; }
+        sq++;
+    }
+
+    term_goto(1, 1);
+    term_bold();
+    term_fg(TERM_BRIGHT_YELLOW);
+    sys_puts("  === CHECKERS for MicroRISC4 ===");
+    term_reset();
+    sys_puts("  [");
+    if (ai_enabled != 0) {
+        sys_puts("1P vs AI");
+    } else {
+        sys_puts("2P Hotseat");
+    }
+    sys_puts("]");
+    term_clear_eol();
+    sys_puts("\r\n");
+
+    sys_puts("  Red(r/R): ");
+    term_put_dec(r_cnt);
+    sys_puts("   Black(b/B): ");
+    term_put_dec(b_cnt);
+    sys_puts("   Move: ");
+    term_put_dec(move_num);
+    if (last_from != 0xFFFF) {
+        sys_puts("   Last: ");
+        put_sq_name(last_from);
+        sys_puts("->");
+        put_sq_name(last_to);
+    }
+    term_clear_eol();
+    sys_puts("\r\n\r\n");
+
+    sys_puts("     a  b  c  d  e  f  g  h\r\n");
+    while (r < 8) {
+        sys_puts("  ");
+        sys_putc(56 - r);
+        sys_puts(" ");
+        c = 0;
+        while (c < 8) {
+            sq = (r << 3) | c;
+            p  = brd[sq];
+            if (((r + c) & 1) == 0) {
+                bg = TERM_WHITE;
+            } else {
+                bg = TERM_BLACK;
+            }
+            if (sq == sel_sq) {
+                bg = TERM_YELLOW;
+            } else if (is_legal_dest(sq) != 0) {
+                bg = TERM_GREEN;
+            }
+            if (r == cur_r && c == cur_c) {
+                bg = TERM_CYAN;
+            }
+
+            if (p == P_RMAN || p == P_RKING) {
+                fg = TERM_BRIGHT_RED;
+            } else if (p == P_BMAN || p == P_BKING) {
+                fg = TERM_BRIGHT_WHITE;
+            } else {
+                fg = TERM_BRIGHT_BLACK;
+            }
+
+            term_color(fg, bg);
+            if (p == P_RKING || p == P_BKING) {
+                term_bold();
+            }
+            if (p == P_RMAN) {
+                sys_puts(" r ");
+            } else if (p == P_RKING) {
+                sys_puts(" R ");
+            } else if (p == P_BMAN) {
+                sys_puts(" b ");
+            } else if (p == P_BKING) {
+                sys_puts(" B ");
+            } else if (is_legal_dest(sq) != 0) {
+                sys_puts(" * ");
+            } else {
+                sys_puts("   ");
+            }
+            term_reset();
+            c++;
+        }
+        sys_puts(" ");
+        sys_putc(56 - r);
+        sys_puts("\r\n");
+        r++;
+    }
+    sys_puts("     a  b  c  d  e  f  g  h\r\n\r\n  ");
+
+    if (winner == SIDE_RED) {
+        term_bold();
+        term_fg(TERM_BRIGHT_GREEN);
+        sys_puts("RED WINS! Press 'r' for new game or 'q' to quit.");
+        term_reset();
+    } else if (winner == SIDE_BLACK) {
+        term_bold();
+        term_fg(TERM_BRIGHT_RED);
+        sys_puts("BLACK WINS! Press 'r' for new game or 'q' to quit.");
+        term_reset();
+    } else {
+        if (turn_side == SIDE_RED) {
+            term_fg(TERM_BRIGHT_RED);
+            sys_puts("Red's turn");
+        } else {
+            term_fg(TERM_BRIGHT_WHITE);
+            sys_puts("Black's turn");
+        }
+        term_reset();
+        if (chain_sq != 0xFFFF) {
+            sys_puts(" (MULTI-JUMP REQUIRED!)");
+        } else if (ui_mv_cnt > 0 && ui_mv_cap[0] != 0xFFFF) {
+            sys_puts(" (Capture mandatory)");
+        }
+    }
+    term_clear_eol();
+    sys_puts("\r\n  WASD/Arrows=Cursor  Enter/Space=Select/Move  m=1P/2P  r=Reset  q=Quit");
+    term_clear_eol();
+    sys_puts("\r\n");
+}
+
+// Execute move index `mv_i` from `ui_mv_*`. Handles multi-jump chains & turn switch.
+void execute_ui_move(u16 mv_i) {
+    u16 fsq  = ui_mv_from[mv_i];
+    u16 tsq  = ui_mv_to[mv_i];
+    u16 csq  = ui_mv_cap[mv_i];
+    u16 prom = 0;
+
+    prom = apply_move_board(brd, fsq, tsq, csq);
+    last_from = fsq;
+    last_to   = tsq;
+    sel_sq    = 0xFFFF;
+
+    // Check for mandatory multi-jump continuation (if captured and not newly crowned)
+    if (csq != 0xFFFF && prom == 0) {
+        chain_sq = tsq;
+        ui_mv_cnt = gen_moves(brd, turn_side, chain_sq, ui_mv_from, ui_mv_to, ui_mv_cap);
+        if (ui_mv_cnt > 0) {
+            sel_sq = tsq;
+            cur_r  = tsq >> 3;
+            cur_c  = tsq & 7;
+            return;
+        }
+    }
+
+    chain_sq = 0xFFFF;
+    if (turn_side == SIDE_BLACK) {
+        move_num++;
+    }
+    turn_side = turn_side ^ 1;
+    refresh_ui_moves();
+}
+
+void run_ai_turn(void) {
+    while (winner == 0xFFFF && turn_side == SIDE_BLACK && ai_enabled != 0) {
+        ai_choose_move();
+        execute_ui_move(ab_best_idx);
+    }
+}
+
+void main(void) {
+    u16 key = 0;
+    u16 sq  = 0;
+    u16 i   = 0;
+
+    term_clear();
+    term_cursor_hide();
+    reset_game();
+    draw_board();
+
+    while (true) {
+        key = term_get_key();
+        if (key == 113 || key == 81 || key == 3) {      // q / Q / Ctrl-C
+            break;
+        }
+        if (key == 114 || key == 82) {                  // r / R -> reset
+            reset_game();
+            draw_board();
+            continue;
+        }
+        if (key == 109 || key == 77) {                  // m / M -> toggle 1P/2P
+            ai_enabled = ai_enabled ^ 1;
+            if (ai_enabled != 0 && turn_side == SIDE_BLACK && winner == 0xFFFF) {
+                run_ai_turn();
+            }
+            draw_board();
+            continue;
+        }
+        if (winner != 0xFFFF) {
+            continue;
+        }
+
+        if (key == KEY_UP || key == 119 || key == 87) {
+            if (cur_r > 0) { cur_r--; draw_board(); }
+        } else if (key == KEY_DOWN || key == 115 || key == 83) {
+            if (cur_r < 7) { cur_r++; draw_board(); }
+        } else if (key == KEY_LEFT || key == 97 || key == 65) {
+            if (cur_c > 0) { cur_c--; draw_board(); }
+        } else if (key == KEY_RIGHT || key == 100 || key == 68) {
+            if (cur_c < 7) { cur_c++; draw_board(); }
+        } else if (key == KEY_ESC) {
+            if (chain_sq == 0xFFFF && sel_sq != 0xFFFF) {
+                sel_sq = 0xFFFF;
+                draw_board();
+            }
+        } else if (key == KEY_ENTER || key == 10 || key == 32) {
+            sq = (cur_r << 3) | cur_c;
+            if (sel_sq != 0xFFFF) {
+                // Try matching legal move (sel_sq -> sq)
+                i = 0;
+                while (i < ui_mv_cnt) {
+                    if (ui_mv_from[i] == sel_sq && ui_mv_to[i] == sq) {
+                        execute_ui_move(i);
+                        if (ai_enabled != 0 && turn_side == SIDE_BLACK && winner == 0xFFFF) {
+                            draw_board();
+                            run_ai_turn();
+                        }
+                        draw_board();
+                        break;
+                    }
+                    i++;
+                }
+                if (i == ui_mv_cnt && chain_sq == 0xFFFF) {
+                    // Clicking another own legal piece switches selection
+                    if (is_legal_src(sq) != 0) {
+                        sel_sq = sq;
+                    } else {
+                        sel_sq = 0xFFFF;
+                    }
+                    draw_board();
+                }
+            } else {
+                if (is_legal_src(sq) != 0) {
+                    sel_sq = sq;
+                    draw_board();
+                }
+            }
+        }
+    }
+
+    term_reset();
+    term_cursor_show();
+    term_goto(18, 1);
+    sys_puts("\r\n");
+    sys_exit(0);
+}

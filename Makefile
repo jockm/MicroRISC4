@@ -1947,7 +1947,7 @@ OS_BIN_NAMES := os_main os_main_thin
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
-OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot mbuild roff man
+OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot mbuild roff man g2048 checkers rogue
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
@@ -2006,6 +2006,9 @@ $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB
 	cp $(MBUILD_PRG) $(SD_SRC_DIR)/BIN/MBUILD.PRG
 	cp $(ROFF_PRG) $(SD_SRC_DIR)/BIN/ROFF.PRG
 	cp $(MAN_PRG) $(SD_SRC_DIR)/BIN/MAN.PRG
+	cp $(G2048_PRG) $(SD_SRC_DIR)/BIN/G2048.PRG
+	cp $(CHECKERS_PRG) $(SD_SRC_DIR)/BIN/CHECKERS.PRG
+	cp $(ROGUE_PRG) $(SD_SRC_DIR)/BIN/ROGUE.PRG
 
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)

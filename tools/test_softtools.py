@@ -38,6 +38,9 @@ def install_u1_bins(bin_dir: Path) -> None:
         "MBUILD",
         "ROFF",
         "MAN",
+        "G2048",
+        "CHECKERS",
+        "ROGUE",
     ):
         src = OS_BUILD / f"{name.lower()}.prg"
         assert src.exists(), f"Missing built binary: {src}"
@@ -507,6 +510,94 @@ def test_u2_mbuild_incremental(sd_image: Path) -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test U.3: Classic Terminal Games (G2048, CHECKERS w/ Alpha-Beta AI, ROGUE)
+# ------------------------------------------------------------------------------
+def test_u3_games() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        install_u1_bins(root / "BIN")
+        (root / "WORK").mkdir()
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=2)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # 1. G2048: launch with deterministic seed, slide, restart, quit
+            h.clear_output()
+            h.send_keys("! G2048 1234\r")
+            g1 = h.step_until("q = Quit", max_steps=16_000_000)
+            assert "=== 2048 for MicroRISC4 ===" in g1
+            assert "Moves: 0" in g1
+
+            h.clear_output()
+            h.send_keys("a")
+            g2 = h.step_until("q = Quit", max_steps=8_000_000)
+            if "Moves: 0" in g2:
+                h.clear_output()
+                h.send_keys("s")
+                g2 = h.step_until("q = Quit", max_steps=8_000_000)
+            assert "Moves: 1" in g2, f"G2048 did not register move:\n{g2}"
+
+            h.clear_output()
+            h.send_keys("r")
+            g3 = h.step_until("q = Quit", max_steps=8_000_000)
+            assert "Moves: 0" in g3 and "Score: " in g3
+
+            h.clear_output()
+            h.send_keys("q")
+            h.step_until("mr4:/WORK> ", max_steps=8_000_000)
+
+            # 2. CHECKERS: launch, select c3 (default cursor!), move to d4 -> AI responds!
+            h.clear_output()
+            h.send_keys("! CHECKERS\r")
+            c1 = h.step_until("Red's turn", max_steps=20_000_000)
+            assert "=== CHECKERS for MicroRISC4 ===" in c1
+            assert "Red(r/R): 12" in c1 and "Black(b/B): 12" in c1
+
+            # Default cursor is at (r=5, c=2) = c3 (a Red man with legal moves b4 & d4)
+            h.clear_output()
+            h.send_keys(" ")                # Select c3
+            h.step_until(" * ", max_steps=8_000_000)
+            h.clear_output()
+            h.send_keys("wd ")              # Move cursor up-right to d4 and commit move!
+            # Alpha-Beta depth-3 AI thinks and plays Black's reply -> Move increments to 2!
+            c2 = h.step_until("Move: 2", max_steps=30_000_000)
+            assert "Last: " in c2, f"Checkers AI did not reply:\n{c2}"
+
+            h.clear_output()
+            h.send_keys("q")
+            h.step_until("mr4:/WORK> ", max_steps=8_000_000)
+
+            # 3. ROGUE: launch with deterministic seed, move & wait, quit
+            h.clear_output()
+            h.send_keys("! ROGUE 42\r")
+            r1 = h.step_until("q=Quit", max_steps=20_000_000)
+            assert "=== ROGUE for MicroRISC4 ===" in r1
+            assert "Flr:1" in r1 and "HP:" in r1 and "@" in r1
+
+            h.clear_output()
+            h.send_keys(".")
+            r2 = h.step_until("q=Quit", max_steps=16_000_000)
+            assert "You wait cautiously" in r2 and "@" in r2
+
+            h.clear_output()
+            h.send_keys("d")
+            h.step_until("q=Quit", max_steps=16_000_000)
+
+            h.clear_output()
+            h.send_keys("q")
+            h.step_until("mr4:/WORK> ", max_steps=12_000_000)
+
+            assert_no_pipe_leaks(h)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS Track U Software Tools regression suite")
     ap.add_argument(
@@ -529,6 +620,7 @@ def main() -> int:
         ("u1_reboot_kills_workers", test_u1_reboot_kills_workers),
         ("u2_roff_and_man", test_u2_roff_and_man),
         ("u2_mbuild_incremental", lambda: test_u2_mbuild_incremental(sd_img)),
+        ("u3_games", test_u3_games),
     ]
     if args.filter:
         tests = [(n, fn) for (n, fn) in tests if args.filter in n]

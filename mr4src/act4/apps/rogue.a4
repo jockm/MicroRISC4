@@ -1,0 +1,678 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/rogue.a4
+// Procedural Rogue-Lite Dungeon Crawler with Fog-of-War, Loot & Monsters
+// Usage: ! ROGUE [seed]  (WASD/Arrows=Move/Attack, .=Wait, >/Enter=Stairs, r=Reset, q=Quit)
+// ==============================================================================
+
+import "sys.a4";
+import "term.a4";
+
+const u16 MAP_W      = 48;
+const u16 MAP_H      = 16;
+const u16 MAP_CELLS  = MAP_W * MAP_H;   // 768 cells
+
+const u16 T_WALL     = 0;
+const u16 T_FLOOR    = 1;
+const u16 T_STAIRS   = 2;
+const u16 T_GOLD     = 3;
+const u16 T_POTION   = 4;
+const u16 T_WEAPON   = 5;
+
+const u16 MAX_ROOMS  = 6;
+const u16 MAX_MON    = 8;
+
+u16 map_tile[MAP_CELLS];
+u16 map_vis[MAP_CELLS];                 // 0=unseen, 1=explored, 2=visible
+
+u16 rm_x[MAX_ROOMS];
+u16 rm_y[MAX_ROOMS];
+u16 rm_w[MAX_ROOMS];
+u16 rm_h[MAX_ROOMS];
+u16 rm_cnt = 0;
+
+u16 mon_alive[MAX_MON];
+u16 mon_x[MAX_MON];
+u16 mon_y[MAX_MON];
+u16 mon_hp[MAX_MON];
+u16 mon_atk[MAX_MON];
+u16 mon_kind[MAX_MON];                  // 0=Slime(s), 1=Goblin(g), 2=Orc(O), 3=Dragon(D)
+u16 mon_cnt = 0;
+
+u16 pl_x     = 2;
+u16 pl_y     = 2;
+u16 pl_hp    = 24;
+u16 pl_maxhp = 24;
+u16 pl_atk   = 4;
+u16 pl_gold  = 0;
+u16 pl_kills = 0;
+u16 pl_floor = 1;
+u16 pl_dead  = 0;
+
+u16 rng_state = 0x5EED;
+u16 arg_buf[16];
+u16 msg_buf[36];                        // 72-byte status message
+u16 row_buf[24];                        // 48-byte batched output buffer (cuts syscalls ~20x)
+u16 row_len = 0;
+
+void rg_flush(void) {
+    if (row_len == 0) {
+        return;
+    }
+    setbyte(row_buf, row_len, 0);
+    sys_puts(row_buf);
+    row_len = 0;
+}
+
+void rg_putc(u16 ch) {
+    if (row_len >= 30) {
+        rg_flush();
+    }
+    setbyte(row_buf, row_len, ch);
+    row_len++;
+}
+
+void rg_color_ch(u16 fg, u16 bold, u16 ch) {
+    rg_flush();
+    if (bold != 0) {
+        term_bold();
+    }
+    term_fg(fg);
+    sys_putc(ch);
+    term_reset();
+}
+
+u16 rng_next(void) {
+    u16 x = rng_state;
+    x = x ^ (x << 7);
+    x = x ^ (x >> 9);
+    x = x ^ (x << 8);
+    if (x == 0) {
+        x = 0xCAFE;
+    }
+    rng_state = x;
+    return x;
+}
+
+u16 cell_idx(u16 x, u16 y) {
+    return (y * MAP_W) + x;
+}
+
+u16 abs_diff(u16 a, u16 b) {
+    if (a >= b) { return a - b; }
+    return b - a;
+}
+
+void set_msg(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < 70) {
+        ch = getbyte(s, i);
+        setbyte(msg_buf, i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(msg_buf, i, 0);
+}
+
+void carve_h_tunnel(u16 x1, u16 x2, u16 y) {
+    u16 a = x1;
+    u16 b = x2;
+    u16 t = 0;
+    if (a > b) { t = a; a = b; b = t; }
+    while (a <= b) {
+        if (a > 0 && a < (MAP_W - 1) && y > 0 && y < (MAP_H - 1)) {
+            if (map_tile[cell_idx(a, y)] == T_WALL) {
+                map_tile[cell_idx(a, y)] = T_FLOOR;
+            }
+        }
+        a++;
+    }
+}
+
+void carve_v_tunnel(u16 y1, u16 y2, u16 x) {
+    u16 a = y1;
+    u16 b = y2;
+    u16 t = 0;
+    if (a > b) { t = a; a = b; b = t; }
+    while (a <= b) {
+        if (x > 0 && x < (MAP_W - 1) && a > 0 && a < (MAP_H - 1)) {
+            if (map_tile[cell_idx(x, a)] == T_WALL) {
+                map_tile[cell_idx(x, a)] = T_FLOOR;
+            }
+        }
+        a++;
+    }
+}
+
+u16 monster_at(u16 x, u16 y) {
+    u16 i = 0;
+    while (i < mon_cnt) {
+        if (mon_alive[i] != 0 && mon_x[i] == x && mon_y[i] == y) {
+            return i;
+        }
+        i++;
+    }
+    return 0xFFFF;
+}
+
+void update_fov(void) {
+    u16 i  = 0;
+    u16 x  = 0;
+    u16 y  = 0;
+    u16 dx = 0;
+    u16 dy = 0;
+
+    // Demote previously visible cells to explored (1)
+    while (i < MAP_CELLS) {
+        if (map_vis[i] == 2) {
+            map_vis[i] = 1;
+        }
+        i++;
+    }
+
+    // Light radius 5 around player
+    y = 0;
+    while (y < MAP_H) {
+        dy = abs_diff(y, pl_y);
+        if (dy <= 5) {
+            x = 0;
+            while (x < MAP_W) {
+                dx = abs_diff(x, pl_x);
+                if (dx <= 6 && (dx + dy) <= 8) {
+                    map_vis[cell_idx(x, y)] = 2;
+                }
+                x++;
+            }
+        }
+        y++;
+    }
+
+    // Also illuminate the full room the player is standing in
+    i = 0;
+    while (i < rm_cnt) {
+        if (pl_x >= rm_x[i] && pl_x < (rm_x[i] + rm_w[i]) &&
+            pl_y >= rm_y[i] && pl_y < (rm_y[i] + rm_h[i])) {
+            y = rm_y[i] - 1;
+            while (y <= (rm_y[i] + rm_h[i])) {
+                x = rm_x[i] - 1;
+                while (x <= (rm_x[i] + rm_w[i])) {
+                    if (x < MAP_W && y < MAP_H) {
+                        map_vis[cell_idx(x, y)] = 2;
+                    }
+                    x++;
+                }
+                y++;
+            }
+        }
+        i++;
+    }
+}
+
+void generate_floor(void) {
+    u16 i       = 0;
+    u16 attempt = 0;
+    u16 rx      = 0;
+    u16 ry      = 0;
+    u16 rw      = 0;
+    u16 rh      = 0;
+    u16 overlap = 0;
+    u16 x       = 0;
+    u16 y       = 0;
+    u16 cx1     = 0;
+    u16 cy1     = 0;
+    u16 cx2     = 0;
+    u16 cy2     = 0;
+    u16 kind    = 0;
+
+    i = 0;
+    while (i < MAP_CELLS) {
+        map_tile[i] = T_WALL;
+        map_vis[i]  = 0;
+        i++;
+    }
+    rm_cnt  = 0;
+    mon_cnt = 0;
+
+    // Place up to MAX_ROOMS non-overlapping rooms
+    while (attempt < 40 && rm_cnt < MAX_ROOMS) {
+        rw = 5 + (rng_next() % 6);          // 5..10
+        rh = 3 + (rng_next() % 4);          // 3..6
+        rx = 1 + (rng_next() % (MAP_W - rw - 2));
+        ry = 1 + (rng_next() % (MAP_H - rh - 2));
+
+        overlap = 0;
+        i = 0;
+        while (i < rm_cnt) {
+            if (rx <= (rm_x[i] + rm_w[i] + 1) && (rx + rw + 1) >= rm_x[i] &&
+                ry <= (rm_y[i] + rm_h[i] + 1) && (ry + rh + 1) >= rm_y[i]) {
+                overlap = 1;
+                break;
+            }
+            i++;
+        }
+        if (overlap == 0) {
+            rm_x[rm_cnt] = rx;
+            rm_y[rm_cnt] = ry;
+            rm_w[rm_cnt] = rw;
+            rm_h[rm_cnt] = rh;
+
+            // Carve room interior
+            y = ry;
+            while (y < (ry + rh)) {
+                x = rx;
+                while (x < (rx + rw)) {
+                    map_tile[cell_idx(x, y)] = T_FLOOR;
+                    x++;
+                }
+                y++;
+            }
+
+            // Connect to previous room via L-shaped corridor
+            if (rm_cnt > 0) {
+                cx1 = rm_x[rm_cnt - 1] + (rm_w[rm_cnt - 1] >> 1);
+                cy1 = rm_y[rm_cnt - 1] + (rm_h[rm_cnt - 1] >> 1);
+                cx2 = rx + (rw >> 1);
+                cy2 = ry + (rh >> 1);
+                if ((rng_next() & 1) == 0) {
+                    carve_h_tunnel(cx1, cx2, cy1);
+                    carve_v_tunnel(cy1, cy2, cx2);
+                } else {
+                    carve_v_tunnel(cy1, cy2, cx1);
+                    carve_h_tunnel(cx1, cx2, cy2);
+                }
+            }
+            rm_cnt++;
+        }
+        attempt++;
+    }
+
+    // Fallback room if RNG ever got unlucky
+    if (rm_cnt == 0) {
+        rm_x[0] = 2; rm_y[0] = 2; rm_w[0] = 10; rm_h[0] = 6;
+        rm_cnt = 1;
+        y = 2;
+        while (y < 8) {
+            x = 2;
+            while (x < 12) { map_tile[cell_idx(x, y)] = T_FLOOR; x++; }
+            y++;
+        }
+    }
+
+    // Player spawns in Room 0 center
+    pl_x = rm_x[0] + (rm_w[0] >> 1);
+    pl_y = rm_y[0] + (rm_h[0] >> 1);
+
+    // Stairs down in last room center
+    i = rm_cnt - 1;
+    x = rm_x[i] + (rm_w[i] >> 1);
+    y = rm_y[i] + (rm_h[i] >> 1);
+    if (x == pl_x && y == pl_y && x < (MAP_W - 2)) {
+        x++;
+    }
+    map_tile[cell_idx(x, y)] = T_STAIRS;
+
+    // Populate rooms 1..rm_cnt-1 with loot & monsters
+    i = 1;
+    while (i < rm_cnt) {
+        // Place gold or potion or weapon
+        x = rm_x[i] + (rng_next() % rm_w[i]);
+        y = rm_y[i] + (rng_next() % rm_h[i]);
+        if (map_tile[cell_idx(x, y)] == T_FLOOR && !(x == pl_x && y == pl_y)) {
+            kind = rng_next() % 10;
+            if (kind < 6) {
+                map_tile[cell_idx(x, y)] = T_GOLD;
+            } else if (kind < 9) {
+                map_tile[cell_idx(x, y)] = T_POTION;
+            } else {
+                map_tile[cell_idx(x, y)] = T_WEAPON;
+            }
+        }
+
+        // Spawn 1 monster per room (scaled with floor depth)
+        if (mon_cnt < MAX_MON) {
+            x = rm_x[i] + (rng_next() % rm_w[i]);
+            y = rm_y[i] + (rng_next() % rm_h[i]);
+            if (!(x == pl_x && y == pl_y) && monster_at(x, y) == 0xFFFF) {
+                kind = rng_next() % (pl_floor + 1);
+                if (kind > 3) { kind = 3; }
+                mon_alive[mon_cnt] = 1;
+                mon_x[mon_cnt]     = x;
+                mon_y[mon_cnt]     = y;
+                mon_kind[mon_cnt]  = kind;
+                mon_hp[mon_cnt]    = 5 + (kind * 4) + (pl_floor << 1);
+                mon_atk[mon_cnt]   = 2 + kind + (pl_floor >> 1);
+                mon_cnt++;
+            }
+        }
+        i++;
+    }
+
+    update_fov();
+}
+
+void reset_game(void) {
+    pl_hp    = 24;
+    pl_maxhp = 24;
+    pl_atk   = 4;
+    pl_gold  = 0;
+    pl_kills = 0;
+    pl_floor = 1;
+    pl_dead  = 0;
+    set_msg("Welcome to MicroRISC4 Rogue! Find gold ($), gear ()), and stairs (>).");
+    generate_floor();
+}
+
+void draw_screen(void) {
+    u16 y   = 0;
+    u16 x   = 0;
+    u16 idx = 0;
+    u16 vis = 0;
+    u16 t   = 0;
+    u16 mi  = 0;
+    u16 mk  = 0;
+
+    term_goto(1, 1);
+    term_bold();
+    term_fg(TERM_BRIGHT_YELLOW);
+    sys_puts("  === ROGUE for MicroRISC4 ===");
+    term_reset();
+    sys_puts("  Flr:");
+    term_put_dec(pl_floor);
+    sys_puts("  HP:");
+    if (pl_hp <= 6) { term_fg(TERM_BRIGHT_RED); } else { term_fg(TERM_BRIGHT_GREEN); }
+    term_put_dec(pl_hp);
+    sys_putc(47);
+    term_put_dec(pl_maxhp);
+    term_reset();
+    sys_puts("  ATK:");
+    term_put_dec(pl_atk);
+    sys_puts("  Gold:");
+    term_fg(TERM_BRIGHT_YELLOW);
+    term_put_dec(pl_gold);
+    term_reset();
+    sys_puts("  Kills:");
+    term_put_dec(pl_kills);
+    term_clear_eol();
+    sys_puts("\r\n");
+
+    while (y < MAP_H) {
+        rg_putc(32);
+        rg_putc(32);
+        x = 0;
+        while (x < MAP_W) {
+            idx = cell_idx(x, y);
+            vis = map_vis[idx];
+            if (x == pl_x && y == pl_y) {
+                rg_color_ch(TERM_BRIGHT_WHITE, 1, 64);      // '@'
+            } else if (vis == 0) {
+                rg_putc(32);
+            } else {
+                mi = 0xFFFF;
+                if (vis == 2) {
+                    mi = monster_at(x, y);
+                }
+                if (mi != 0xFFFF) {
+                    mk = mon_kind[mi];
+                    if (mk == 0) {
+                        rg_color_ch(TERM_BRIGHT_GREEN, 1, 115);   // 's' Slime
+                    } else if (mk == 1) {
+                        rg_color_ch(TERM_BRIGHT_RED, 1, 103);     // 'g' Goblin
+                    } else if (mk == 2) {
+                        rg_color_ch(TERM_RED, 1, 79);             // 'O' Orc
+                    } else {
+                        rg_color_ch(TERM_BRIGHT_MAGENTA, 1, 68);  // 'D' Dragon
+                    }
+                } else {
+                    t = map_tile[idx];
+                    if (vis == 1) {
+                        if (t == T_WALL) {
+                            rg_putc(35);            // '#' (dimmed via plain char)
+                        } else if (t == T_STAIRS) {
+                            rg_color_ch(TERM_CYAN, 0, 62);
+                        } else {
+                            rg_putc(46);            // '.'
+                        }
+                    } else {
+                        if (t == T_WALL) {
+                            rg_putc(35);            // '#'
+                        } else if (t == T_FLOOR) {
+                            rg_putc(46);            // '.'
+                        } else if (t == T_STAIRS) {
+                            rg_color_ch(TERM_BRIGHT_CYAN, 1, 62);
+                        } else if (t == T_GOLD) {
+                            rg_color_ch(TERM_BRIGHT_YELLOW, 1, 36);
+                        } else if (t == T_POTION) {
+                            rg_color_ch(TERM_BRIGHT_MAGENTA, 1, 33);
+                        } else {
+                            rg_color_ch(TERM_BRIGHT_CYAN, 1, 41);
+                        }
+                    }
+                }
+            }
+            x++;
+        }
+        rg_putc(13);
+        rg_putc(10);
+        rg_flush();
+        y++;
+    }
+
+    sys_puts("  ");
+    if (pl_dead != 0) {
+        term_bold();
+        term_fg(TERM_BRIGHT_RED);
+        sys_puts("YOU DIED! Press 'r' to restart or 'q' to quit.");
+        term_reset();
+    } else {
+        sys_puts(msg_buf);
+    }
+    term_clear_eol();
+    sys_puts("\r\n  WASD/Arrows=Move/Atk  .=Wait  >/Enter=Stairs  r=Restart  q=Quit");
+    term_clear_eol();
+    sys_puts("\r\n");
+}
+
+void step_monsters(void) {
+    u16 i  = 0;
+    u16 mx = 0;
+    u16 my = 0;
+    u16 nx = 0;
+    u16 ny = 0;
+    u16 dx = 0;
+    u16 dy = 0;
+    u16 dmg = 0;
+
+    while (i < mon_cnt && pl_dead == 0) {
+        if (mon_alive[i] == 0) {
+            i++;
+            continue;
+        }
+        mx = mon_x[i];
+        my = mon_y[i];
+        dx = abs_diff(mx, pl_x);
+        dy = abs_diff(my, pl_y);
+
+        if ((dx + dy) == 1) {
+            // Adjacent to player -> attack!
+            dmg = mon_atk[i];
+            if (dmg >= pl_hp) {
+                pl_hp   = 0;
+                pl_dead = 1;
+                set_msg("A monster strikes a fatal blow!");
+            } else {
+                pl_hp = pl_hp - dmg;
+                set_msg("Monster hits you!");
+            }
+            i++;
+            continue;
+        }
+
+        // Chase if within range 6
+        if ((dx + dy) <= 6) {
+            nx = mx;
+            ny = my;
+            if (dx >= dy) {
+                if (pl_x > mx) { nx = mx + 1; } else if (pl_x < mx) { nx = mx - 1; }
+            } else {
+                if (pl_y > my) { ny = my + 1; } else if (pl_y < my) { ny = my - 1; }
+            }
+            if (map_tile[cell_idx(nx, ny)] != T_WALL &&
+                !(nx == pl_x && ny == pl_y) &&
+                monster_at(nx, ny) == 0xFFFF) {
+                mon_x[i] = nx;
+                mon_y[i] = ny;
+            }
+        }
+        i++;
+    }
+}
+
+void try_move_player(u16 nx, u16 ny) {
+    u16 mi  = 0;
+    u16 t   = 0;
+    u16 idx = 0;
+
+    if (nx >= MAP_W || ny >= MAP_H) {
+        return;
+    }
+    idx = cell_idx(nx, ny);
+    t   = map_tile[idx];
+    if (t == T_WALL) {
+        set_msg("You bump into a stone wall.");
+        return;
+    }
+
+    mi = monster_at(nx, ny);
+    if (mi != 0xFFFF) {
+        if (pl_atk >= mon_hp[mi]) {
+            mon_alive[mi] = 0;
+            pl_kills++;
+            pl_gold = pl_gold + 5 + (mon_kind[mi] * 5);
+            set_msg("You slew the monster and looted its gold!");
+        } else {
+            mon_hp[mi] = mon_hp[mi] - pl_atk;
+            set_msg("You strike the monster!");
+        }
+        step_monsters();
+        update_fov();
+        return;
+    }
+
+    pl_x = nx;
+    pl_y = ny;
+
+    if (t == T_GOLD) {
+        map_tile[idx] = T_FLOOR;
+        pl_gold = pl_gold + 10 + (rng_next() % 15);
+        set_msg("You pick up a pile of gold!");
+    } else if (t == T_POTION) {
+        map_tile[idx] = T_FLOOR;
+        pl_hp = pl_hp + 8;
+        if (pl_hp > pl_maxhp) { pl_hp = pl_maxhp; }
+        set_msg("You drink a healing potion (+8 HP)!");
+    } else if (t == T_WEAPON) {
+        map_tile[idx] = T_FLOOR;
+        pl_atk = pl_atk + 2;
+        set_msg("You equip a sharper blade (+2 ATK)!");
+    } else if (t == T_STAIRS) {
+        set_msg("Stairs down (>): press '>' or Enter to descend.");
+    } else {
+        set_msg("You explore the dark dungeon...");
+    }
+
+    step_monsters();
+    update_fov();
+}
+
+u16 parse_seed(u16 *s) {
+    u16 i  = 0;
+    u16 v  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        v = (v * 10) + (ch - 48);
+        i++;
+    }
+    return v;
+}
+
+void main(void) {
+    u16 key  = 0;
+    u16 up   = 0;
+    u16 seed = 0;
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (getbyte(arg_buf, 0) >= 48 && getbyte(arg_buf, 0) <= 57) {
+        seed = parse_seed(arg_buf);
+        if (seed != 0) {
+            rng_state = seed;
+        }
+    } else {
+        sys_uptime(&up);
+        rng_state = (up * 25173) ^ 0x5EED;
+        if (rng_state == 0) {
+            rng_state = 0x5EED;
+        }
+    }
+
+    term_clear();
+    term_cursor_hide();
+    reset_game();
+    draw_screen();
+
+    while (true) {
+        key = term_get_key();
+        if (key == 113 || key == 81 || key == 3) {      // q / Q / Ctrl-C
+            break;
+        }
+        if (key == 114 || key == 82) {                  // r / R -> restart
+            reset_game();
+            draw_screen();
+            continue;
+        }
+        if (pl_dead != 0) {
+            continue;
+        }
+
+        if (key == KEY_UP || key == 119 || key == 87) {
+            if (pl_y > 0) { try_move_player(pl_x, pl_y - 1); }
+            draw_screen();
+        } else if (key == KEY_DOWN || key == 115 || key == 83) {
+            try_move_player(pl_x, pl_y + 1);
+            draw_screen();
+        } else if (key == KEY_LEFT || key == 97 || key == 65) {
+            if (pl_x > 0) { try_move_player(pl_x - 1, pl_y); }
+            draw_screen();
+        } else if (key == KEY_RIGHT || key == 100 || key == 68) {
+            try_move_player(pl_x + 1, pl_y);
+            draw_screen();
+        } else if (key == 46) {                         // '.' wait 1 turn
+            set_msg("You wait cautiously...");
+            step_monsters();
+            update_fov();
+            draw_screen();
+        } else if (key == 62 || key == KEY_ENTER || key == 10) { // '>' or Enter on stairs
+            if (map_tile[cell_idx(pl_x, pl_y)] == T_STAIRS) {
+                pl_floor++;
+                pl_maxhp = pl_maxhp + 2;
+                pl_hp = pl_hp + 4;
+                if (pl_hp > pl_maxhp) { pl_hp = pl_maxhp; }
+                set_msg("You descend deeper into the dungeon!");
+                generate_floor();
+                draw_screen();
+            }
+        }
+    }
+
+    term_reset();
+    term_cursor_show();
+    term_goto(20, 1);
+    sys_puts("\r\n");
+    sys_exit(0);
+}

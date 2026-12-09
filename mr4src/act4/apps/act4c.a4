@@ -31,7 +31,7 @@ const u16 ACT4C_PATH_BYTES           = 64;
 const u16 ACT4C_MAX_INCLUDE_DIRS     = 4;
 const u16 ACT4C_IO_WORDS             = 64;
 const u16 ACT4C_SOURCE_BYTES         = 16384;
-const u16 ACT4C_MAX_TOKENS           = 1792;
+const u16 ACT4C_MAX_TOKENS           = 2048;
 const u16 ACT4C_MAX_FILES            = 16;
 const u16 ACT4C_MAX_SYMBOLS          = 191;
 const u16 ACT4C_SYMBOL_HASH_SLOTS    = 256;
@@ -41,9 +41,9 @@ const u16 ACT4C_MAX_STRINGS          = 64;
 const u16 ACT4C_EXPR_DEPTH           = 32;
 const u16 ACT4C_OUTPUT_BYTES         = 128;
 const u16 ACT4C_MAX_PARAMS           = 8;
-const u16 ACT4C_MAX_PARAM_ARENA      = 192;
-const u16 ACT4C_MAX_LOCALS           = 192;
-const u16 ACT4C_MAX_AGGREGATE_FIELDS = 128;
+const u16 ACT4C_MAX_PARAM_ARENA      = 160;
+const u16 ACT4C_MAX_LOCALS           = 160;
+const u16 ACT4C_MAX_AGGREGATE_FIELDS = 96;
 const u16 ACT4C_MAX_LOOP_DEPTH       = 16;
 const u16 ACT4C_MAX_CONTROL_DEPTH    = 16;
 const u16 ACT4C_MAX_EXPR_FRAMES      = 8;
@@ -2479,47 +2479,57 @@ void act4c_parse_program(void) {
     u16 type_symbol = ACT4C_NONE;
     u16 name_token = 0;
     u16 vec = 0;
+    u16 file_rem = act4c_file_count;
+    u16 file_id = 0;
+    u16 file_end = 0;
     while (vec < ACT4C_NUM_TRAP_VECTORS) {
         act4c_trap_handler[vec] = ACT4C_NONE;
         vec++;
     }
     act4c_has_trap_handlers = 0;
-    act4c_parse_pos = 0;
-    while (act4c_parse_pos < act4c_token_count) {
-        if (act4c_token_type_of(act4c_parse_pos) == ACT4C_T_EOF
-            || act4c_token_type_of(act4c_parse_pos) == ACT4C_T_COMMENT) {
-            act4c_parse_pos++;
-        } else if (act4c_at_text("import") != 0) {
-            act4c_parse_pos++;
-            if (act4c_token_type_of(act4c_parse_pos) != ACT4C_T_STRING) {
-                act4c_parse_fail("expected import path");
-            }
-            act4c_parse_pos++;
-            act4c_expect_text(";");
-        } else if (act4c_at_text("type") != 0) {
-            act4c_parse_type_def();
-        } else if (act4c_at_text("const") != 0) {
-            act4c_parse_const_decl();
-        } else {
-            act4c_parse_type();
-            type_kind = act4c_parse_type_kind;
-            type_size = act4c_parse_type_size;
-            type_pointer = act4c_parse_type_pointer;
-            type_is_function = act4c_parse_type_is_function;
-            type_params = act4c_parse_type_params;
-            type_symbol = act4c_parse_type_symbol;
-            if (act4c_token_type_of(act4c_parse_pos) != ACT4C_T_IDENT) {
-                act4c_parse_fail("expected declaration name");
-            }
-            name_token = act4c_parse_pos;
-            act4c_parse_pos++;
-            if (type_is_function == 0 && act4c_at_text("(") != 0) {
-                act4c_parse_function(type_kind, type_size,
-                    type_pointer, name_token);
+    // Parse imported files before the importing file so library types and
+    // constants are visible to callers (matching host act4c.py semantics).
+    while (file_rem != 0) {
+        file_rem--;
+        file_id = file_rem;
+        act4c_parse_pos = act4c_file_token_start[file_id];
+        file_end = act4c_file_token_end[file_id];
+        while (act4c_parse_pos < file_end) {
+            if (act4c_token_type_of(act4c_parse_pos) == ACT4C_T_EOF
+                || act4c_token_type_of(act4c_parse_pos) == ACT4C_T_COMMENT) {
+                act4c_parse_pos++;
+            } else if (act4c_at_text("import") != 0) {
+                act4c_parse_pos++;
+                if (act4c_token_type_of(act4c_parse_pos) != ACT4C_T_STRING) {
+                    act4c_parse_fail("expected import path");
+                }
+                act4c_parse_pos++;
+                act4c_expect_text(";");
+            } else if (act4c_at_text("type") != 0) {
+                act4c_parse_type_def();
+            } else if (act4c_at_text("const") != 0) {
+                act4c_parse_const_decl();
             } else {
-                act4c_parse_global_decl(type_kind, type_size,
-                    type_pointer, type_is_function, type_params,
-                    type_symbol, name_token);
+                act4c_parse_type();
+                type_kind = act4c_parse_type_kind;
+                type_size = act4c_parse_type_size;
+                type_pointer = act4c_parse_type_pointer;
+                type_is_function = act4c_parse_type_is_function;
+                type_params = act4c_parse_type_params;
+                type_symbol = act4c_parse_type_symbol;
+                if (act4c_token_type_of(act4c_parse_pos) != ACT4C_T_IDENT) {
+                    act4c_parse_fail("expected declaration name");
+                }
+                name_token = act4c_parse_pos;
+                act4c_parse_pos++;
+                if (type_is_function == 0 && act4c_at_text("(") != 0) {
+                    act4c_parse_function(type_kind, type_size,
+                        type_pointer, name_token);
+                } else {
+                    act4c_parse_global_decl(type_kind, type_size,
+                        type_pointer, type_is_function, type_params,
+                        type_symbol, name_token);
+                }
             }
         }
     }

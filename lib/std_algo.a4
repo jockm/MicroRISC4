@@ -1,0 +1,122 @@
+// ==============================================================================
+// FILE: lib/std_algo.a4
+// ACT4 Standard Library: Sorting, Binary Search, CRC-16 & Xorshift16 PRNG
+// ==============================================================================
+// Strictly non-recursive, O(1) extra stack/BSS, portable across host act4c.py
+// and resident ACT4C.PRG. Unused routines & `_std_rng_state` are pruned by V.1.
+// ==============================================================================
+
+u16 _std_rng_state = 0xACE1;
+
+// In-place ascending unsigned 16-bit Shell sort (Knuth 3*h + 1 gap sequence).
+// Non-recursive, O(1) auxiliary space, safe for n = 0..65535.
+void sort_u16(u16 *arr, u16 n) {
+    u16 gap = 1;
+    u16 i = 0;
+    u16 j = 0;
+    u16 key = 0;
+    u16 prev = 0;
+    if (n < 2) {
+        return;
+    }
+    while (gap < (n / 3)) {
+        gap = (gap * 3) + 1;
+    }
+    while (gap != 0) {
+        i = gap;
+        while (i < n) {
+            key = arr[i];
+            j = i;
+            while (j >= gap) {
+                prev = arr[j - gap];
+                if (prev <= key) {
+                    break;
+                }
+                arr[j] = prev;
+                j -= gap;
+            }
+            arr[j] = key;
+            i++;
+        }
+        gap = gap / 3;
+    }
+}
+
+// Binary search ascending sorted `arr[0..n-1]` for `key`.
+// Returns matching index (0..n-1), or 0xFFFF if not found.
+u16 bsearch_u16(u16 *arr, u16 n, u16 key) {
+    u16 lo = 0;
+    u16 hi = n;
+    u16 mid = 0;
+    u16 v = 0;
+    while (lo < hi) {
+        mid = lo + ((hi - lo) >> 1);
+        v = arr[mid];
+        if (v == key) {
+            return mid;
+        }
+        if (v < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0xFFFF;
+}
+
+// Feed one byte into a running CRC-16/CCITT-FALSE checksum (poly 0x1021).
+u16 crc16_update(u16 crc, u16 byte_val) {
+    u16 b = 0;
+    crc = crc ^ ((byte_val & 0x00FF) << 8);
+    while (b < 8) {
+        if ((crc & 0x8000) != 0) {
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF;
+        } else {
+            crc = (crc << 1) & 0xFFFF;
+        }
+        b++;
+    }
+    return crc;
+}
+
+// Compute CRC-16/CCITT-FALSE (init 0xFFFF, poly 0x1021) over `byte_len` packed
+// bytes in `buf`. Standard check vector: crc16("123456789", 9) == 0x29B1.
+u16 crc16(u16 *buf, u16 byte_len) {
+    u16 crc = 0xFFFF;
+    u16 i = 0;
+    while (i < byte_len) {
+        crc = crc16_update(crc, getbyte(buf, i));
+        i++;
+    }
+    return crc;
+}
+
+// Seed the Marsaglia 16-bit xorshift PRNG (0 is remapped to 0xACE1).
+void rng_seed(u16 seed) {
+    if (seed == 0) {
+        _std_rng_state = 0xACE1;
+    } else {
+        _std_rng_state = seed;
+    }
+}
+
+// Advance and return next non-zero 16-bit pseudorandom word (period 65,535).
+u16 rng_next(void) {
+    u16 x = _std_rng_state;
+    if (x == 0) {
+        x = 0xACE1;
+    }
+    x = x ^ (x << 7);
+    x = x ^ (x >> 9);
+    x = x ^ (x << 8);
+    _std_rng_state = x;
+    return x;
+}
+
+// Return pseudorandom integer in [0, bound), or 0 if bound == 0.
+u16 rng_range(u16 bound) {
+    if (bound == 0) {
+        return 0;
+    }
+    return rng_next() % bound;
+}

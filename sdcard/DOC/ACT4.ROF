@@ -25,6 +25,22 @@ const u16 N = ...;            Compile-time constants
 ACT4 allocates function locals statically in BSS; avoid recursive
 functions that expect locals to survive nested calls. Worker stacks
 live at ASP = 0xFAFF and RSP = 0xFEFF.
+.sh STANDARD LIBRARY (/LIB/)
+.in 4
+Unused functions and globals are automatically pruned by whole-program
+DCE on both host act4c.py and resident ACT4C.PRG (zero bloat):
+.sp 1
+.nf
+std_str.a4   str_len, str_cmp, str_icmp, str_cpy, str_cat,
+             str_chr, str_find, str_prefix, mem_cpy, mem_set
+std_fmt.a4   fmt_u16, fmt_i16, fmt_hex, fmt_f16, parse_u16,
+             parse_i16, parse_hex, OutBuf (out_init..out_put_f16)
+std_algo.a4  sort_u16, bsearch_u16, crc16, crc16_update,
+             rng_seed, rng_next, rng_range
+std_mem.a4   Arena (arena_init, arena_alloc, arena_alloc_zero,
+             arena_alloc_bytes, arena_mark/restore/reset),
+             mem_zero, mem_cmp
+.fi
 .sh EXAMPLE
 .in 4
 .nf

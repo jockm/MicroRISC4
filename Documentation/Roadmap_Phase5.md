@@ -231,12 +231,14 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - Reclaimed `ACT4C.PRG` BSS headroom (`_act4_bss_end` dropped from `0xFB4C` → **`0xF72D`**, restoring **`+978` words** of headroom below `ASP = 0xFAFF`) and bumped `PROC_ARG_WORDS` (`20 → 24` words = 48 B) in `mr4src/act4/os/os_proc.a4` (`os_main.lst` `_act4_bss_end = 0xFACF`).
     - Added `--size-report` CLI flag in `tools/act4c.py` reporting emitted/pruned functions/globals/strings, `M4R_LIB` sections, per-function code+BSS estimates, and `ASP = 0xFAFF` headroom.
   - Verified **`make test-act4c` (`9/9` PASS)**, **`make test-act4c-opt` (`2/2` PASS)**, **`test_os.py --filter resident_compiler` (`4/4` PASS)**, **`test_os.py --filter resident_toolchain_e2e` (`1/1` PASS)**, **`test_os.py --filter os_scripts` (`1/1` PASS)**, **`make test-shell2` (`9/9` PASS)**, **`make test-thinsrv` (`8/8` PASS)**, and `tools/test_fp4.py` (`6/6` compiler/sim tests PASS).
-- [ ] **V.2 Modular ACT4 Standard Library (`lib/std_*.a4` & `/LIB/`)**
-  - Build a clean, zero-bloat standard library usable identically on host `act4c.py` and resident `ACT4C.PRG`:
-    - `std_str.a4` — `str_len`, `str_cmp`, `str_icmp`, `str_cpy`, `str_cat`, `str_chr`, `str_find`, `str_prefix`, `mem_cpy`, `mem_set`,
-    - `std_fmt.a4` — `fmt_u16`, `fmt_i16`, `fmt_hex`, `fmt_f16`, `parse_u16`, `parse_i16`, `parse_hex`, buffered `out_buf` helpers,
-    - `std_algo.a4` — `sort_u16` (in-place shell/quicksort), `bsearch_u16`, `crc16`, `rng_seed` / `rng_next` (xorshift16),
-    - `std_arena.a4` — simple bump/reset arena allocator for dynamic temporary buffers inside fixed RAM.
+- [x] **V.2 Modular ACT4 Standard Library (`lib/std_*.a4` & `/LIB/`)**
+  - Built 4 clean, zero-bloat, FAT32 8.3-compatible standard library modules usable identically on host `act4c.py` and resident `ACT4C.PRG` (auto-packaged into `/LIB/` on the SD image & documented in `sdcard/DOC/ACT4.ROF`):
+    - `lib/std_str.a4` — `str_len`, `str_cmp`, `str_icmp`, `str_cpy`, `str_cat`, `str_chr`, `str_find`, `str_prefix`, `mem_cpy`, `mem_set`,
+    - `lib/std_fmt.a4` — `fmt_u16`, `fmt_i16`, `fmt_hex`, pure-integer `fmt_f16` (handles `NaN`/`±Inf`/`±0.000`/carry-rounding), `parse_u16`, `parse_i16`, `parse_hex`, and buffered `OutBuf` builder (`out_init`, `out_reset`, `out_putc`, `out_puts`, `out_put_u16/i16/hex/f16`),
+    - `lib/std_algo.a4` — non-recursive Knuth Shell `sort_u16`, overflow-safe `bsearch_u16`, standard CRC-16/CCITT-FALSE (`crc16` / `crc16_update`, `"123456789" -> 0x29B1`), and Marsaglia xorshift16 (`rng_seed`, `rng_next`, `rng_range`),
+    - `lib/std_mem.a4` *(8.3-safe `/LIB/STD_MEM.A4`)* — fixed-RAM bump/reset `Arena` allocator (`arena_init`, `arena_alloc`, `arena_alloc_zero`, `arena_alloc_bytes`, `arena_mark`, `arena_restore`, `arena_reset`, `arena_used`, `arena_avail`) plus `mem_zero` / `mem_cmp`.
+  - Fixed resident `ACT4C.PRG` (`mr4src/act4/apps/act4c.a4`) import-first file parse order in `act4c_parse_program()` (matching host `act4c.py` so `type`/`const` declarations in imported libraries like `Arena`/`OutBuf` are visible to callers) and raised `ACT4C_MAX_TOKENS` to `2048` (`_act4_bss_end = 0xF8B4`, `+587` words below `ASP = 0xFAFF`).
+  - Added `tools/test_stdlib.py` + `make test-stdlib` — verified **`6/6` PASS** (all 4 modules at `-O0` & `-O1`, exact **`1,326 B == 1,326 B`** zero-bloat DCE when importing all 4 modules, and live resident `ACT4C.PRG` + `ASM.PRG` compile/DCE/execution inside MR4OS) plus `test_os.py` `resident_compiler` (`4/4` PASS) & `resident_toolchain_e2e` (`1/1` PASS).
 - [ ] **V.3 High-Value ACT4 Language Ergonomics (Host + Resident Parity)**
   - Evaluate and add the highest-leverage missing features while preserving 16-bit simplicity and full `act4c.py` ↔ `ACT4C.PRG` compatibility:
     - `for (init; cond; step)` loops (lowering cleanly onto existing `while` IR),

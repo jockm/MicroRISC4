@@ -1,0 +1,114 @@
+// ==============================================================================
+// FILE: lib/std_mem.a4
+// ACT4 Standard Library: Fixed-RAM Bump/Reset Arena Allocator & Word Helpers
+// ==============================================================================
+// FAT32 8.3-compatible module name (/LIB/STD_MEM.A4) usable identically on
+// host act4c.py and resident ACT4C.PRG. Zero global BSS overhead.
+// ==============================================================================
+
+type Arena {
+    u16 *base;      // Backing static/global word array
+    u16 cap;        // Total capacity in 16-bit words
+    u16 used;       // Words currently allocated
+};
+
+// Bind `a` to caller-supplied `backing[cap_words]` and reset watermark to 0.
+void arena_init(Arena *a, u16 *backing, u16 cap_words) {
+    a->base = backing;
+    a->cap = cap_words;
+    a->used = 0;
+}
+
+// Bump-allocate `words` 16-bit words from `a`.
+// Returns pointer to allocated slice, or 0 (NULL) if `words == 0` or OOM.
+u16 *arena_alloc(Arena *a, u16 words) {
+    u16 avail = 0;
+    u16 off = 0;
+    if (words == 0) {
+        return 0;
+    }
+    avail = a->cap - a->used;
+    if (words > avail) {
+        return 0;
+    }
+    off = a->used;
+    a->used = off + words;
+    return a->base + off;
+}
+
+// Bump-allocate `words` 16-bit words and zero-initialize them; 0 on OOM.
+u16 *arena_alloc_zero(Arena *a, u16 words) {
+    u16 *p = arena_alloc(a, words);
+    u16 i = 0;
+    if (p == 0) {
+        return 0;
+    }
+    while (i < words) {
+        p[i] = 0;
+        i++;
+    }
+    return p;
+}
+
+// Bump-allocate enough 16-bit words to hold `bytes` packed bytes; 0 on OOM.
+u16 *arena_alloc_bytes(Arena *a, u16 bytes) {
+    if (bytes == 0) {
+        return 0;
+    }
+    return arena_alloc(a, (bytes + 1) >> 1);
+}
+
+// Capture current allocation watermark for scoped temporary allocations.
+u16 arena_mark(Arena *a) {
+    return a->used;
+}
+
+// Rewind `a` back to an earlier `mark` returned by `arena_mark`.
+void arena_restore(Arena *a, u16 mark) {
+    if (mark <= a->used) {
+        a->used = mark;
+    }
+}
+
+// Reset `a` to empty (`used = 0`).
+void arena_reset(Arena *a) {
+    a->used = 0;
+}
+
+// Return number of words currently allocated from `a`.
+u16 arena_used(Arena *a) {
+    return a->used;
+}
+
+// Return number of free words remaining in `a`.
+u16 arena_avail(Arena *a) {
+    return a->cap - a->used;
+}
+
+// Zero `words` 16-bit words at `dst`.
+void mem_zero(u16 *dst, u16 words) {
+    u16 i = 0;
+    while (i < words) {
+        dst[i] = 0;
+        i++;
+    }
+}
+
+// Compare `words` 16-bit words: 0 if equal, 0xFFFF (-1) if a < b, 1 if a > b.
+u16 mem_cmp(u16 *a, u16 *b, u16 words) {
+    u16 i = 0;
+    u16 va = 0;
+    u16 vb = 0;
+    while (i < words) {
+        va = a[i];
+        vb = b[i];
+        if (va != vb) {
+            if (va < vb) {
+                return 0xFFFF;
+            }
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}

@@ -585,9 +585,26 @@ class Parser:
                     nodes.append(node)
             elif self.match("IMPORT"):
                 self.consume("IMPORT")
+                should_import = True
+                if self.match("LBRACKET"):
+                    self.consume("LBRACKET")
+                    neg = False
+                    if self.match("NOT") and self.peek(1).type in ("IDENT", "INT_LIT") and self.peek(2).type == "RBRACKET":
+                        self.consume("NOT")
+                        neg = True
+                    if self.match("IDENT") and self.peek(1).type == "RBRACKET":
+                        cname = self.consume("IDENT").value
+                        cval = self.constants.get(cname, 0)
+                    elif self.match("INT_LIT") and self.peek(1).type == "RBRACKET":
+                        cval = int(self.consume("INT_LIT").value, 0) & 0xFFFF
+                    else:
+                        cond_expr = self.parse_expr()
+                        cval = self.eval_import_cond_expr(cond_expr)
+                    self.consume("RBRACKET")
+                    should_import = (cval == 0) if neg else (cval != 0)
                 imp_tok = self.consume("STR_LIT")
                 self.consume("SEMI")
-                if self.import_cb is not None:
+                if should_import and self.import_cb is not None:
                     nodes.extend(self.import_cb(imp_tok.value[1:-1], self.filepath))
             else:
                 raise CompilerError(f"Unexpected token at top level: {self.cur().value}", self.cur())
@@ -1523,6 +1540,34 @@ class Parser:
         if isinstance(node, UnaryOp) and node.op == "-":
             return (self.eval_const_fp4x4(node.operand) ^ 0x8888) & 0xFFFF
         raise CompilerError(f"Expression is not an fp4x4 constant: {node}")
+
+    def eval_import_cond_expr(self, node: Any) -> int:
+        """Evaluate an `import[...]` condition, treating undefined identifiers as 0."""
+        if isinstance(node, IntLit):
+            return node.val & 0xFFFF
+        if isinstance(node, VarRef):
+            return self.constants.get(node.name, 0) & 0xFFFF
+        if isinstance(node, UnaryOp):
+            v = self.eval_import_cond_expr(node.operand)
+            if node.op == "!": return 1 if v == 0 else 0
+            if node.op == "~": return (~v) & 0xFFFF
+            if node.op == "-": return (-v) & 0xFFFF
+            if node.op == "+": return v
+        if isinstance(node, BinaryOp):
+            l = self.eval_import_cond_expr(node.lhs)
+            r = self.eval_import_cond_expr(node.rhs)
+            if node.op == "&&": return 1 if (l != 0 and r != 0) else 0
+            if node.op == "||": return 1 if (l != 0 or r != 0) else 0
+            if node.op == "==": return 1 if l == r else 0
+            if node.op == "!=": return 1 if l != r else 0
+            if node.op == "<":  return 1 if l < r else 0
+            if node.op == "<=": return 1 if l <= r else 0
+            if node.op == ">":  return 1 if l > r else 0
+            if node.op == ">=": return 1 if l >= r else 0
+            if node.op == "|":  return (l | r) & 0xFFFF
+            if node.op == "&":  return (l & r) & 0xFFFF
+            if node.op == "^":  return (l ^ r) & 0xFFFF
+        return self.eval_const(node) & 0xFFFF
 
     def eval_const(self, node: Any) -> int:
         if isinstance(node, IntLit):
@@ -5498,6 +5543,8 @@ def main():
                         help="Disable optimizing backend (register tracking, value numbering & peephole passes)")
     parser.add_argument("-I", "-i", "--include", action="append", default=[],
                         help="Add directory to import search path")
+    parser.add_argument("-D", "--define", action="append", default=[],
+                        help="Define compile-time u16 constant NAME or NAME=VALUE (for import[COND] and code)")
     parser.add_argument("--size-report", action="store_true",
                         help="Print function/global/BSS size and DCE pruning report to stderr")
     args = parser.parse_args()
@@ -5513,6 +5560,21 @@ def main():
 
     structs: Dict[str, StructDef] = {}
     constants: Dict[str, int] = {}
+    for def_spec in args.define:
+        if "=" in def_spec:
+            dname, dval_str = def_spec.split("=", 1)
+            try:
+                dval = int(dval_str.strip(), 0) & 0xFFFF
+            except ValueError:
+                print(f"error: Invalid -D constant value: '{def_spec}'", file=sys.stderr)
+                sys.exit(1)
+        else:
+            dname, dval = def_spec, 1
+        dname = dname.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", dname):
+            print(f"error: Invalid -D constant name: '{def_spec}'", file=sys.stderr)
+            sys.exit(1)
+        constants[dname] = dval
     type_aliases: Dict[str, TypeDesc] = {}
     f16_constants: set = set()
     fp4_constants: set = set()

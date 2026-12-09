@@ -508,12 +508,177 @@ void main(void) {
     print("[PASS] Resident ACT4C.PRG + ASM.PRG full Track V.3 compile, DCE, diagnostics & execution")
 
 
+def test_host_v4_conditional_imports() -> None:
+    """Verify V.4 `import[COND]` / `import[!COND]` and `-D NAME[=VAL]` on host act4c.py."""
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "norm_sh.a4").write_text("u16 shell_tag(void) { return 'N'; }\n", encoding="utf-8")
+        (d / "alt_sh.a4").write_text("u16 shell_tag(void) { return 'X'; }\n", encoding="utf-8")
+
+        def run_case(src: str, extra_flags: list[str], expect_out: str) -> None:
+            a4 = d / "main.a4"
+            asm = d / "main.asm"
+            bin_f = d / "main.bin"
+            a4.write_text(HARNESS + src, encoding="utf-8")
+            c = subprocess.run(
+                [sys.executable, str(TOOLS_DIR / "act4c.py"), str(a4), "-o", str(asm), "-I", str(LIB_DIR), *extra_flags],
+                capture_output=True, text=True, check=False,
+            )
+            assert c.returncode == 0, f"V.4 host compile failed ({extra_flags}):\n{c.stderr}"
+            a = subprocess.run(
+                [sys.executable, str(TOOLS_DIR / "mr4asm.py"), "-I", str(LIB_DIR), str(asm), "-o", str(bin_f)],
+                capture_output=True, text=True, check=False,
+            )
+            assert a.returncode == 0, f"V.4 host asm failed:\n{a.stderr}"
+            sim = mr4sim.MicroRISC4Sim(core_id=0)
+            sim.load_binary(str(bin_f))
+            sim.pc = 0x0100
+            out_chars: list[str] = []
+            orig_w = sim.write_mem
+            def hook_w(addr: int, val: int) -> None:
+                if addr == 0x000F:
+                    b = val & 0xFF
+                    if b == 4:
+                        sim.halted = True
+                    else:
+                        out_chars.append(chr(b))
+                    return
+                orig_w(addr, val)
+            sim.write_mem = hook_w
+            sim._poll_stdin = lambda: None
+            for _ in range(500_000):
+                if sim.halted:
+                    break
+                sim.step()
+            assert sim.halted and "".join(out_chars) == expect_out, (
+                f"Expected {expect_out!r}, got {''.join(out_chars)!r} (flags={extra_flags})"
+            )
+
+        cond_src = (
+            'import[NORMAL_SHELL] "norm_sh.a4";\n'
+            'import[!NORMAL_SHELL] "alt_sh.a4";\n'
+            'import[NEVER_EXIST] "does_not_exist.a4";\n'
+            "void main(void) {\n"
+            "    putc_hw(shell_tag());\n"
+            "    putc_hw(4);\n"
+            "}\n"
+        )
+        # 1. Undefined -> alt_sh.a4 ('X'), does_not_exist.a4 skipped cleanly
+        run_case(cond_src, [], "X")
+        # 2. -D NORMAL_SHELL=0 -> alt_sh.a4 ('X')
+        run_case(cond_src, ["-D", "NORMAL_SHELL=0"], "X")
+        # 3. -D NORMAL_SHELL -> defaults to 1 -> norm_sh.a4 ('N')
+        run_case(cond_src, ["-D", "NORMAL_SHELL"], "N")
+        # 4. -D NORMAL_SHELL=2 -> non-zero + usable in expressions
+        val_src = (
+            'import[NORMAL_SHELL] "norm_sh.a4";\n'
+            'import[!NORMAL_SHELL] "alt_sh.a4";\n'
+            "void main(void) {\n"
+            "    putc_hw(shell_tag());\n"
+            "    putc_hw(48 + NORMAL_SHELL);\n"
+            "    putc_hw(4);\n"
+            "}\n"
+        )
+        run_case(val_src, ["-DNORMAL_SHELL=3"], "N3")
+        # 5. In-file `const u16 NORMAL_SHELL = 1;` drives conditional import with no -D
+        const_src = "const u16 NORMAL_SHELL = 1;\n" + cond_src
+        run_case(const_src, [], "N")
+    print("[PASS] Host V.4 conditional imports (import[COND] / import[!COND] + -D NAME[=VAL])")
+
+
+def test_resident_v4_conditional_imports() -> None:
+    """Verify V.4 `import[COND]` / `import[!COND]` and `-D` on resident ACT4C.PRG in MR4OS."""
+    sd_image = Path("/tmp/mr4_sd.img")
+    assert sd_image.exists() and (OS_BUILD / "os_main.bin").exists()
+
+    cond_src = (
+        'import "sys.a4";\n'
+        'import[NORMAL_SHELL] "NORMSH.A4";\n'
+        'import[!NORMAL_SHELL] "ALTSH.A4";\n'
+        'import[MISSING_FLAG] "NOFILE.A4";\n'
+        "void main(void) {\n"
+        "    sys_putc(shell_tag());\n"
+        "    sys_putc(10);\n"
+        "    sys_exit(0);\n"
+        "}\n"
+    )
+    const_src = "const u16 NORMAL_SHELL = 1;\n" + cond_src
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        sd_root = root / "sd_root"
+        subprocess.run(["cp", "-R", str(BUILD_DIR / "sd_root"), str(sd_root)], check=True)
+        work = sd_root / "WORK"
+        work.mkdir(exist_ok=True)
+        (work / "NORMSH.A4").write_text("u16 shell_tag(void) { return 'N'; }\n", encoding="ascii")
+        (work / "ALTSH.A4").write_text("u16 shell_tag(void) { return 'X'; }\n", encoding="ascii")
+        (work / "COND.A4").write_text(cond_src, encoding="ascii")
+        (work / "CONSTI.A4").write_text(const_src, encoding="ascii")
+
+        img = root / "v4_res.img"
+        subprocess.run(
+            [sys.executable, str(TOOLS_DIR / "mksdimage.py"), str(sd_root), "-o", str(img), "--size-mb", "16", "--spc", "1"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+        sim = mr4sim.MicroRISC4Sim(core_id=0)
+        sim.sd_card = mr4sim.SpiSdCard(img.read_bytes())
+        sim.load_binary(str(OS_BUILD / "os_main.bin"))
+        sim.load_symbols(str(OS_BUILD / "os_main.lst"))
+        sim.pc = 0x0100
+        uart_out, bad_writes = test_os.attach_uart_and_watch(sim)
+
+        worker = mr4sim.MicroRISC4Sim(core_id=1)
+        worker.load_binary(str(BUILD_DIR / "worker_stub.bin"))
+        worker.pc = 0x0100
+        worker._poll_stdin = lambda: None
+        mr4sim.connect_os_worker(sim, worker)
+        assert test_os.run_until_prompt(sim, uart_out, 2_000_000, worker=worker), "OS boot timed out"
+
+        def run_cmd(cmd: str, max_steps: int = 300_000_000) -> str:
+            start = len(uart_out)
+            for ch in cmd + "\r":
+                sim.rx_queue.append(ord(ch))
+            ok = test_os.run_until_prompt(sim, uart_out, max_steps, worker=worker)
+            out = "".join(uart_out[start:])
+            assert ok, f"{cmd} timed out; out={out!r}"
+            return out
+
+        # 1. Undefined NORMAL_SHELL -> ALTSH.A4 ('X')
+        out = run_cmd("! ACT4C.PRG COND.A4 C1.ASM")
+        assert "act4c: wrote" in out, out
+        out = run_cmd("! ASM.PRG C1.ASM C1.PRG")
+        assert "asm: wrote C1.PRG" in out, out
+        out = run_cmd("! C1.PRG")
+        assert "\nX\n" in out or "\r\nX\n" in out, out
+
+        # 2. -D NORMAL_SHELL -> NORMSH.A4 ('N')
+        out = run_cmd("! ACT4C.PRG COND.A4 C2.ASM -D NORMAL_SHELL")
+        assert "act4c: wrote" in out, out
+        out = run_cmd("! ASM.PRG C2.ASM C2.PRG")
+        assert "asm: wrote C2.PRG" in out, out
+        out = run_cmd("! C2.PRG")
+        assert "\nN\n" in out or "\r\nN\n" in out, out
+
+        # 3. In-file `const u16 NORMAL_SHELL = 1;` -> NORMSH.A4 ('N')
+        out = run_cmd("! ACT4C.PRG CONSTI.A4 C3.ASM")
+        assert "act4c: wrote" in out, out
+        out = run_cmd("! ASM.PRG C3.ASM C3.PRG")
+        assert "asm: wrote C3.PRG" in out, out
+        out = run_cmd("! C3.PRG")
+        assert "\nN\n" in out or "\r\nN\n" in out, out
+        assert not bad_writes, f"Bad low-memory writes: {bad_writes}"
+    print("[PASS] Resident ACT4C.PRG + ASM.PRG V.4 conditional imports (undef, -D, in-file const)")
+
+
 def main() -> int:
-    print("==> Running Phase 5 Track V.3 ACT4 Language Ergonomics Suite...")
+    print("==> Running Phase 5 Track V.3 + V.4 ACT4 Language Ergonomics & Conditional Import Suite...")
     test_host_v3_semantics_and_rodata()
     test_host_v3_diagnostics()
     test_resident_v3_parity()
-    print("\n=== ALL 3/3 TRACK V.3 (ACT4 LANGUAGE ERGONOMICS) TESTS PASSED ===")
+    test_host_v4_conditional_imports()
+    test_resident_v4_conditional_imports()
+    print("\n=== ALL 5/5 TRACK V.3 + V.4 TESTS PASSED ===")
     return 0
 
 

@@ -5,7 +5,7 @@ ACT4(1) - Resident ACT4 Compiler & Assembler Guide
 .sp 1
 .sh SYNOPSIS
 .in 4
-! ACT4C <source.a4> <output.asm>
+! ACT4C <source.a4> <output.asm> [-D NAME[=VAL]] [-I dir]
 .br
 ! ASM <source.asm> <output.prg>
 .sh DESCRIPTION
@@ -26,6 +26,8 @@ switch (x) { case K1, K2: }   No auto-fallthrough (`continue;` falls
                               through to next arm; `break;` exits)
 getbyte(buf, i) / setbyte()   Packed 2-bytes-per-word string I/O
 const u16 N = ...;            Compile-time constants
+import[COND] "file.a4";       Conditional import (non-zero COND)
+import[!COND] "file.a4";      Conditional import (0 or undefined)
 .fi
 .sp 1
 ACT4 allocates function locals statically in BSS; avoid recursive

@@ -26,24 +26,25 @@ import "sys.a4";
 
 // --- Sentinel & Resource Capacities ------------------------------------------
 const u16 ACT4C_NONE                 = 0xFFFF;
-const u16 ACT4C_ARG_WORDS            = 64;
-const u16 ACT4C_PATH_BYTES           = 64;
+const u16 ACT4C_ARG_WORDS            = 32;
+const u16 ACT4C_PATH_BYTES           = 48;
 const u16 ACT4C_MAX_INCLUDE_DIRS     = 4;
-const u16 ACT4C_IO_WORDS             = 64;
+const u16 ACT4C_IO_WORDS             = 32;
 const u16 ACT4C_SOURCE_BYTES         = 16384;
-const u16 ACT4C_MAX_TOKENS           = 2048;
+const u16 ACT4C_MAX_TOKENS           = 1920;
 const u16 ACT4C_MAX_FILES            = 16;
-const u16 ACT4C_MAX_SYMBOLS          = 127;
-const u16 ACT4C_SYMBOL_HASH_SLOTS    = 256;
+const u16 ACT4C_MAX_SYMBOLS          = 111;
+const u16 ACT4C_SYMBOL_HASH_SLOTS    = 128;
 const u16 ACT4C_NAME_BYTES           = 32;
-const u16 ACT4C_MAX_INITIALIZERS     = 192;
+const u16 ACT4C_MAX_INITIALIZERS     = 128;
 const u16 ACT4C_MAX_STRINGS          = 64;
 const u16 ACT4C_EXPR_DEPTH           = 32;
-const u16 ACT4C_OUTPUT_BYTES         = 128;
+const u16 ACT4C_OUTPUT_BYTES         = 64;
 const u16 ACT4C_MAX_PARAMS           = 8;
-const u16 ACT4C_MAX_PARAM_ARENA      = 128;
-const u16 ACT4C_MAX_LOCALS           = 128;
-const u16 ACT4C_MAX_AGGREGATE_FIELDS = 64;
+const u16 ACT4C_MAX_PARAM_ARENA      = 96;
+const u16 ACT4C_MAX_LOCALS           = 96;
+const u16 ACT4C_MAX_AGGREGATE_FIELDS = 48;
+const u16 ACT4C_MAX_DEFINES          = 8;
 const u16 ACT4C_MAX_LOOP_DEPTH       = 16;
 const u16 ACT4C_MAX_CONTROL_DEPTH    = 16;
 const u16 ACT4C_MAX_EXPR_FRAMES      = 8;
@@ -289,10 +290,12 @@ u16 act4c_symbol_flags[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_aggregate[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_init_start[ACT4C_MAX_SYMBOLS];
 u16 act4c_symbol_init_count[ACT4C_MAX_SYMBOLS];
-u16 act4c_symbol_param_start[ACT4C_MAX_SYMBOLS];
-u16 act4c_symbol_param_count[ACT4C_MAX_SYMBOLS];
+// `act4c_symbol_param_info[i]` packs `(param_start << 8) | param_count`.
+u16 act4c_symbol_param_info[ACT4C_MAX_SYMBOLS];
 u16 act4c_function_reachable[16];
-u16 act4c_function_queue[128];
+u16 act4c_function_queue[64];
+u16 act4c_def_names[64];
+u16 act4c_def_vals[ACT4C_MAX_DEFINES];
 u16 act4c_param_tokens[ACT4C_MAX_PARAM_ARENA];
 u16 act4c_param_type[ACT4C_MAX_PARAM_ARENA];
 // `act4c_param_flags[i]` packs `(fn_params << 8) | flags`.
@@ -405,6 +408,7 @@ u16 act4c_sys_mask_hi = 0;
 u16 act4c_switch_depth = 0;
 u16 act4c_max_switch_depth = 0;
 u16 act4c_sw_seen_count = 0;
+u16 act4c_def_count = 0;
 u16 act4c_parse_pos = 0;
 u16 act4c_parse_type_kind = 0;
 u16 act4c_parse_type_size = 0;
@@ -936,8 +940,79 @@ u16 *act4c_include_dir_path(u16 dir_id) {
     return &act4c_include_dirs[dir_id * (ACT4C_PATH_BYTES >> 1)];
 }
 
-// Parse `ACT4C.PRG <source.a4> [<output.asm>] [-o out] [-I dir] [--org addr]
-// [--nopreamble|--preamble] [--hw-math]`; sets `act4c_arg_error`.
+// Lookup CLI `-D` define matching token `tok`; returns index 0..7 or ACT4C_NONE.
+u16 act4c_find_define(u16 tok) {
+    u16 i = 0;
+    while (i < act4c_def_count) {
+        if (act4c_token_equals(tok, &act4c_def_names[i << 3]) != 0) {
+            return i;
+        }
+        i++;
+    }
+    return ACT4C_NONE;
+}
+
+// Parse `-D NAME` or `-D NAME=VAL` spec into `act4c_def_names`/`act4c_def_vals`.
+u16 act4c_add_define_str(u16 *spec) {
+    u16 i = 0;
+    u16 ch = 0;
+    u16 eq = ACT4C_NONE;
+    u16 val = 1;
+    u16 slot = 0;
+    u16 val_buf[12];
+    u16 vi = 0;
+    if (act4c_is_alpha(getbyte(spec, 0)) == 0) {
+        return 0;
+    }
+    while (i < 15) {
+        ch = getbyte(spec, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == ACT4C_CH_EQ) {
+            eq = i;
+            break;
+        }
+        if (act4c_is_ident_part(ch) == 0) {
+            return 0;
+        }
+        i++;
+    }
+    if (i == 0 || (eq == ACT4C_NONE && getbyte(spec, i) != 0)) {
+        return 0;
+    }
+    if (eq != ACT4C_NONE) {
+        vi = 0;
+        while (vi < 22) {
+            ch = getbyte(spec, eq + 1 + vi);
+            setbyte(val_buf, vi, ch);
+            if (ch == 0) {
+                break;
+            }
+            vi++;
+        }
+        setbyte(val_buf, 22, 0);
+        if (act4c_parse_u16_str(val_buf, &val) == 0) {
+            return 0;
+        }
+    }
+    if (act4c_def_count >= ACT4C_MAX_DEFINES) {
+        return 0;
+    }
+    slot = act4c_def_count;
+    act4c_def_count++;
+    vi = 0;
+    while (vi < i) {
+        setbyte(&act4c_def_names[slot << 3], vi, getbyte(spec, vi));
+        vi++;
+    }
+    setbyte(&act4c_def_names[slot << 3], i, 0);
+    act4c_def_vals[slot] = val;
+    return 1;
+}
+
+// Parse `ACT4C.PRG <source.a4> [<output.asm>] [-o out] [-I dir] [-D NAME[=VAL]]
+// [--org addr] [--nopreamble|--preamble] [--hw-math]`; sets `act4c_arg_error`.
 u16 act4c_parse_args(void) {
     u16 pos_count = 0;
     u16 has_output = 0;
@@ -993,6 +1068,31 @@ u16 act4c_parse_args(void) {
                 return 0;
             }
             act4c_include_dir_count++;
+        } else if (act4c_equal_ci(act4c_arg_tok, "-D") != 0) {
+            had_flags = 1;
+            status = act4c_next_arg_token(act4c_arg_tok);
+            if (status != 1 || act4c_add_define_str(act4c_arg_tok) == 0) {
+                act4c_arg_error = ACT4C_ARG_ERR_OPT;
+                return 0;
+            }
+        } else if (getbyte(act4c_arg_tok, 0) == ACT4C_CH_MINUS
+            && (getbyte(act4c_arg_tok, 1) == 68 || getbyte(act4c_arg_tok, 1) == 100)
+            && getbyte(act4c_arg_tok, 2) != 0) {
+            had_flags = 1;
+            status = 0;
+            while (status < 30) {
+                parsed_org = getbyte(act4c_arg_tok, status + 2);
+                setbyte(act4c_import_name, status, parsed_org);
+                if (parsed_org == 0) {
+                    break;
+                }
+                status++;
+            }
+            setbyte(act4c_import_name, 30, 0);
+            if (act4c_add_define_str(act4c_import_name) == 0) {
+                act4c_arg_error = ACT4C_ARG_ERR_OPT;
+                return 0;
+            }
         } else if (act4c_equal_ci(act4c_arg_tok, "--org") != 0) {
             had_flags = 1;
             status = act4c_next_arg_token(act4c_arg_tok);
@@ -1261,11 +1361,62 @@ u16 act4c_join_dir_path(u16 *dir, u16 *name, u16 *dst) {
     return 1;
 }
 
-// Breadth-first scan loaded files for `import "...";`, loading and lexing each
-// unique imported file relative to its parent, through `-I` dirs, or `/LIB/`.
+// Evaluate `import[COND]` condition token prior to full AST parse.
+// Checks CLI `-D` defines and earlier `const <type> COND = <num>;` in loaded
+// files; undefined identifiers evaluate to 0.
+u16 act4c_eval_import_cond(u16 parent_id, u16 cond_tok, u16 limit_tok) {
+    u16 f = 0;
+    u16 t = 0;
+    u16 end_t = 0;
+    u16 found = 0;
+    u16 val = 0;
+    u16 def_idx = 0;
+    if (act4c_token_type_of(cond_tok) == ACT4C_T_NUMBER) {
+        return act4c_parse_number(cond_tok);
+    }
+    if (act4c_token_type_of(cond_tok) != ACT4C_T_IDENT) {
+        act4c_fail("invalid import[...] condition");
+    }
+    def_idx = act4c_find_define(cond_tok);
+    if (def_idx != ACT4C_NONE) {
+        val = act4c_def_vals[def_idx];
+        found = 1;
+    }
+    while (f <= parent_id) {
+        t = act4c_file_token_start[f];
+        end_t = act4c_file_token_end[f];
+        if (f == parent_id && limit_tok < end_t) {
+            end_t = limit_tok;
+        }
+        while (t + 4 < end_t) {
+            if (act4c_token_equals(t, "const") != 0
+                && act4c_tokens_equal(t + 2, cond_tok) != 0
+                && act4c_token_equals(t + 3, "=") != 0
+                && act4c_token_type_of(t + 4) == ACT4C_T_NUMBER) {
+                val = act4c_parse_number(t + 4);
+                found = 1;
+            }
+            t++;
+        }
+        f++;
+    }
+    if (found != 0) {
+        return val;
+    }
+    return 0;
+}
+
+// Breadth-first scan loaded files for `import "...";` and conditional
+// `import[COND] "...";` / `import[!COND] "...";`, loading and lexing each
+// active unique imported file relative to its parent, `-I` dirs, or `/LIB/`.
 void act4c_check_imports(void) {
     u16 parent_id = 0;
     u16 token_index = 0;
+    u16 str_tok = 0;
+    u16 cond_tok = 0;
+    u16 cond_neg = 0;
+    u16 cond_val = 0;
+    u16 should_import = 1;
     u16 new_id = 0;
     u16 status = 0;
     u16 dir_idx = 0;
@@ -1276,79 +1427,108 @@ void act4c_check_imports(void) {
         token_index = act4c_file_token_start[parent_id];
         while (token_index + 2 < act4c_file_token_end[parent_id]) {
             if (act4c_token_type_of(token_index) == ACT4C_T_KEYWORD
-                && act4c_token_equals(token_index, "import") != 0
-                && act4c_token_type_of(token_index + 1) == ACT4C_T_STRING
-                && act4c_token_type_of(token_index + 2) == ACT4C_T_PUNCT
-                && act4c_token_equals(token_index + 2, ";") != 0) {
-                if (act4c_make_import_paths(parent_id, token_index + 1) == 0) {
-                    act4c_fail("import path is too long or invalid");
+                && act4c_token_equals(token_index, "import") != 0) {
+                should_import = 1;
+                str_tok = token_index + 1;
+                if (act4c_token_equals(str_tok, "[") != 0) {
+                    cond_neg = 0;
+                    cond_tok = str_tok + 1;
+                    if (act4c_token_equals(cond_tok, "!") != 0) {
+                        cond_neg = 1;
+                        cond_tok++;
+                    }
+                    if (cond_tok + 3 >= act4c_file_token_end[parent_id]
+                        || act4c_token_equals(cond_tok + 1, "]") == 0) {
+                        act4c_fail("invalid import[...] syntax");
+                    }
+                    cond_val = act4c_eval_import_cond(parent_id, cond_tok, token_index);
+                    if (cond_neg != 0) {
+                        should_import = (cond_val == 0);
+                    } else {
+                        should_import = (cond_val != 0);
+                    }
+                    str_tok = cond_tok + 2;
                 }
-                // Built-in standard library intercept: `import "sys.a4";` registers
-                // canonical sys_* intrinsics + /LIB/M4R_SYS.asm with 0 source tokens!
-                if (act4c_equal_ci(act4c_import_name, "sys.a4") != 0
-                    || act4c_equal_ci(act4c_import_name, "/LIB/sys.a4") != 0) {
-                    act4c_use_sys = 1;
-                    already_seen = 1;
-                } else {
-                    already_seen = act4c_import_seen(act4c_local_import) != 0
-                        || act4c_import_seen(act4c_lib_import) != 0;
-                }
-                dir_idx = 0;
-                while (already_seen == 0
-                    && dir_idx < act4c_include_dir_count
-                    && getbyte(act4c_import_name, 0) != ACT4C_CH_SLASH) {
-                    if (act4c_join_dir_path(act4c_include_dir_path(dir_idx),
-                            act4c_import_name, act4c_arg_tok) != 0
-                        && act4c_import_seen(act4c_arg_tok) != 0) {
+                if (str_tok + 1 < act4c_file_token_end[parent_id]
+                    && act4c_token_type_of(str_tok) == ACT4C_T_STRING
+                    && act4c_token_type_of(str_tok + 1) == ACT4C_T_PUNCT
+                    && act4c_token_equals(str_tok + 1, ";") != 0) {
+                    if (should_import == 0) {
+                        token_index = str_tok + 2;
+                        continue;
+                    }
+                    if (act4c_make_import_paths(parent_id, str_tok) == 0) {
+                        act4c_fail("import path is too long or invalid");
+                    }
+                    // Built-in standard library intercept: `import "sys.a4";` registers
+                    // canonical sys_* intrinsics + /LIB/M4R_SYS.asm with 0 source tokens!
+                    if (act4c_equal_ci(act4c_import_name, "sys.a4") != 0
+                        || act4c_equal_ci(act4c_import_name, "/LIB/sys.a4") != 0) {
+                        act4c_use_sys = 1;
                         already_seen = 1;
+                    } else {
+                        already_seen = act4c_import_seen(act4c_local_import) != 0
+                            || act4c_import_seen(act4c_lib_import) != 0;
                     }
-                    dir_idx++;
-                }
-                if (already_seen == 0) {
-                    if (act4c_file_count >= ACT4C_MAX_FILES) {
-                        act4c_fail("import file capacity exceeded");
-                    }
-                    new_id = act4c_file_count;
-                    status = act4c_read_source_file(act4c_local_import, new_id);
-                    local_path = act4c_local_import;
                     dir_idx = 0;
-                    while (status == ACT4C_READ_ERR_OPEN
+                    while (already_seen == 0
                         && dir_idx < act4c_include_dir_count
                         && getbyte(act4c_import_name, 0) != ACT4C_CH_SLASH) {
                         if (act4c_join_dir_path(act4c_include_dir_path(dir_idx),
-                                act4c_import_name, act4c_arg_tok) != 0) {
-                            status = act4c_read_source_file(act4c_arg_tok, new_id);
-                            local_path = act4c_arg_tok;
+                                act4c_import_name, act4c_arg_tok) != 0
+                            && act4c_import_seen(act4c_arg_tok) != 0) {
+                            already_seen = 1;
                         }
                         dir_idx++;
                     }
-                    if (status == ACT4C_READ_ERR_OPEN
-                        && act4c_equal_ci(act4c_local_import,
-                            act4c_lib_import) == 0) {
-                        status = act4c_read_source_file(act4c_lib_import, new_id);
-                        local_path = act4c_lib_import;
+                    if (already_seen == 0) {
+                        if (act4c_file_count >= ACT4C_MAX_FILES) {
+                            act4c_fail("import file capacity exceeded");
+                        }
+                        new_id = act4c_file_count;
+                        status = act4c_read_source_file(act4c_local_import, new_id);
+                        local_path = act4c_local_import;
+                        dir_idx = 0;
+                        while (status == ACT4C_READ_ERR_OPEN
+                            && dir_idx < act4c_include_dir_count
+                            && getbyte(act4c_import_name, 0) != ACT4C_CH_SLASH) {
+                            if (act4c_join_dir_path(act4c_include_dir_path(dir_idx),
+                                    act4c_import_name, act4c_arg_tok) != 0) {
+                                status = act4c_read_source_file(act4c_arg_tok, new_id);
+                                local_path = act4c_arg_tok;
+                            }
+                            dir_idx++;
+                        }
+                        if (status == ACT4C_READ_ERR_OPEN
+                            && act4c_equal_ci(act4c_local_import,
+                                act4c_lib_import) == 0) {
+                            status = act4c_read_source_file(act4c_lib_import, new_id);
+                            local_path = act4c_lib_import;
+                        }
+                        if (status == ACT4C_READ_ERR_OPEN) {
+                            act4c_fail("cannot open imported source file");
+                        }
+                        if (status == ACT4C_READ_ERR_STAT) {
+                            act4c_fail("cannot stat imported source file");
+                        }
+                        if (status == ACT4C_READ_ERR_TOO_LARGE) {
+                            act4c_fail("source or import exceeds resident capacity");
+                        }
+                        if (status == ACT4C_READ_ERR_IO
+                            || status == ACT4C_READ_ERR_SHORT) {
+                            act4c_fail("imported source read failed");
+                        }
+                        if (status == ACT4C_READ_ERR_CLOSE) {
+                            act4c_fail("imported source close failed");
+                        }
+                        act4c_copy_path(act4c_file_path(new_id), local_path);
+                        act4c_file_count++;
+                        if (act4c_lex_file(new_id) == 0) {
+                            act4c_lex_fail();
+                        }
                     }
-                    if (status == ACT4C_READ_ERR_OPEN) {
-                        act4c_fail("cannot open imported source file");
-                    }
-                    if (status == ACT4C_READ_ERR_STAT) {
-                        act4c_fail("cannot stat imported source file");
-                    }
-                    if (status == ACT4C_READ_ERR_TOO_LARGE) {
-                        act4c_fail("source or import exceeds resident capacity");
-                    }
-                    if (status == ACT4C_READ_ERR_IO
-                        || status == ACT4C_READ_ERR_SHORT) {
-                        act4c_fail("imported source read failed");
-                    }
-                    if (status == ACT4C_READ_ERR_CLOSE) {
-                        act4c_fail("imported source close failed");
-                    }
-                    act4c_copy_path(act4c_file_path(new_id), local_path);
-                    act4c_file_count++;
-                    if (act4c_lex_file(new_id) == 0) {
-                        act4c_lex_fail();
-                    }
+                    token_index = str_tok + 2;
+                    continue;
                 }
             }
             token_index++;
@@ -1446,8 +1626,7 @@ u16 act4c_add_symbol(u16 token_id, u16 kind) {
     act4c_symbol_flags[act4c_symbol_count] = 0;
     act4c_symbol_init_start[act4c_symbol_count] = 0;
     act4c_symbol_init_count[act4c_symbol_count] = 0;
-    act4c_symbol_param_start[act4c_symbol_count] = 0;
-    act4c_symbol_param_count[act4c_symbol_count] = 0;
+    act4c_symbol_param_info[act4c_symbol_count] = 0;
     act4c_symbol_count++;
     return act4c_symbol_count - 1;
 }
@@ -1594,7 +1773,7 @@ void act4c_parse_type_atom(void) {
             }
             if ((act4c_symbol_flags[symbol_id] & ACT4C_FLAG_FUNC_PTR) != 0) {
                 act4c_parse_type_is_function = 1;
-                act4c_parse_type_params = act4c_symbol_param_count[symbol_id];
+                act4c_parse_type_params = act4c_symbol_param_info[symbol_id] & 0x00FF;
             }
         } else {
             act4c_parse_type_kind = ACT4C_TYPE_AGGREGATE;
@@ -1932,11 +2111,18 @@ u16 act4c_parse_const_expr(void) {
                 act4c_parse_pos++;
             } else if (act4c_token_type_of(token_id) == ACT4C_T_IDENT) {
                 symbol_id = act4c_find_symbol(token_id);
-                if (symbol_id == ACT4C_NONE
-                    || act4c_symbol_kind[symbol_id] != ACT4C_SYM_CONST) {
-                    act4c_parse_fail("expression is not a constant");
+                if (symbol_id == ACT4C_NONE) {
+                    symbol_id = act4c_find_define(token_id);
+                    if (symbol_id == ACT4C_NONE) {
+                        act4c_parse_fail("expression is not a constant");
+                    }
+                    value = act4c_def_vals[symbol_id];
+                } else {
+                    if (act4c_symbol_kind[symbol_id] != ACT4C_SYM_CONST) {
+                        act4c_parse_fail("expression is not a constant");
+                    }
+                    value = act4c_symbol_value[symbol_id];
                 }
-                value = act4c_symbol_value[symbol_id];
                 act4c_parse_pos++;
             } else {
                 act4c_parse_fail("expected constant value");
@@ -2124,7 +2310,7 @@ void act4c_parse_type_def(void) {
         act4c_symbol_value[symbol_id] = act4c_parse_type_size;
         act4c_symbol_words[symbol_id] = act4c_parse_type_size;
         act4c_symbol_aggregate[symbol_id] = act4c_parse_type_symbol;
-        act4c_symbol_param_count[symbol_id] = act4c_parse_type_params;
+        act4c_symbol_param_info[symbol_id] = act4c_parse_type_params & 0x00FF;
         act4c_symbol_flags[symbol_id] = ACT4C_FLAG_ALIAS;
         if (act4c_parse_type_pointer != 0) {
             act4c_symbol_flags[symbol_id] =
@@ -2413,7 +2599,7 @@ void act4c_parse_global_decl(u16 type_kind, u16 type_size, u16 type_pointer,
     act4c_symbol_words[symbol_id] = array_words;
     act4c_symbol_init_start[symbol_id] = init_start;
     act4c_symbol_init_count[symbol_id] = init_count;
-    act4c_symbol_param_count[symbol_id] = type_params;
+    act4c_symbol_param_info[symbol_id] = type_params & 0x00FF;
     if (init_count != 0 && all_zero != 0 && init_count == array_words) {
         act4c_symbol_flags[symbol_id] =
             act4c_symbol_flags[symbol_id] | ACT4C_FLAG_ALL_ZERO;
@@ -2562,8 +2748,8 @@ void act4c_parse_function(u16 return_kind, u16 return_size,
         act4c_has_trap_handlers = 1;
     }
     act4c_symbol_words[symbol_id] = return_size;
-    act4c_symbol_param_start[symbol_id] = act4c_param_arena_count;
-    act4c_symbol_param_count[symbol_id] = params;
+    act4c_symbol_param_info[symbol_id] =
+        (act4c_param_arena_count << 8) | (params & 0x00FF);
     param_index = 0;
     while (param_index < params) {
         act4c_param_tokens[act4c_param_arena_count] =
@@ -2612,6 +2798,14 @@ void act4c_parse_program(void) {
                 act4c_parse_pos++;
             } else if (act4c_at_text("import") != 0) {
                 act4c_parse_pos++;
+                if (act4c_at_text("[") != 0) {
+                    act4c_parse_pos++;
+                    while (act4c_parse_pos < file_end
+                        && act4c_at_text("]") == 0) {
+                        act4c_parse_pos++;
+                    }
+                    act4c_expect_text("]");
+                }
                 if (act4c_token_type_of(act4c_parse_pos) != ACT4C_T_STRING) {
                     act4c_parse_fail("expected import path");
                 }
@@ -2870,8 +3064,8 @@ void act4c_emit_jz_label(u16 label) {
 // or `ACT4C_NONE`.
 u16 act4c_codegen_find_param(u16 token_id) {
     u16 i = 0;
-    u16 start = act4c_symbol_param_start[act4c_codegen_function_id];
-    u16 count = act4c_symbol_param_count[act4c_codegen_function_id];
+    u16 start = act4c_symbol_param_info[act4c_codegen_function_id] >> 8;
+    u16 count = act4c_symbol_param_info[act4c_codegen_function_id] & 0x00FF;
     while (i < count) {
         if (act4c_tokens_equal(token_id, act4c_param_tokens[start + i]) != 0) {
             return i;
@@ -3084,7 +3278,7 @@ void act4c_codegen_find_reachable(void) {
     if (act4c_opt_hw_math != 0 && act4c_opt_nopreamble != 0) {
         j = act4c_find_symbol_name("sys_puts");
         if (j != ACT4C_NONE && act4c_symbol_kind[j] == ACT4C_SYM_FUNC
-            && act4c_symbol_param_count[j] == 1
+            && (act4c_symbol_param_info[j] & 0x00FF) == 1
             && act4c_is_reachable(j) == 0) {
             act4c_mark_reachable(j);
             act4c_function_queue[queue_count] = j;
@@ -3178,7 +3372,7 @@ void act4c_codegen_emit_variable_label(u16 token_id) {
     if (index != ACT4C_NONE) {
         act4c_codegen_emit_function_label(act4c_codegen_function_id,
             act4c_param_tokens[
-                act4c_symbol_param_start[act4c_codegen_function_id] + index]);
+                (act4c_symbol_param_info[act4c_codegen_function_id] >> 8) + index]);
         return;
     }
     index = act4c_codegen_find_local(token_id);
@@ -3269,6 +3463,11 @@ void act4c_codegen_load_simple(u16 token_id) {
                     return;
                 }
             }
+            symbol_id = act4c_find_define(token_id);
+            if (symbol_id != ACT4C_NONE) {
+                act4c_emit_load16_hex("LOAD16  R1, ", act4c_def_vals[symbol_id]);
+                return;
+            }
             act4c_parse_fail("unknown identifier");
         }
         if (act4c_symbol_kind[symbol_id] == ACT4C_SYM_CONST) {
@@ -3352,7 +3551,7 @@ void act4c_codegen_lvalue_chain(u16 base_token) {
     act4c_lval_is_array = 0;
     act4c_lval_elem_words = 1;
     if (param_index != ACT4C_NONE) {
-        param_slot = act4c_symbol_param_start[act4c_codegen_function_id]
+        param_slot = (act4c_symbol_param_info[act4c_codegen_function_id] >> 8)
             + param_index;
         act4c_lval_agg = act4c_param_type[param_slot];
         act4c_lval_is_ptr = 1;
@@ -3762,7 +3961,7 @@ void act4c_codegen_call(void) {
     }
     idx = act4c_codegen_find_param(call_token);
     if (idx != ACT4C_NONE) {
-        param_start = act4c_symbol_param_start[act4c_codegen_function_id] + idx;
+        param_start = (act4c_symbol_param_info[act4c_codegen_function_id] >> 8) + idx;
         if ((act4c_param_flags[param_start] & ACT4C_FLAG_FUNC_PTR) == 0) {
             act4c_parse_fail("call target is not callable");
         }
@@ -3807,11 +4006,11 @@ void act4c_codegen_call(void) {
                 }
             } else if (act4c_symbol_kind[sym] == ACT4C_SYM_FUNC) {
                 is_indirect = 0;
-                expected_args = act4c_symbol_param_count[sym];
+                expected_args = act4c_symbol_param_info[sym] & 0x00FF;
             } else if (act4c_symbol_kind[sym] == ACT4C_SYM_GLOBAL
                 && (act4c_symbol_flags[sym] & ACT4C_FLAG_FUNC_PTR) != 0) {
                 is_indirect = 1;
-                expected_args = act4c_symbol_param_count[sym];
+                expected_args = act4c_symbol_param_info[sym] & 0x00FF;
                 sym = call_token;
             } else {
                 act4c_parse_fail("unknown function");
@@ -3881,7 +4080,7 @@ void act4c_codegen_call(void) {
         act4c_codegen_load_simple(sym);
         act4c_emit_text("LD      R2, R1\r\nLINK    R2, R0\r\n");
     } else {
-        param_start = act4c_symbol_param_start[sym];
+        param_start = act4c_symbol_param_info[sym] >> 8;
         while (arg_count != 0) {
             arg_count--;
             act4c_emit_pop_r1();
@@ -3986,7 +4185,7 @@ void act4c_codegen_spawn(void) {
             fspawn = act4c_find_symbol_name("fiber_spawn");
             if (fspawn == ACT4C_NONE
                 || act4c_symbol_kind[fspawn] != ACT4C_SYM_FUNC
-                || act4c_symbol_param_count[fspawn] != 1) {
+                || (act4c_symbol_param_info[fspawn] & 0x00FF) != 1) {
                 act4c_parse_fail("spawn(fn) requires importing fiber.a4 (fiber_spawn)");
             }
             act4c_parse_pos += 2;
@@ -3994,7 +4193,7 @@ void act4c_codegen_spawn(void) {
             act4c_emit_symbol_name(fn_sym);
             act4c_emit_text("\r\nLOAD16  R0, ");
             act4c_codegen_emit_function_label(fspawn,
-                act4c_param_tokens[act4c_symbol_param_start[fspawn]]);
+                act4c_param_tokens[act4c_symbol_param_info[fspawn] >> 8]);
             act4c_emit_text("\r\nLD      (R0), R1\r\nRCALL   _fiber_spawn\r\n");
             return;
         }
@@ -5304,12 +5503,12 @@ u16 act4c_emit_hw_math_runtime(void) {
         if (act4c_opt_nopreamble != 0 && puts_sym != ACT4C_NONE
             && act4c_symbol_kind[puts_sym] == ACT4C_SYM_FUNC
             && act4c_is_reachable(puts_sym) != 0
-            && act4c_symbol_param_count[puts_sym] == 1) {
+            && (act4c_symbol_param_info[puts_sym] & 0x00FF) == 1) {
             if (act4c_append_text("LOAD16 R1, _act4_hw_math_err_msg\nLOAD16 R0, ") == 0) {
                 return 0;
             }
             act4c_codegen_emit_function_label(puts_sym,
-                act4c_param_tokens[act4c_symbol_param_start[puts_sym]]);
+                act4c_param_tokens[act4c_symbol_param_info[puts_sym] >> 8]);
             if (act4c_append_text("\nLD (R0), R1\nRCALL _sys_puts\n") == 0) {
                 return 0;
             }
@@ -5514,6 +5713,19 @@ u16 act4c_build_output(void) {
         return 0;
     }
     i = 0;
+    while (i < act4c_def_count) {
+        if (act4c_find_symbol_name(&act4c_def_names[i << 3]) == ACT4C_NONE) {
+            if (act4c_append_text(".define ") == 0
+                || act4c_append_text(&act4c_def_names[i << 3]) == 0
+                || act4c_append_text(" 0x") == 0
+                || act4c_append_hex16(act4c_def_vals[i]) == 0
+                || act4c_append_text("\r\n") == 0) {
+                return 0;
+            }
+        }
+        i++;
+    }
+    i = 0;
     while (i < act4c_symbol_count) {
         flags = act4c_symbol_flags[i];
         sym_kind = act4c_symbol_kind[i];
@@ -5537,7 +5749,7 @@ u16 act4c_build_output(void) {
             if (act4c_append_text("; function ") == 0
                 || act4c_append_symbol_name(i) == 0
                 || act4c_append_text(" params=") == 0
-                || act4c_append_u16(act4c_symbol_param_count[i]) == 0
+                || act4c_append_u16(act4c_symbol_param_info[i] & 0x00FF) == 0
                 || act4c_append_text(" return=") == 0
                 || act4c_append_u16(act4c_symbol_type[i]) == 0
                 || act4c_append_text("\r\n") == 0) {
@@ -5724,9 +5936,9 @@ u16 act4c_build_output(void) {
     while (i < act4c_symbol_count) {
         if (act4c_symbol_kind[i] == ACT4C_SYM_FUNC
             && act4c_is_reachable(i) != 0) {
-            param_start = act4c_symbol_param_start[i];
+            param_start = act4c_symbol_param_info[i] >> 8;
             j = 0;
-            while (j < act4c_symbol_param_count[i]) {
+            while (j < (act4c_symbol_param_info[i] & 0x00FF)) {
                 if (act4c_append_text("_") == 0
                     || act4c_append_symbol_name(i) == 0
                     || act4c_append_text("_") == 0

@@ -1,6 +1,6 @@
 # MicroRISC4 Phase 5 Roadmap: Physical Speed Wall, FP4x4 / Vectors / Matrices, ThinServer MR4OS, Shell 2.0, Software Tools & ACT4 Stdlib
 
-> **Status:** Active — **Tracks Q.1–Q.3 & ALL OF TRACK R (R.1–R.4) COMPLETE!** (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt; `Fp4x4Accelerator` + native ACT4 `fp4`/`fp4x4` + `mlp_fp4.a4` + `VectorEngine` DMA + `lib/mat.a4` + 16-core `4×4` Mesh Cannon GEMM `gemm_fp4.a4` — ALL tests green!); next: **Track S** (`ThinServer` MR4OS Integration)! *(Deferred to end of Phase 5: Q.3a 45 nm revisit to cross `2.1+ GHz` & Q.4 256-core Node ORFS).*
+> **Status:** Active — **Tracks Q.1–Q.3, R (R.1–R.4), S.1–S.4, T (T.1–T.3), U (U.1–U.3), and V (V.1–V.4) COMPLETE!** (**`648.17 MHz`** IHP 130 nm / **`316.47 MHz`** Sky130 HS / **`1.923 GHz`** 45 nm / **`3.78 / 4.55 / 5.29 GHz`** 7 nm Multi-Vt; `Fp4x4` + `VectorEngine` + `lib/mat.a4` + 16c Cannon GEMM; `ThinServer` + Colorlight 8-core SDRAM; Shell 2.0; Software Tools + `MBUILD` + `ROFF`/`MAN` + 3 games; ACT4 DCE + `std_*.a4` + `for`/`switch`/`enum`/`type Alias`/`const` ROM tables + `import[COND]`/`-D`). Remaining: **Phase 5b** (**S.6** ThinServer network proxy, **W.2** 31-char LFNs, **W.1 + S.5** BootOS/`MR.OS` + Colorlight 8c SDRAM boot, **W.3–W.4** "Mr OS" naming + docs/`--help`/tutorial) + **Q.3a-revisit** (45 nm `>= 2.1 GHz`) + **Q.4** (256-core Node ORFS).
 > **Related Documents:** [Archived/Roadmap_Phase4.md](Archived/Roadmap_Phase4.md) · [Road_to_Pocket_Supercomputer.md](Road_to_Pocket_Supercomputer.md) · [Engineering_Playbook.md](Engineering_Playbook.md) · [ThinServer](https://github.com/jockm/ThinServer) · [tapeout/README.md](../tapeout/README.md)
 
 ---
@@ -34,7 +34,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
 
 ## 2. Phase 5 Execution Order & Detailed Tracks
 
-> **Recommended Order:** **Track Q → Track R → Track S → Track T → Track U → Track V** *(or interleave hardware Tracks Q/R with OS/toolchain Tracks S/T/U/V in small, independently verifiable bites).*
+> **Recommended Order:** **Track Q → Track R → Track S → Track T → Track U → Track V → Track W (Phase 5b)** *(or interleave hardware Tracks Q/R with OS/toolchain Tracks S/T/U/V/W in small, independently verifiable bites).*
 
 ---
 
@@ -167,8 +167,10 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Verified **`dart test test/sdram_controller_test.dart test/cache_subsystem_test.dart test/cl5_top_test.dart` (`11/11` PASS)** including 4-core concurrent writeback/eviction/readback slice isolation on a pin-level `M12L64322A` model (`CS#=GND`), plus real ECP5-25F (`LFE5U-25F-6BG256C`) synthesis & `nextpnr-ecp5` P&R:
     - **4-core `cl5-mr4os` (48 MHz):** `9,318 LUT4` (`10,506/24,288 TRELLIS_COMB` = 43%), `4,569 TRELLIS_FF` (18%), `96 DPR16X4`, `46/56 DP16KD` (82%), `2 IOLOGIC` + `15 SIOLOGIC` (`1 ODDRX1F` + all 16 DQ IOBs), **`102.44 MHz`** post-route $F_{\max}$ (PASS).
     - **8-core `cl5-sdram-8core` (72 MHz, 8× full 64K-word SDRAM cores!):** `18,624 LUT4` (`20,760/24,288 TRELLIS_COMB` = 85%), `8,789 TRELLIS_FF` (36%), `192 DPR16X4`, `32/56 DP16KD` (57%), `2 IOLOGIC` + `15 SIOLOGIC`, 8/8 `cl5_rst_core_*` repeaters preserved, **`104.18 MHz`** post-route $F_{\max}$ (PASS at 72 MHz).
-- [ ] **S.5 Colorlight 5A-75B 8-Core ThinServer SDRAM ROM Bootloader (Before Phase 5 Close)**
-  - Add a compact ~300-word ThinServer ROM bootloader in Core 0's `2K` local BRAM (`0x0100`–`0x07FF`) for `cl5-sdram-8core` that connects to ThinServer over UART on power-up, streams `os_main_thin.bin` (up to 62K words, `--org 0x0800`) into Core 0's 64K-word SDRAM slice, and jumps directly into MR4OS — enabling **8 full 64K-word cores (1 OS + 7 workers) at 72 MHz** on the Colorlight 5A-75B without rebuilding bitstreams for OS updates.
+- [ ] **S.5 Colorlight 5A-75B 8-Core ThinServer SDRAM ROM Bootloader *(Unified with Track W.1 BootOS)***
+  - Deploy **BootOS** (Track **W.1**) into Core 0's `2K` local BRAM (`0x0100`–`0x07FF`) on `cl5-sdram-8core` so Colorlight connects to ThinServer over UART on power-up, streams `/MR.OS` (`os_main_thin.bin`, up to 62K words) into Core 0's 64K-word SDRAM slice, and jumps directly into Mr OS — enabling **8 full 64K-word cores (1 OS + 7 workers) at 72 MHz** on the Colorlight 5A-75B without rebuilding bitstreams for OS updates.
+- [ ] **S.6 `ThinServer` Network Proxy API Support *(Phase 5b)***
+  - Audit `ThinServer`'s live network proxy protocol (sockets/HTTP/TCP proxy opcodes & framing in `ThinServer`), add kernel Trap-1 network syscalls in `os_thinserver.a4` / `os_syscall.a4`, provide a clean user-space ACT4 library (`lib/net.a4`), and ship a working `/BIN/` network client example + automated `tools/test_thinsrv.py` coverage.
 
 ---
 
@@ -248,6 +250,33 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - **`const T LUT[N] = { ... };` / `LUT[]`** — ROM lookup tables placed in `.rodata` BEFORE `_act4_bss_start` (**0 BSS words**), subject to V.1 DCE, with compile-time write protection (`cannot modify const`).
     - **Short-circuit `&&` / `||` guarantees & sharper diagnostics** (const write rejection, duplicate `case`, `default` ordering, `break`/`continue` validation, function call arity checking in `act4c.py`).
   - Documented in `sdcard/DOC/ACT4.ROF`; added `tools/test_act4_v3.py` + `make test-act4-v3` — verified **`3/3` PASS** (host `-O0`/`-O1`, `6/6` host diagnostics, live resident `ACT4C.PRG` + `ASM.PRG` full V.3 compile/DCE/diagnostics/execution `V3_RESIDENT_OK`), plus `make test-act4c` (`9/9`), `make test-act4c-opt` (`2/2`), `make test-stdlib` (`6/6`), `resident_compiler` (`4/4`), and `resident_toolchain_e2e` (`1/1`).
+- [x] **V.4 ACT4 Conditional Compilation (`import[COND]` / `import[!COND]`) *(Phase 5b, Host + Resident Parity)***
+  - Extended `import` syntax in **both** `tools/act4c.py` and resident `mr4src/act4/apps/act4c.a4` (`ACT4C.PRG`, packed `act4c_symbol_param_info` and trimmed path/IO buffers so `_act4_bss_end = 0xF9FA`, `+262` words below `ASP = 0xFAFF`) to support optional compile-time condition brackets:
+    - `import[COND] "file.a4";` — imports the file iff `COND` evaluates non-zero (supporting CLI `-D NAME[=VAL]`, earlier in-file `const`, numeric literals, and `!` negation; undefined names evaluate to `0`; skipped files need not exist on disk).
+    - `import[!COND] "file.a4";` — imports the file iff `COND` is `0` or undefined.
+  - Added CLI `-D NAME[=VAL]` / `-DNAME[=VAL]` compile-time constant definitions to both `tools/act4c.py` and `ACT4C.PRG` (also usable as `u16` constants in code and `.define` output).
+  - Documented in `sdcard/DOC/ACT4.ROF` and verified **`tools/test_act4_v3.py` (`5/5` PASS)** (host + resident `ACT4C.PRG` + `ASM.PRG` undef / `-D` / `-D NAME=VAL` / in-file `const` tests), `make test-act4c` (`9/9`), `make test-act4c-opt` (`2/2`), `make test-stdlib` (`6/6`), `resident_compiler` (`4/4`), and `resident_toolchain_e2e` (`1/1`).
+
+---
+
+### Track W: Phase 5b — "Mr OS" Identity, BootOS (`MR.OS`), Long Filenames & Documentation
+*Goal: Graduate MR4OS ("Mr OS") into a self-booting, friendly, thoroughly documented personal workstation — with a unified SD/ThinServer stage-1 bootloader (`BootOS`), 31-character long filenames, consistent "Mr OS" identity, universal `--help`/usage output, and a hands-on tutorial.*
+
+- [ ] **W.1 `BootOS` Stage-1 Bootloader (`MR.OS` from SD Card or ThinServer)**
+  - Build a compact stage-1 bootloader (`BootOS`) loaded into Core 0 at reset (fitting inside Core 0's BRAM/SPI boot image on ULX3S and Core 0's 2K SDRAM-cached BRAM on Colorlight 5A-75B `cl5-sdram-8core`, unifying Track **S.5**):
+    - Probes SD Card (if present) and/or `ThinServer` over UART, prints clear boot status messages to the console, and provides an interactive boot-configuration prompt/timeout (e.g., choosing boot device or options).
+    - Loads `/MR.OS` from the root of the active boot device into Core 0 RAM/SDRAM and transfers control cleanly into full Mr OS.
+    - Enables updating (and eventually compiling) Mr OS directly on Mr OS and rebooting straight into the newly built `/MR.OS` without reflashing FPGA bitstreams.
+- [ ] **W.2 Long Filenames (up to 31 Characters across FAT32 & ThinServer)**
+  - Extend filename support beyond 8.3 to **up to 31 characters** (matching `ThinServer`'s 31-char limit without the RAM overhead of full 255-char FAT32 LFNs):
+    - Add compact 31-char VFAT LFN read/create/rename/unlink support in `mr4src/act4/os/os_fat32.a4` and `tools/mksdimage.py` (preserving backwards-compatible 8.3 SFN aliases).
+    - Align `DirEntry`, `os_vfs.a4`, `os_vfs_thin.a4`, `os_shell.a4`, `lib/sys.a4`, and `/BIN/` tools (`ls`, `find`, `cat`, `act4c`, `asm`, `mbuild`, etc.) to 31-char filenames end-to-end.
+- [ ] **W.3 Adopt "Mr OS" Alias Across Docs, Banners & Code**
+  - Keep the official name **MR4OS** where technical/ABI-relevant while adopting the friendlier **"Mr OS"** alias consistently across boot banners, prompts/help text, `/DOC/*.ROF` manuals, `Documentation/`, and comments.
+- [ ] **W.4 Complete Documentation, Universal `--help` / Usage & Mr OS Tutorial**
+  - Audit every `/BIN/*.PRG` utility and shell built-in so every program prints crisp usage instructions and responds cleanly to `--help` (and `-h`), including filter tools like `cat`, `wc`, `grep`, `tail`, `more`, `diff`, `find`, `ls`, `ps`, `mbuild`, `roff`, `man`, `act4c`, `asm`, `xi`, and games.
+  - Bring all `Documentation/` guides and in-OS `/DOC/*.ROF` manuals completely up to date with Phase 5 / 5b features (Shell 2.0, ThinServer, Software Tools, ACT4 stdlib + V.3/V.4 syntax, BootOS, LFNs, network proxy).
+  - Write a hands-on **Mr OS Getting Started Tutorial** (covering shell basics, pipes/scripts, editing with `xi`, compiling/building with `act4c`/`mbuild`, ThinServer & UI apps) available both in `Documentation/` and in-OS via `! MAN TUTORIAL`.
 
 ---
 
@@ -267,4 +296,5 @@ Phase 5 is complete when:
 2. **`FP4x4`, Vectors & Matrices:** `fp4` / `fp4x4` hardware accelerator + ACT4 language support + chosen vector and matrix extensions pass ROHD/simulator/FPGA tests with a live quantized compute & distributed 2D-mesh GEMM demo.
 3. **`ThinServer` MR4OS:** Colorlight 5A-75B boots MR4OS over a single UART with working `ThinServer` remote FS, time syscalls, local/remote console switching, and at least 2 live UI apps.
 4. **Shell 2.0 & Software Tools:** Redirection (`<`, `>`, `>>`), pipelines (`|`), `if`/`else`/`while` scripts, `ls -l`, `more`, `wc`, `tail`, `diff`, `find`, `grep`, `MBUILD.PRG`, `ROFF.PRG` + `!MAN`, and >= 2 games run natively on MR4OS and pass `tools/test_os.py`.
-5. **ACT4 Stdlib & Selective DCE:** Importing `std_*.a4` emits only referenced functions/runtime stubs on both host `act4c.py` and resident `ACT4C.PRG`, with `for`, `switch`, `enum`, and ROM `const` tables verified end-to-end.
+5. **ACT4 Stdlib, Ergonomics & Conditional Imports:** Importing `std_*.a4` emits only referenced functions/runtime stubs on both host `act4c.py` and resident `ACT4C.PRG`, with `for`, `switch`, `enum`, ROM `const` tables, and `import[COND]`/`import[!COND]` verified end-to-end.
+6. **Phase 5b Mr OS Polish:** `BootOS` boots `/MR.OS` from SD Card or `ThinServer` (including 8-core Colorlight SDRAM), `ThinServer` network proxy syscalls work from user apps, 31-character long filenames work across FAT32 and `ThinServer`, "Mr OS" branding is adopted, and all tools/docs have `--help`/usage plus an in-OS tutorial.

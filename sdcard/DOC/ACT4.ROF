@@ -18,6 +18,12 @@ at address 0x0400 in each worker core's 64K-word address space.
 .nf
 u16, u16*, arrays, structs    16-bit word-addressed types
 f16, fp4, fp4x4               Hardware/soft float & packed FP4
+type Alias = Target;          Type aliases (typedef)
+enum [Name] { A, B = 5, };    Auto-incrementing compile-time enums
+const u16 LUT[N] = { ... };   ROM/.rodata lookup tables (0 BSS)
+for (init; cond; step) { }    Loop (`continue` executes step)
+switch (x) { case K1, K2: }   No auto-fallthrough (`continue;` falls
+                              through to next arm; `break;` exits)
 getbyte(buf, i) / setbyte()   Packed 2-bytes-per-word string I/O
 const u16 N = ...;            Compile-time constants
 .fi

@@ -131,8 +131,8 @@ TOKEN_TYPES = [
 ]
 
 KEYWORDS = {
-    "u16", "f16", "fp4", "fp4x4", "void", "type", "func", "const", "if", "else", "while",
-    "return", "break", "continue", "asm", "trap", "sizeof", "import",
+    "u16", "f16", "fp4", "fp4x4", "void", "type", "enum", "func", "const", "if", "else", "while",
+    "for", "switch", "return", "break", "continue", "asm", "trap", "sizeof", "import",
     "getbyte", "setbyte", "true", "false",
     "chan", "mbox", "send", "recv", "select", "case", "default", "spawn"
 }
@@ -366,6 +366,23 @@ class WhileStmt(ASTNode):
         self.cond = cond
         self.body = body
 
+class ForStmt(ASTNode):
+    def __init__(self, init: Optional[ASTNode], cond: Optional[Any], step: Optional[ASTNode], body: List[ASTNode]):
+        self.init = init
+        self.cond = cond
+        self.step = step
+        self.body = body
+
+class SwitchCase(ASTNode):
+    def __init__(self, values: Optional[List[int]], body: List[ASTNode]):
+        self.values = values  # None for default arm; list of 16-bit ints for case arm
+        self.body = body
+
+class SwitchStmt(ASTNode):
+    def __init__(self, expr: Any, arms: List[SwitchCase]):
+        self.expr = expr
+        self.arms = arms
+
 class ReturnStmt(ASTNode):
     def __init__(self, expr: Optional[Any] = None):
         self.expr = expr
@@ -515,17 +532,22 @@ class SelectStmt(ASTNode):
 class Parser:
     def __init__(self, tokens: List[Token], structs: Dict[str, StructDef], constants: Dict[str, int],
                  str_dedup: Optional[Dict[str, str]] = None, f16_constants: Optional[set] = None,
-                 fp4_constants: Optional[set] = None, fp4x4_constants: Optional[set] = None):
+                 fp4_constants: Optional[set] = None, fp4x4_constants: Optional[set] = None,
+                 type_aliases: Optional[Dict[str, TypeDesc]] = None,
+                 import_cb: Optional[Any] = None, filepath: str = ""):
         self.tokens = tokens
         self.pos = 0
         self.structs = structs
         self.constants = constants
+        self.type_aliases: Dict[str, TypeDesc] = type_aliases if type_aliases is not None else {}
+        self.import_cb = import_cb
+        self.filepath = filepath
         self.f16_constants: set = f16_constants if f16_constants is not None else set()
         self.fp4_constants: set = fp4_constants if fp4_constants is not None else set()
         self.fp4x4_constants: set = fp4x4_constants if fp4x4_constants is not None else set()
         self.string_literals: List[Tuple[str, str]] = []
         self.str_dedup: Dict[str, str] = str_dedup if str_dedup is not None else {}
-        self.str_count = 0
+        self.str_count = len(self.str_dedup)
 
     def cur(self) -> Token:
         return self.tokens[self.pos]
@@ -553,23 +575,34 @@ class Parser:
                 nodes.append(CommentNode(self.consume("COMMENT").value))
             elif self.match("TYPE"):
                 self.parse_type_def()
+            elif self.match("ENUM"):
+                nodes.extend(self.parse_enum_def())
             elif self.match("CONST"):
                 nodes.append(self.parse_const_decl())
-            elif self.match("U16", "F16", "VOID") or (self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
+            elif self.match("U16", "F16", "VOID") or (self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.cur().value in self.type_aliases or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
                 node = self.parse_top_level_decl()
                 if node:
                     nodes.append(node)
             elif self.match("IMPORT"):
                 self.consume("IMPORT")
-                self.consume("STR_LIT")
+                imp_tok = self.consume("STR_LIT")
                 self.consume("SEMI")
+                if self.import_cb is not None:
+                    nodes.extend(self.import_cb(imp_tok.value[1:-1], self.filepath))
             else:
                 raise CompilerError(f"Unexpected token at top level: {self.cur().value}", self.cur())
         return nodes
 
     def parse_type_def(self):
         self.consume("TYPE")
-        name_tok = self.consume("IDENT", "Expected struct name after 'type'")
+        name_tok = self.consume("IDENT", "Expected type name after 'type'")
+        if self.match("ASSIGN"):
+            # `type Alias = TargetType;` (typedef alias)
+            self.consume("ASSIGN")
+            target = self.parse_type()
+            self.consume("SEMI")
+            self.type_aliases[name_tok.value] = target
+            return
         self.consume("LBRACE")
         fields = []
         offset = 0
@@ -592,10 +625,69 @@ class Parser:
         self.consume("SEMI")
         self.structs[name_tok.value] = StructDef(name_tok.value, fields, self.structs)
 
+    def parse_enum_def(self) -> List[VarDecl]:
+        self.consume("ENUM")
+        if self.match("IDENT"):
+            enum_name = self.consume("IDENT").value
+            self.type_aliases[enum_name] = TypeDesc("u16")
+        self.consume("LBRACE")
+        decls: List[VarDecl] = []
+        next_val = 0
+        while not self.match("RBRACE"):
+            if self.match("COMMENT"):
+                self.consume("COMMENT")
+                continue
+            item_tok = self.consume("IDENT", "Expected enumerator name in enum")
+            if self.match("ASSIGN"):
+                self.consume("ASSIGN")
+                next_val = self.eval_const(self.parse_expr()) & 0xFFFF
+            self.constants[item_tok.value] = next_val
+            decls.append(VarDecl(item_tok.value, TypeDesc("u16"), IntLit(next_val), is_const=True))
+            next_val = (next_val + 1) & 0xFFFF
+            if self.match("COMMA"):
+                self.consume("COMMA")
+            else:
+                break
+        self.consume("RBRACE")
+        self.consume("SEMI")
+        return decls
+
     def parse_const_decl(self) -> VarDecl:
         self.consume("CONST")
         typ = self.parse_type()
         name_tok = self.consume("IDENT")
+        if self.match("LBRACKET"):
+            # `const <type> NAME[N] = { ... };` -> ROM/.rodata lookup table (0 BSS)
+            self.consume("LBRACKET")
+            arr_size = None
+            if not self.match("RBRACKET"):
+                arr_size = self.eval_const(self.parse_expr())
+            self.consume("RBRACKET")
+            self.consume("ASSIGN", "const array requires '= { ... }' initializer")
+            self.consume("LBRACE", "const array initializer must be enclosed in '{ ... }'")
+            array_inits = []
+            while not self.match("RBRACE"):
+                if self.match("COMMENT"):
+                    self.consume("COMMENT")
+                    continue
+                array_inits.append(self.parse_expr())
+                if self.match("COMMA"):
+                    self.consume("COMMA")
+                else:
+                    break
+            self.consume("RBRACE")
+            self.consume("SEMI")
+            if arr_size is None:
+                arr_size = len(array_inits)
+            if arr_size == 0:
+                raise CompilerError(f"const array '{name_tok.value}' cannot have zero length", name_tok)
+            if len(array_inits) > arr_size:
+                raise CompilerError(
+                    f"const array '{name_tok.value}' has {len(array_inits)} initializers for size {arr_size}",
+                    name_tok,
+                )
+            typ.array_size = arr_size
+            return VarDecl(name_tok.value, typ, array_inits=array_inits, is_const=True)
         self.consume("ASSIGN")
         init_expr = self.parse_expr()
         self.consume("SEMI")
@@ -657,6 +749,20 @@ class Parser:
         elif self.match("VOID"):
             self.consume("VOID")
             base = "void"
+        elif self.match("IDENT") and self.cur().value in self.type_aliases:
+            alias_td = self.type_aliases[self.consume("IDENT").value]
+            is_ptr = alias_td.is_pointer
+            if self.match("STAR"):
+                self.consume("STAR")
+                is_ptr = True
+            return TypeDesc(
+                alias_td.base_type,
+                is_pointer=is_ptr,
+                array_size=alias_td.array_size,
+                is_func_ptr=alias_td.is_func_ptr,
+                func_params=alias_td.func_params,
+                func_ret=alias_td.func_ret,
+            )
         elif self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR")):
             base = self.consume("IDENT").value
         else:
@@ -799,7 +905,7 @@ class Parser:
             return True
         if self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN":
             return True
-        if self.match("IDENT") and (self.cur().value in self.structs or self.peek(1).type in ("IDENT", "STAR")):
+        if self.match("IDENT") and (self.cur().value in self.structs or self.cur().value in self.type_aliases or self.peek(1).type in ("IDENT", "STAR")):
             return True
         return False
 
@@ -810,6 +916,10 @@ class Parser:
             return self.parse_if()
         if self.match("WHILE"):
             return self.parse_while()
+        if self.match("FOR"):
+            return self.parse_for()
+        if self.match("SWITCH"):
+            return self.parse_switch()
         if self.match("RETURN"):
             return self.parse_return()
         if self.match("BREAK"):
@@ -857,6 +967,92 @@ class Parser:
             return CallStmt(expr)
 
         raise CompilerError(f"Invalid statement expression: {expr}", self.cur())
+
+    def _parse_simple_stmt_no_semi(self) -> ASTNode:
+        if self.match("INC", "DEC"):
+            op_tok = self.consume(self.cur().type)
+            target = self.parse_unary_or_postfix()
+            return IncDecStmt(target, op_tok.value, is_postfix=False)
+        expr = self.parse_unary_or_postfix()
+        if self.match("INC", "DEC"):
+            op_tok = self.consume(self.cur().type)
+            return IncDecStmt(expr, op_tok.value, is_postfix=True)
+        assign_ops = ["ASSIGN", "ADD_ASSIGN", "SUB_ASSIGN", "MUL_ASSIGN", "DIV_ASSIGN",
+                      "MOD_ASSIGN", "AND_ASSIGN", "OR_ASSIGN", "XOR_ASSIGN", "SHL_ASSIGN", "SHR_ASSIGN"]
+        if self.match(*assign_ops):
+            op_tok = self.consume(self.cur().type)
+            val_expr = self.parse_expr()
+            return AssignStmt(expr, op_tok.value, val_expr)
+        if isinstance(expr, (CallExpr, RecvExpr, SpawnExpr)):
+            return CallStmt(expr)
+        raise CompilerError(f"Invalid for-loop clause expression: {expr}", self.cur())
+
+    def parse_for(self) -> ForStmt:
+        self.consume("FOR")
+        self.consume("LPAREN")
+        init_stmt: Optional[ASTNode] = None
+        if not self.match("SEMI"):
+            init_stmt = self._parse_simple_stmt_no_semi()
+        self.consume("SEMI")
+        cond_expr: Optional[Expr] = None
+        if not self.match("SEMI"):
+            cond_expr = self.parse_expr()
+        self.consume("SEMI")
+        step_stmt: Optional[ASTNode] = None
+        if not self.match("RPAREN"):
+            step_stmt = self._parse_simple_stmt_no_semi()
+        self.consume("RPAREN")
+        self.consume("LBRACE")
+        body: List[ASTNode] = []
+        while not self.match("RBRACE"):
+            body.append(self.parse_stmt())
+        self.consume("RBRACE")
+        return ForStmt(init_stmt, cond_expr, step_stmt, body)
+
+    def parse_switch(self) -> SwitchStmt:
+        self.consume("SWITCH")
+        self.consume("LPAREN")
+        expr = self.parse_expr()
+        self.consume("RPAREN")
+        self.consume("LBRACE")
+        arms: List[SwitchCase] = []
+        seen_vals: set = set()
+        seen_default = False
+        while not self.match("RBRACE"):
+            if self.match("COMMENT"):
+                self.consume("COMMENT")
+                continue
+            if self.match("CASE"):
+                if seen_default:
+                    raise CompilerError("default arm must be last in switch", self.cur())
+                self.consume("CASE")
+                vals: List[int] = []
+                while True:
+                    k_tok = self.cur()
+                    k = self.eval_const(self.parse_expr()) & 0xFFFF
+                    if k in seen_vals:
+                        raise CompilerError(f"Duplicate case value {k} (0x{k:04X}) in switch", k_tok)
+                    seen_vals.add(k)
+                    vals.append(k)
+                    if self.match("COMMA"):
+                        self.consume("COMMA")
+                    else:
+                        break
+                self.consume("COLON")
+                body = self._parse_select_arm_body()
+                arms.append(SwitchCase(vals, body))
+            elif self.match("DEFAULT"):
+                if seen_default:
+                    raise CompilerError("Duplicate 'default' arm in switch", self.cur())
+                seen_default = True
+                self.consume("DEFAULT")
+                self.consume("COLON")
+                body = self._parse_select_arm_body()
+                arms.append(SwitchCase(None, body))
+            else:
+                raise CompilerError(f"Expected 'case' or 'default' in switch, got '{self.cur().value}'", self.cur())
+        self.consume("RBRACE")
+        return SwitchStmt(expr, arms)
 
     def parse_send_stmt(self) -> SendStmt:
         self.consume("SEND")
@@ -1262,8 +1458,7 @@ class Parser:
             s = self.consume("STR_LIT").value[1:-1]
             if s in self.str_dedup:
                 return StrLit(s, label=self.str_dedup[s])
-            lbl = f"_str_lit_{self.str_count}"
-            self.str_count += 1
+            lbl = f"_str_lit_{len(self.string_literals)}"
             self.str_dedup[s] = lbl
             self.string_literals.append((lbl, s))
             return StrLit(s, label=lbl)
@@ -2347,6 +2542,8 @@ class CodeGen:
         self.functions: Dict[str, FunctionDef] = {}
         self.current_func: Optional[FunctionDef] = None
         self.loop_stack: List[Tuple[str, str]] = []
+        self.switch_depth: int = 0
+        self.max_switch_depth: int = 0
         self.trap_bindings: Dict[int, str] = {}
         self.bss_entries: List[Tuple[str, int]] = []
         self.safe_cache_syms: set = set()
@@ -3029,13 +3226,13 @@ class CodeGen:
         # whole-program DCE of globals, string literals, scratch slots, and M4R_LIB.asm.
         referenced_syms = self._collect_asm_symbol_refs(self.asm)
 
-        # Fixed-point closure over reachable global initializers (e.g. pointer tables)
+        # Fixed-point closure over reachable global initializers (e.g. pointer tables & const arrays)
         if reachable is not None:
             changed = True
             while changed:
                 changed = False
                 for gname, decl in self.global_vars.items():
-                    if decl.is_const or decl.address is not None:
+                    if (decl.is_const and decl.typ.array_size is None) or decl.address is not None:
                         continue
                     glbl = f"_{gname}"
                     if glbl not in referenced_syms:
@@ -3068,6 +3265,8 @@ class CodeGen:
             lbl = f"_act4_t{i}"
             if reachable is None or lbl in referenced_syms:
                 bss_globals.append((lbl, 1))
+        for i in range(self.max_switch_depth):
+            bss_globals.append((f"_act4_sw_{i}", 1))
 
         data_words = 0
         emitted_globals = 0
@@ -3114,6 +3313,28 @@ class CodeGen:
                 pruned_strings += 1
 
         rodata_words = 0
+        # Const arrays (ROM lookup tables): always emitted in .rodata (0 BSS words)
+        const_arrays_emitted = False
+        for name, decl in self.global_vars.items():
+            if not (decl.is_const and decl.typ.array_size is not None):
+                continue
+            lbl = f"_{name}"
+            if reachable is not None and lbl not in referenced_syms:
+                pruned_globals += 1
+                continue
+            if not const_arrays_emitted:
+                self.emit_raw("")
+                self.emit_raw("; --- Const Lookup Tables (.rodata, 0 BSS) ---")
+                const_arrays_emitted = True
+            emitted_globals += 1
+            items = [self.eval_global_init_word(e) for e in (decl.array_inits or [])]
+            while len(items) < decl.typ.array_size:
+                items.append((None, 0))
+            inits = [sym if sym is not None else f"0x{v:04X}" for sym, v in items]
+            self.emit_raw(".align")
+            self.emit_raw(f"{lbl}: .word " + ", ".join(inits))
+            rodata_words += len(items)
+
         if live_strings or ((self.hw_math or self.hw_fpu or self.hw_fp4) and "main" in self.functions):
             self.emit_raw("")
             self.emit_raw("; --- String Literals ---")
@@ -3767,14 +3988,14 @@ class CodeGen:
 
         elif isinstance(stmt, BreakStmt):
             if not self.loop_stack:
-                raise CompilerError("break statement outside of loop")
+                raise CompilerError("break statement outside of loop or switch")
             lbl_break, _ = self.loop_stack[-1]
             self.emit(f"LOAD16  R0, {lbl_break}")
             self.emit(f"JMP     R0")
 
         elif isinstance(stmt, ContinueStmt):
             if not self.loop_stack:
-                raise CompilerError("continue statement outside of loop")
+                raise CompilerError("continue statement outside of loop or switch")
             _, lbl_cont = self.loop_stack[-1]
             self.emit(f"LOAD16  R0, {lbl_cont}")
             self.emit(f"JMP     R0")
@@ -3807,6 +4028,29 @@ class CodeGen:
             self.emit(f"JMP     R0")
             self.emit_raw(f"{lbl_exit}:")
             self.loop_stack.pop()
+
+        elif isinstance(stmt, ForStmt):
+            if stmt.init is not None:
+                self.gen_stmt(stmt.init)
+            lbl_cond = self.new_label("for_cond")
+            lbl_step = self.new_label("for_step")
+            lbl_exit = self.new_label("for_exit")
+            self.loop_stack.append((lbl_exit, lbl_step))
+            self.emit_raw(f"{lbl_cond}:")
+            if stmt.cond is not None:
+                self.gen_cond_branch(stmt.cond, invert=True, target_label=lbl_exit)
+            for s in stmt.body:
+                self.gen_stmt(s)
+            self.emit_raw(f"{lbl_step}:")
+            if stmt.step is not None:
+                self.gen_stmt(stmt.step)
+            self.emit(f"LOAD16  R0, {lbl_cond}")
+            self.emit(f"JMP     R0")
+            self.emit_raw(f"{lbl_exit}:")
+            self.loop_stack.pop()
+
+        elif isinstance(stmt, SwitchStmt):
+            self.gen_switch(stmt)
 
         elif isinstance(stmt, IncDecStmt):
             self.gen_inc_dec(stmt)
@@ -3895,7 +4139,60 @@ class CodeGen:
         self.gen_expr(stmt.vector_expr)
         self.emit(f"TRAP    R1, 0x{stmt.data_byte:02X}")
 
+    def gen_switch(self, stmt: SwitchStmt):
+        depth = self.switch_depth
+        self.switch_depth += 1
+        if self.switch_depth > self.max_switch_depth:
+            self.max_switch_depth = self.switch_depth
+        sw_sym = f"_act4_sw_{depth}"
+        self.gen_expr(stmt.expr)
+        self.emit(f"LOAD16  R0, {sw_sym}")
+        self.emit("LD      (R0), R1")
+        lbl_exit = self.new_label("sw_exit")
+        n_arms = len(stmt.arms)
+        arm_checks = [self.new_label("sw_chk") for _ in range(n_arms)]
+        arm_bodies = [self.new_label("sw_arm") for _ in range(n_arms)]
+        for i, arm in enumerate(stmt.arms):
+            self.emit_raw(f"{arm_checks[i]}:")
+            if arm.values is not None:
+                next_check = arm_checks[i + 1] if (i + 1) < n_arms else lbl_exit
+                for k in arm.values:
+                    self.emit(f"LOAD16  R0, {sw_sym}")
+                    self.emit("LD      R1, (R0)")
+                    self.emit_load_const("R2", k)
+                    self.emit("SUB     R1, R2")
+                    self.emit(f"LOAD16  R0, {arm_bodies[i]}")
+                    self.emit("JMP.Z   R0, R1")
+                self.emit(f"LOAD16  R0, {next_check}")
+                self.emit("JMP     R0")
+            self.emit_raw(f"{arm_bodies[i]}:")
+            # No implicit fallthrough: end of arm jumps to lbl_exit; `break` -> lbl_exit;
+            # `continue` explicitly falls through into the next arm's body!
+            next_body = arm_bodies[i + 1] if (i + 1) < n_arms else lbl_exit
+            self.loop_stack.append((lbl_exit, next_body))
+            for s in arm.body:
+                self.gen_stmt(s)
+            self.loop_stack.pop()
+            self.emit(f"LOAD16  R0, {lbl_exit}")
+            self.emit("JMP     R0")
+        self.emit_raw(f"{lbl_exit}:")
+        self.switch_depth -= 1
+
+    def _check_const_target(self, target: Expr):
+        cur = target
+        while isinstance(cur, (IndexAccess, MemberAccess)):
+            if isinstance(cur, MemberAccess) and cur.is_arrow:
+                return
+            cur = cur.target
+        if isinstance(cur, VarRef) and not self.is_local_var(cur.name):
+            if cur.name in self.constants:
+                raise CompilerError(f"Cannot modify const '{cur.name}'")
+            g = self.global_vars.get(cur.name)
+            if g is not None and g.is_const:
+                raise CompilerError(f"Cannot modify const '{cur.name}'")
+
     def gen_inc_dec(self, stmt: IncDecStmt):
+        self._check_const_target(stmt.target)
         self.gen_lvalue_addr(stmt.target)
         self.emit("LD      R1, (R0)")
         if stmt.op == "++":
@@ -3905,6 +4202,7 @@ class CodeGen:
         self.emit("LD      (R0), R1")
 
     def gen_assign(self, stmt: AssignStmt):
+        self._check_const_target(stmt.target)
         if stmt.op == "=":
             if isinstance(stmt.target, VarRef):
                 self.gen_expr(stmt.value)
@@ -5134,6 +5432,10 @@ class CodeGen:
 
         if isinstance(call.callee, VarRef) and call.callee.name in self.functions:
             fn = self.functions[call.callee.name]
+            if len(call.args) != len(fn.params):
+                raise CompilerError(
+                    f"Function '{fn.name}' expects {len(fn.params)} argument(s), got {len(call.args)}"
+                )
             cur_name = self.current_func.name if self.current_func else ""
             if len(call.args) == 1:
                 pname = fn.params[0][0]
@@ -5211,11 +5513,13 @@ def main():
 
     structs: Dict[str, StructDef] = {}
     constants: Dict[str, int] = {}
+    type_aliases: Dict[str, TypeDesc] = {}
     f16_constants: set = set()
     fp4_constants: set = set()
     fp4x4_constants: set = set()
     parser_obj = Parser(tokens, structs, constants, f16_constants=f16_constants,
-                        fp4_constants=fp4_constants, fp4x4_constants=fp4x4_constants)
+                        fp4_constants=fp4_constants, fp4x4_constants=fp4x4_constants,
+                        type_aliases=type_aliases)
 
     def canonical_file(filepath: str) -> str:
         return os.path.normcase(os.path.realpath(os.path.abspath(filepath)))
@@ -5233,28 +5537,23 @@ def main():
                 return canonical_file(cand)
         raise CompilerError(f"Imported file not found: '{rel_name}'", filename=base_file, line=1)
 
+    def handle_import(rel_name: str, base_file: str) -> List[ASTNode]:
+        imp_abs = resolve_import(rel_name, base_file)
+        if imp_abs in imported_files:
+            return []
+        imported_files.add(imp_abs)
+        return parse_file_with_imports(imp_abs)
+
     def parse_file_with_imports(filepath: str) -> List[ASTNode]:
         with open(filepath, "r", encoding="utf-8") as fh:
             fsrc = fh.read()
         ftoks = tokenize(fsrc, filepath)
         fparser = Parser(ftoks, structs, constants, str_dedup=parser_obj.str_dedup,
                          f16_constants=f16_constants, fp4_constants=fp4_constants,
-                         fp4x4_constants=fp4x4_constants)
-        fparser.str_count = parser_obj.str_count
-        raw_nodes = fparser.parse_program()
-        parser_obj.str_count = fparser.str_count
-        parser_obj.string_literals.extend(fparser.string_literals)
-
-        out_nodes: List[ASTNode] = []
-        # Re-scan import strings in order
-        for idx, t in enumerate(ftoks):
-            if t.type == "IMPORT" and idx + 1 < len(ftoks) and ftoks[idx + 1].type == "STR_LIT":
-                imp_rel = ftoks[idx + 1].value[1:-1]
-                imp_abs = resolve_import(imp_rel, filepath)
-                if imp_abs not in imported_files:
-                    imported_files.add(imp_abs)
-                    out_nodes.extend(parse_file_with_imports(imp_abs))
-        out_nodes.extend(raw_nodes)
+                         fp4x4_constants=fp4x4_constants, type_aliases=type_aliases,
+                         import_cb=handle_import, filepath=filepath)
+        fparser.string_literals = parser_obj.string_literals
+        out_nodes = fparser.parse_program()
         return out_nodes
 
     try:

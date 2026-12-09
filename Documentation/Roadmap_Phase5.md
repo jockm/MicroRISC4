@@ -239,13 +239,15 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - `lib/std_mem.a4` *(8.3-safe `/LIB/STD_MEM.A4`)* — fixed-RAM bump/reset `Arena` allocator (`arena_init`, `arena_alloc`, `arena_alloc_zero`, `arena_alloc_bytes`, `arena_mark`, `arena_restore`, `arena_reset`, `arena_used`, `arena_avail`) plus `mem_zero` / `mem_cmp`.
   - Fixed resident `ACT4C.PRG` (`mr4src/act4/apps/act4c.a4`) import-first file parse order in `act4c_parse_program()` (matching host `act4c.py` so `type`/`const` declarations in imported libraries like `Arena`/`OutBuf` are visible to callers) and raised `ACT4C_MAX_TOKENS` to `2048` (`_act4_bss_end = 0xF8B4`, `+587` words below `ASP = 0xFAFF`).
   - Added `tools/test_stdlib.py` + `make test-stdlib` — verified **`6/6` PASS** (all 4 modules at `-O0` & `-O1`, exact **`1,326 B == 1,326 B`** zero-bloat DCE when importing all 4 modules, and live resident `ACT4C.PRG` + `ASM.PRG` compile/DCE/execution inside MR4OS) plus `test_os.py` `resident_compiler` (`4/4` PASS) & `resident_toolchain_e2e` (`1/1` PASS).
-- [ ] **V.3 High-Value ACT4 Language Ergonomics (Host + Resident Parity)**
-  - Evaluate and add the highest-leverage missing features while preserving 16-bit simplicity and full `act4c.py` ↔ `ACT4C.PRG` compatibility:
-    - `for (init; cond; step)` loops (lowering cleanly onto existing `while` IR),
-    - `switch (expr) { case K: ... break; default: ... }`,
-    - `enum` and `typedef` (implemented as `type typename = valuetype`),
-    - `const` array / lookup-table placement in code/ROM space (eliminating BSS bloat for font/trig/game tables!),
-    - Short-circuit `&&` / `||` guarantees and sharper type/arity diagnostics.
+- [x] **V.3 High-Value ACT4 Language Ergonomics (Host + Resident Parity)**
+  - Implemented all 5 ergonomics upgrades with **100% parity** across host `tools/act4c.py` (`-O0` & `-O1`) and resident `mr4src/act4/apps/act4c.a4` (`ACT4C.PRG`, packing token metadata into 1 word/token to reclaim 2,048w of BSS; `_act4_bss_end = 0xF956`, `+425` words below `ASP = 0xFAFF`):
+    - **`for (init; cond; step) { body }`** — optional init/cond/step clauses, `continue;` jumping directly to `step` before re-evaluating `cond`, `break;` exiting cleanly, full arbitrary nesting.
+    - **`switch (expr) { case K1[, K2...]: ... default: ... }`** — **no automatic fallthrough** (arms implicitly exit on completion), explicit fallthrough via **`continue;`** (jumping straight into the next arm's body), early exit via **`break;`**, comma-separated multi-value cases, braced or bare arm bodies, duplicate `case` & `default`-not-last diagnostics, and nested `switch` / `for`-in-`switch` / `switch`-in-`for` support.
+    - **`enum [Name] { A, B = 5, C, };`** — anonymous and named `u16`-aliased enumerations usable in `case` labels, `const` expressions, array sizes, and declarations.
+    - **`type Alias = Target;`** — typedef aliases for primitives, pointers, structs, and chained aliases (usable everywhere including `sizeof(Alias)`), plus true inline-at-import-point parsing in `tools/act4c.py`.
+    - **`const T LUT[N] = { ... };` / `LUT[]`** — ROM lookup tables placed in `.rodata` BEFORE `_act4_bss_start` (**0 BSS words**), subject to V.1 DCE, with compile-time write protection (`cannot modify const`).
+    - **Short-circuit `&&` / `||` guarantees & sharper diagnostics** (const write rejection, duplicate `case`, `default` ordering, `break`/`continue` validation, function call arity checking in `act4c.py`).
+  - Documented in `sdcard/DOC/ACT4.ROF`; added `tools/test_act4_v3.py` + `make test-act4-v3` — verified **`3/3` PASS** (host `-O0`/`-O1`, `6/6` host diagnostics, live resident `ACT4C.PRG` + `ASM.PRG` full V.3 compile/DCE/diagnostics/execution `V3_RESIDENT_OK`), plus `make test-act4c` (`9/9`), `make test-act4c-opt` (`2/2`), `make test-stdlib` (`6/6`), `resident_compiler` (`4/4`), and `resident_toolchain_e2e` (`1/1`).
 
 ---
 

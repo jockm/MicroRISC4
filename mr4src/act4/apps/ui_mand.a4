@@ -1,0 +1,264 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/ui_mand.a4
+// ThinServer Interactive IEEE-754 f16 Mandelbrot Zoom/Pan Viewer (UI_MAND.PRG)
+//
+// Renders a 24x10 shaded ASCII fractal across 10 ThinServer LABEL rows (each
+// 24 bytes << THINS_MAX_TEXT_BYTES=128) with Zoom In/Out, Pan L/R/U/D, Reset,
+// Max Iter slider, and app-managed SESSION_PING keepalive.
+// ==============================================================================
+
+import "ui.a4";
+import "fp16_soft.a4";
+
+const u16 TAB_MAND     = 3;
+const u16 ID_TITLE     = 1;
+const u16 ID_BTN_ZIN   = 2;
+const u16 ID_BTN_ZOUT  = 3;
+const u16 ID_BTN_LEFT  = 4;
+const u16 ID_BTN_RIGHT = 5;
+const u16 ID_BTN_UP    = 6;
+const u16 ID_BTN_DOWN  = 7;
+const u16 ID_BTN_RST   = 8;
+const u16 ID_BTN_QUIT  = 9;
+const u16 ID_SLD_ITER  = 10;
+const u16 ID_STATUS    = 11;
+const u16 ID_DIV       = 12;
+const u16 ID_ROW_BASE  = 20;
+
+const u16 MAND_W       = 24;
+const u16 MAND_H       = 10;
+
+u16 row_buf[16];                            // 32-byte packed row string
+u16 stat_buf[32];
+
+f16 view_cx   = -0.5;
+f16 view_cy   = 0.0;
+f16 view_half = 1.5;
+u16 zoom_lvl  = 1;
+u16 max_iter  = 8;
+u16 renders   = 0;
+
+u16 shade_char(u16 it, u16 lim) {
+    u16 idx = 0;
+    if (it >= lim) {
+        return 35;                          // '#' interior
+    }
+    idx = (it * 8) / lim;
+    if (idx == 0) { return 32; }            // ' '
+    if (idx == 1) { return 46; }            // '.'
+    if (idx == 2) { return 58; }            // ':'
+    if (idx == 3) { return 45; }            // '-'
+    if (idx == 4) { return 61; }            // '='
+    if (idx == 5) { return 43; }            // '+'
+    if (idx == 6) { return 42; }            // '*'
+    return 37;                              // '%'
+}
+
+u16 m_append_str(u16 *dst, u16 pos, u16 *src) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (pos < 60) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(dst, pos, ch);
+        pos++;
+        i++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+u16 m_append_u16(u16 *dst, u16 pos, u16 v) {
+    u16 dig[5];
+    u16 n = 0;
+    if (v == 0) {
+        if (pos < 60) {
+            setbyte(dst, pos, 48);
+            pos++;
+        }
+        setbyte(dst, pos, 0);
+        return pos;
+    }
+    while (v > 0) {
+        dig[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0 && pos < 60) {
+        n--;
+        setbyte(dst, pos, dig[n]);
+        pos++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+void render_mandelbrot(u16 initial) {
+    f16 two    = 2.0;
+    f16 four   = 4.0;
+    f16 span_x = view_half * two;
+    f16 span_y = view_half * 1.5;
+    f16 dx     = span_x / 23.0;
+    f16 dy     = span_y / 9.0;
+    f16 x0     = view_cx - view_half;
+    f16 y0     = view_cy - (span_y * 0.5);
+    f16 cy     = 0.0;
+    f16 cx     = 0.0;
+    f16 zx     = 0.0;
+    f16 zy     = 0.0;
+    f16 zx2    = 0.0;
+    f16 zy2    = 0.0;
+    f16 nzx    = 0.0;
+    u16 r      = 0;
+    u16 c      = 0;
+    u16 it     = 0;
+    u16 p      = 0;
+
+    renders++;
+    cy = y0;
+    r = 0;
+    while (r < MAND_H) {
+        cx = x0;
+        c = 0;
+        while (c < MAND_W) {
+            zx = 0.0;
+            zy = 0.0;
+            it = 0;
+            while (it < max_iter) {
+                zx2 = zx * zx;
+                zy2 = zy * zy;
+                if ((zx2 + zy2) > four) {
+                    break;
+                }
+                nzx = (zx2 - zy2) + cx;
+                zy  = ((zx + zx) * zy) + cy;
+                zx  = nzx;
+                it++;
+            }
+            setbyte(row_buf, c, shade_char(it, max_iter));
+            cx = cx + dx;
+            c++;
+        }
+        setbyte(row_buf, MAND_W, 0);
+        if (initial != 0) {
+            ui_upsert_elem(TAB_MAND, ID_ROW_BASE + r, UI_TYPE_LABEL, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, row_buf);
+        } else {
+            ui_update_text(TAB_MAND, ID_ROW_BASE + r, row_buf);
+        }
+        cy = cy + dy;
+        r++;
+    }
+
+    p = 0;
+    p = m_append_str(stat_buf, p, "Zoom: ");
+    p = m_append_u16(stat_buf, p, zoom_lvl);
+    p = m_append_str(stat_buf, p, "x | Iter: ");
+    p = m_append_u16(stat_buf, p, max_iter);
+    p = m_append_str(stat_buf, p, " | Frame #");
+    p = m_append_u16(stat_buf, p, renders);
+    ui_update_text(TAB_MAND, ID_STATUS, stat_buf);
+}
+
+void main(void) {
+    UiEvent evt;
+    f16 pan      = 0.0;
+    u16 ch       = 0;
+    u16 idle_cnt = 0;
+    u16 dirty    = 0;
+
+    if (ui_tab_set(TAB_MAND, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Mandelbrot f16") != 0) {
+        sys_puts("UI_MAND: ThinServer not connected\r\n");
+        sys_exit(1);
+    }
+
+    ui_begin_display(TAB_MAND, UI_LAYOUT_AUTO, 0);
+    ui_add_elem(ID_TITLE,     UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW, 0, 0, 0, 0,  "Mandelbrot f16 Explorer");
+    ui_add_elem(ID_BTN_ZIN,   UI_TYPE_BUTTON,  0, UI_HINT_NEW_ROW, 0, 0, 0, 0,  "Zoom In");
+    ui_add_elem(ID_BTN_ZOUT,  UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Zoom Out");
+    ui_add_elem(ID_BTN_LEFT,  UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Left");
+    ui_add_elem(ID_BTN_RIGHT, UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Right");
+    ui_add_elem(ID_BTN_UP,    UI_TYPE_BUTTON,  0, UI_HINT_NEW_ROW, 0, 0, 0, 0,  "Up");
+    ui_add_elem(ID_BTN_DOWN,  UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Down");
+    ui_add_elem(ID_BTN_RST,   UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Reset");
+    ui_commit_display();
+    ui_upsert_elem(TAB_MAND, ID_BTN_QUIT, UI_TYPE_BUTTON,  0, UI_HINT_INLINE,  0, 0, 0, 0,  "Quit");
+    ui_upsert_elem(TAB_MAND, ID_SLD_ITER, UI_TYPE_SLIDER,  0, UI_HINT_NEW_ROW, max_iter, 0, 4, 24, "Max Iter");
+    ui_upsert_elem(TAB_MAND, ID_STATUS,   UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW, 0, 0, 0, 0,  "Rendering...");
+    ui_upsert_elem(TAB_MAND, ID_DIV,      UI_TYPE_DIVIDER, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0,  "");
+
+    render_mandelbrot(1);
+    sys_puts("UI_MAND active on ThinServer (click Quit or press 'q')\r\n");
+
+    while (true) {
+        if (ui_recv(&evt) == 0) {
+            idle_cnt = 0;
+            dirty = 0;
+            if (evt.evt_type == UI_EVT_WINDOW_CLOSE) {
+                break;
+            }
+            if (evt.elem_id == ID_BTN_QUIT && evt.evt_type == UI_EVT_CLICK) {
+                break;
+            }
+            pan = view_half * 0.25;
+            if (evt.elem_id == ID_BTN_ZIN && evt.evt_type == UI_EVT_CLICK) {
+                if (zoom_lvl < 64) {
+                    view_half = view_half * 0.5;
+                    zoom_lvl  = zoom_lvl << 1;
+                    dirty = 1;
+                }
+            } else if (evt.elem_id == ID_BTN_ZOUT && evt.evt_type == UI_EVT_CLICK) {
+                if (zoom_lvl > 1) {
+                    view_half = view_half * 2.0;
+                    zoom_lvl  = zoom_lvl >> 1;
+                    dirty = 1;
+                }
+            } else if (evt.elem_id == ID_BTN_LEFT && evt.evt_type == UI_EVT_CLICK) {
+                view_cx = view_cx - pan;
+                dirty = 1;
+            } else if (evt.elem_id == ID_BTN_RIGHT && evt.evt_type == UI_EVT_CLICK) {
+                view_cx = view_cx + pan;
+                dirty = 1;
+            } else if (evt.elem_id == ID_BTN_UP && evt.evt_type == UI_EVT_CLICK) {
+                view_cy = view_cy - pan;
+                dirty = 1;
+            } else if (evt.elem_id == ID_BTN_DOWN && evt.evt_type == UI_EVT_CLICK) {
+                view_cy = view_cy + pan;
+                dirty = 1;
+            } else if (evt.elem_id == ID_BTN_RST && evt.evt_type == UI_EVT_CLICK) {
+                view_cx   = -0.5;
+                view_cy   = 0.0;
+                view_half = 1.5;
+                zoom_lvl  = 1;
+                max_iter  = 8;
+                dirty = 1;
+            } else if (evt.elem_id == ID_SLD_ITER && evt.evt_type == UI_EVT_CHANGE) {
+                max_iter = evt.val_lo;
+                if (max_iter < 4) {
+                    max_iter = 4;
+                }
+                if (max_iter > 24) {
+                    max_iter = 24;
+                }
+                dirty = 1;
+            }
+            if (dirty != 0) {
+                render_mandelbrot(0);
+            }
+        } else {
+            if (sys_getc(&ch) == 0 && (ch == 113 || ch == 81 || ch == 3)) {
+                break;
+            }
+            idle_cnt++;
+            if (idle_cnt >= 200) {
+                idle_cnt = 0;
+                ui_ping();                  // App-managed keepalive (< 60s lease)
+            }
+            sys_sleep_ms(1);
+        }
+    }
+
+    sys_puts("UI_MAND exited cleanly\r\n");
+    sys_exit(0);
+}

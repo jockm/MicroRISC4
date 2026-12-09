@@ -53,12 +53,12 @@ void vfs_strip_net_prefix(u16 *p, u16 *dst, u16 max_bytes) {
 }
 
 void vfs_norm(u16 *path, u16 *out_rel) {
-    u16 stripped[32];
+    u16 stripped[24];
     if (vfs_has_net_prefix(path) != 0) {
-        vfs_strip_net_prefix(path, stripped, 64);
-        thins_normalize_path(".", stripped, out_rel, 64);
+        vfs_strip_net_prefix(path, stripped, 48);
+        thins_normalize_path(".", stripped, out_rel, 48);
     } else {
-        thins_normalize_path(thins_cwd_rel, path, out_rel, 64);
+        thins_normalize_path(thins_cwd_rel, path, out_rel, 48);
     }
 }
 
@@ -172,8 +172,12 @@ u16 vfs_read_bytes(u16 fd, u16 *dst, u16 max_bytes) {
     return thins_read_bytes(fd, dst, max_bytes);
 }
 
+u16 *vfs_chunk_ptr(void) {
+    return sys_buf;
+}
+
 u16 vfs_read_chunk_sec(u16 fd) {
-    return thins_read_bytes(fd, sec_buf, 512);
+    return thins_read_bytes(fd, sys_buf, 512);
 }
 
 u16 vfs_write_bytes(u16 fd, u16 *src, u16 byte_count) {
@@ -253,7 +257,7 @@ u16 vfs_chdir(u16 *path) {
     if (thins_stat(thins_path_a, &st) != 0 || (st.attr & ATTR_DIRECTORY) == 0) {
         return 2;
     }
-    str_copy(thins_cwd_rel, thins_path_a, 64);
+    str_copy(thins_cwd_rel, thins_path_a, 48);
     vfs_format_net_display_cwd();
     return 0;
 }
@@ -267,7 +271,7 @@ u16 vfs_chdir_worker(u16 *path) {
     if (thins_stat(thins_path_a, &st) != 0 || (st.attr & ATTR_DIRECTORY) == 0) {
         return 2;
     }
-    str_copy(thins_cwd_rel, thins_path_a, 64);
+    str_copy(thins_cwd_rel, thins_path_a, 48);
     return 0;
 }
 

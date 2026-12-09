@@ -1,0 +1,288 @@
+// ==============================================================================
+// FILE: lib/ui.a4
+// User-Space Universal Thin Server (ThinServer v1) Display-List & Event Library
+//
+// Builds native ThinServer v1 display-list packets and dispatches them through
+// MR4OS Trap-1 UI syscalls (SYS_UI_SEND / SYS_UI_RECV / SYS_UI_POLL).
+// Note: GUI apps should call `ui_ping()` (or send periodic UI updates) at least
+// once per minute while idle to refresh ThinServer's 60-second session lease.
+// ==============================================================================
+
+import "sys.a4";
+
+// ThinServer v1 UI & Keepalive message types
+const u16 UI_MSG_PING          = 0x13;
+const u16 UI_MSG_TAB_SET       = 0x18;
+const u16 UI_MSG_TAB_SELECT    = 0x19;
+const u16 UI_MSG_TAB_CLOSE     = 0x1A;
+const u16 UI_MSG_DISPLAY_SET   = 0x20;
+const u16 UI_MSG_ELEM_UPDATE   = 0x21;
+const u16 UI_MSG_ELEM_DELETE   = 0x22;
+const u16 UI_MSG_DISPLAY_CLEAR = 0x23;
+const u16 UI_MSG_ELEM_UPSERT   = 0x24;
+
+// Tab flags
+const u16 UI_TAB_SELECT_NOW    = 0x0001;
+const u16 UI_TAB_CLEAR_EXIST   = 0x0002;
+
+// Layout modes
+const u16 UI_LAYOUT_AUTO       = 0;
+const u16 UI_LAYOUT_COLS       = 1;
+const u16 UI_LAYOUT_ROWS       = 2;
+
+// Element types
+const u16 UI_TYPE_LABEL        = 1;
+const u16 UI_TYPE_BUTTON       = 2;
+const u16 UI_TYPE_TOGGLE       = 3;
+const u16 UI_TYPE_CHOICE       = 4;
+const u16 UI_TYPE_GAUGE        = 5;
+const u16 UI_TYPE_SLIDER       = 6;
+const u16 UI_TYPE_INPUT        = 7;
+const u16 UI_TYPE_DIVIDER      = 8;
+const u16 UI_TYPE_GROUP        = 9;
+const u16 UI_TYPE_LOG          = 10;
+
+// Element flags
+const u16 UI_FLAG_DISABLED     = 0x0001;
+const u16 UI_FLAG_HIDDEN       = 0x0002;
+const u16 UI_FLAG_READONLY     = 0x0004;
+const u16 UI_FLAG_FOCUSED      = 0x0008;
+const u16 UI_FLAG_CHECKED      = 0x0010;
+
+// Layout hints
+const u16 UI_HINT_AUTO         = 0;
+const u16 UI_HINT_NEW_ROW      = 1;
+const u16 UI_HINT_FULL_WIDTH   = 2;
+const u16 UI_HINT_INLINE       = 3;
+
+// ELEM_UPDATE masks
+const u16 UI_UPD_TEXT          = 0x0001;
+const u16 UI_UPD_VAL           = 0x0002;
+const u16 UI_UPD_FLAGS         = 0x0004;
+const u16 UI_UPD_AUX           = 0x0008;
+
+// UI_EVT event types
+const u16 UI_EVT_CLICK         = 1;
+const u16 UI_EVT_CHANGE        = 2;
+const u16 UI_EVT_SUBMIT        = 3;
+const u16 UI_EVT_TAB_SELECT    = 4;
+const u16 UI_EVT_WINDOW_CLOSE  = 5;
+
+const u16 UI_BUF_WORDS         = 256;
+
+type UiEvent {
+    u16 tab_id;
+    u16 elem_id;
+    u16 evt_type;
+    u16 val_lo;
+    u16 val_hi;
+    u16 text_len;
+    u16 text[10];
+};
+
+u16 _ui_buf[UI_BUF_WORDS];
+u16 _ui_wpos  = 0;
+u16 _ui_count = 0;
+
+u16 _ui_strlen(u16 *s) {
+    u16 i = 0;
+    if (s == 0) {
+        return 0;
+    }
+    while (getbyte(s, i) != 0) {
+        i++;
+    }
+    return i;
+}
+
+u16 _ui_write_str(u16 w_off, u16 *s, u16 slen) {
+    u16 b_off = w_off << 1;
+    u16 i     = 0;
+    while (i < slen) {
+        setbyte(_ui_buf, b_off + i, getbyte(s, i));
+        i++;
+    }
+    if ((slen & 0x0001) != 0) {
+        setbyte(_ui_buf, b_off + slen, 0);
+    }
+    return (slen + 1) >> 1;
+}
+
+// Explicit app-managed keepalive ping (refreshes ThinServer 60-second session lease).
+u16 ui_ping(void) {
+    return sys_ui_send(UI_MSG_PING, 0, _ui_buf, 0);
+}
+
+// Create or update a UI tab.
+u16 ui_tab_set(u16 tab_id, u16 tab_flags, u16 layout_mode, u16 layout_arg0, u16 *title) {
+    u16 tlen = _ui_strlen(title);
+    u16 sw   = 0;
+    if (tlen > 128) {
+        tlen = 128;
+    }
+    _ui_buf[0] = tab_id;
+    _ui_buf[1] = tab_flags;
+    _ui_buf[2] = layout_mode;
+    _ui_buf[3] = layout_arg0;
+    _ui_buf[4] = tlen;
+    sw = _ui_write_str(5, title, tlen);
+    return sys_ui_send(UI_MSG_TAB_SET, 0, _ui_buf, 5 + sw);
+}
+
+u16 ui_tab_select(u16 tab_id) {
+    _ui_buf[0] = tab_id;
+    return sys_ui_send(UI_MSG_TAB_SELECT, 0, _ui_buf, 1);
+}
+
+u16 ui_display_clear(u16 tab_id) {
+    _ui_buf[0] = tab_id;
+    return sys_ui_send(UI_MSG_DISPLAY_CLEAR, 0, _ui_buf, 1);
+}
+
+// Begin building a batched DISPLAY_SET packet for `tab_id`.
+void ui_begin_display(u16 tab_id, u16 layout_mode, u16 layout_arg0) {
+    _ui_buf[0] = tab_id;
+    _ui_buf[1] = layout_mode;
+    _ui_buf[2] = layout_arg0;
+    _ui_buf[3] = 0;
+    _ui_wpos   = 4;
+    _ui_count  = 0;
+}
+
+// Append one ElementRecord to the pending DISPLAY_SET packet.
+// Returns 0 = OK, 1 = buffer full (flush or use ui_upsert_elem for additional elements).
+u16 ui_add_elem(
+    u16 elem_id,
+    u16 elem_type,
+    u16 elem_flags,
+    u16 layout_hint,
+    u16 val_lo,
+    u16 val_hi,
+    u16 aux0,
+    u16 aux1,
+    u16 *text
+) {
+    u16 tlen = _ui_strlen(text);
+    u16 sw   = 0;
+    if (tlen > 128) {
+        tlen = 128;
+    }
+    sw = (tlen + 1) >> 1;
+    if ((_ui_wpos + 9 + sw) > UI_BUF_WORDS) {
+        return 1;
+    }
+    _ui_buf[_ui_wpos + 0] = elem_id;
+    _ui_buf[_ui_wpos + 1] = elem_type;
+    _ui_buf[_ui_wpos + 2] = elem_flags;
+    _ui_buf[_ui_wpos + 3] = layout_hint;
+    _ui_buf[_ui_wpos + 4] = val_lo;
+    _ui_buf[_ui_wpos + 5] = val_hi;
+    _ui_buf[_ui_wpos + 6] = aux0;
+    _ui_buf[_ui_wpos + 7] = aux1;
+    _ui_buf[_ui_wpos + 8] = tlen;
+    _ui_write_str(_ui_wpos + 9, text, tlen);
+    _ui_wpos = _ui_wpos + 9 + sw;
+    _ui_count++;
+    return 0;
+}
+
+// Transmit the batched DISPLAY_SET packet.
+u16 ui_commit_display(void) {
+    _ui_buf[3] = _ui_count;
+    return sys_ui_send(UI_MSG_DISPLAY_SET, 0, _ui_buf, _ui_wpos);
+}
+
+// Insert or replace a single ElementRecord on `tab_id` (useful for large screens).
+u16 ui_upsert_elem(
+    u16 tab_id,
+    u16 elem_id,
+    u16 elem_type,
+    u16 elem_flags,
+    u16 layout_hint,
+    u16 val_lo,
+    u16 val_hi,
+    u16 aux0,
+    u16 aux1,
+    u16 *text
+) {
+    u16 tlen = _ui_strlen(text);
+    u16 sw   = 0;
+    if (tlen > 128) {
+        tlen = 128;
+    }
+    _ui_buf[0] = tab_id;
+    _ui_buf[1] = elem_id;
+    _ui_buf[2] = elem_type;
+    _ui_buf[3] = elem_flags;
+    _ui_buf[4] = layout_hint;
+    _ui_buf[5] = val_lo;
+    _ui_buf[6] = val_hi;
+    _ui_buf[7] = aux0;
+    _ui_buf[8] = aux1;
+    _ui_buf[9] = tlen;
+    sw = _ui_write_str(10, text, tlen);
+    return sys_ui_send(UI_MSG_ELEM_UPSERT, 0, _ui_buf, 10 + sw);
+}
+
+// Update fields of an existing element via ELEM_UPDATE (0x21).
+u16 ui_update_elem(
+    u16 tab_id,
+    u16 elem_id,
+    u16 mask,
+    u16 val_lo,
+    u16 val_hi,
+    u16 aux0,
+    u16 aux1,
+    u16 elem_flags,
+    u16 *text
+) {
+    u16 tlen = 0;
+    u16 sw   = 0;
+    if ((mask & UI_UPD_TEXT) != 0 && text != 0) {
+        tlen = _ui_strlen(text);
+        if (tlen > 128) {
+            tlen = 128;
+        }
+    }
+    _ui_buf[0] = tab_id;
+    _ui_buf[1] = elem_id;
+    _ui_buf[2] = mask;
+    _ui_buf[3] = val_lo;
+    _ui_buf[4] = val_hi;
+    _ui_buf[5] = aux0;
+    _ui_buf[6] = aux1;
+    _ui_buf[7] = elem_flags;
+    _ui_buf[8] = tlen;
+    if (tlen > 0) {
+        sw = _ui_write_str(9, text, tlen);
+    }
+    return sys_ui_send(UI_MSG_ELEM_UPDATE, 0, _ui_buf, 9 + sw);
+}
+
+u16 ui_update_text(u16 tab_id, u16 elem_id, u16 *text) {
+    return ui_update_elem(tab_id, elem_id, UI_UPD_TEXT, 0, 0, 0, 0, 0, text);
+}
+
+u16 ui_update_val(u16 tab_id, u16 elem_id, u16 val_lo, u16 val_hi) {
+    return ui_update_elem(tab_id, elem_id, UI_UPD_VAL, val_lo, val_hi, 0, 0, 0, 0);
+}
+
+u16 ui_delete_elem(u16 tab_id, u16 elem_id) {
+    _ui_buf[0] = tab_id;
+    _ui_buf[1] = 1;
+    _ui_buf[2] = elem_id;
+    return sys_ui_send(UI_MSG_ELEM_DELETE, 0, _ui_buf, 3);
+}
+
+// Non-blocking check for pending UI events.
+u16 ui_poll(void) {
+    u16 cnt = 0;
+    sys_ui_poll(&cnt);
+    return cnt;
+}
+
+// Non-blocking pop of next UI event. Returns 0 = got event, nonzero = queue empty.
+u16 ui_recv(UiEvent *evt) {
+    u16 nw = 0;
+    return sys_ui_recv(evt, 16, &nw);
+}

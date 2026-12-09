@@ -135,12 +135,14 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Added Trap-1 syscalls (`SYS_UPTIME 0x06`, `SYS_SLEEP_MS 0x07`, `SYS_CON_MODE 0x08`, `SYS_TIME 0x26`) in `mr4src/act4/os/os_syscall.a4` and user-space wrappers (`sys_time`, `sys_uptime`, `sys_sleep_ms`, `sys_console_mode`, `SysTime`) in `lib/sys.a4` (zero `worker_stub.asm` changes).
   - Added shell `date` (with TZ offset formatting & offline uptime fallback), `time <cmd>` (timing both built-ins and foreground `!APP` workers), `console [local|remote|status]`, and `ls -l [dir]` (mode, byte size, and ThinServer `mtime` timestamps) in `mr4src/act4/os/os_shell.a4`; sized `MAX_CORES = 4` in `os_main_thin.a4` (`0x7AB4` < `0x7AFF` ASP on Colorlight 32K BRAM).
   - Verified **`make test-thinsrv` (`5/5` PASS)** including exact `2026-02-01 18:40:00 UTC-08:00`, `ls -l`, `time !PS`, compiled worker `TIMEAPP.PRG`, live `console remote` ↔ `local` via `CONSOLE_RX`/`TX`/`ACK`, and automatic idle `SESSION_PING` keepalive, plus `test_os.py` regression checks.
-- [ ] **S.3 `ThinServer` UI Messaging ABI (`lib/ui.a4`) & Example UI Applications**
-  - Add Trap-1 UI message send/receive syscalls (`sys_ui_send`, `sys_ui_recv`, `sys_ui_poll`) and a clean ACT4 wrapper library `lib/ui.a4` for dispatching UI draw/widget messages and handling pointer/key/button events from `ThinServer`.
-  - Ship 2–3 working UI example programs:
-    1. `UI_DEMO.PRG` — interactive button/slider/status control panel,
-    2. `UI_MON.PRG` — live multi-core CPU/mesh/process activity monitor,
-    3. `UI_MAND.PRG` — interactive `f16` Mandelbrot zoom/pan viewer rendered to the `ThinServer` canvas.
+- [x] **S.3 `ThinServer` UI Messaging ABI (`lib/ui.a4`) & Example UI Applications**
+  - Added universal Trap-1 UI syscalls (`SYS_UI_POLL 0x09`, `SYS_UI_SEND 0x1B`, `SYS_UI_RECV 0x27`) in `mr4src/act4/os/os_thinserver.a4`, `os_syscall.a4`, and `lib/sys.a4` (zero `worker_stub.asm` changes; always sets `THINS_FLAG_ACK_REQ` on UI mutations matching `ThinServer`'s `router.rs`), while keeping Colorlight `os_main_thin.bin` cleanly below `0x7AFF` ASP (`0x7A34`, via `vfs_chunk_ptr()`, `THINS_FD_MAX = 4`, and `THINS_PKT_WORDS = 160`).
+  - Created ergonomic user-space ThinServer v1 display-list library `lib/ui.a4` (`ui_ping`, `ui_tab_set`, `ui_begin_display`/`ui_add_elem`/`ui_commit_display`, `ui_upsert_elem`, `ui_update_elem`/`text`/`val`, `ui_delete_elem`, `ui_display_clear`, `ui_poll`, `ui_recv`, `UiEvent`) with app-managed `SESSION_PING` keepalive.
+  - Shipped and verified 3 live UI applications in `/BIN/` (`Makefile` + `sd-img`):
+    1. `UI_DEMO.PRG` (`mr4src/act4/apps/ui_demo.a4`, `6,398 B`) — interactive control panel (`LABEL`, `DIVIDER`, `GAUGE`, `SLIDER`, `TOGGLE`, `BUTTON`s, live `ELEM_UPDATE`, `UI_EVT_CLICK`/`CHANGE`/`WINDOW_CLOSE`, `ui_ping()` keepalive),
+    2. `UI_MON.PRG` (`mr4src/act4/apps/ui_mon.a4`, `6,768 B`) — live multi-core CPU/process/uptime activity monitor (`sys_ps` + `sys_uptime`, active-cores `GAUGE`, per-core status rows, auto-refresh + manual `Refresh`),
+    3. `UI_MAND.PRG` (`mr4src/act4/apps/ui_mand.a4`, `19,960 B`) — interactive IEEE-754 `f16` Mandelbrot zoom/pan viewer (`24×10` shaded ASCII across 10 `LABEL` rows <= 24 B << `THINS_MAX_TEXT_BYTES = 128`, `Zoom In/Out`, `Left/Right/Up/Down`, `Reset`, `Max Iter` slider, `ui_ping()`).
+  - Verified **`make test-thinsrv` (`8/8` PASS)**: all S.1/S.2 tests plus end-to-end interactive `UI_DEMO`, `UI_MON`, and `UI_MAND` (`Zoom In` 1x→2x re-render) with `0` bad frames and `0` illegal low-memory writes.
 
 ---
 

@@ -456,7 +456,7 @@ u16 proc_spawn_from_file(u16 parent_pid, u16 *path, u16 *arg_src, u16 arg_off, u
         if (w_idx > (word_count - sent)) {
             w_idx = word_count - sent;
         }
-        noc_tx_block(sec_buf, w_idx);
+        noc_tx_block(vfs_chunk_ptr(), w_idx);
         sent = sent + w_idx;
     }
 

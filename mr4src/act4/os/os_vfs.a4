@@ -65,16 +65,16 @@ u16 vfs_resolve_target(u16 *path, u16 *out_rel) {
     u16 stripped[32];
 
     if (vfs_has_net_prefix(path) != 0) {
-        vfs_strip_net_prefix(path, stripped, 64);
-        thins_normalize_path(".", stripped, out_rel, 64);
+        vfs_strip_net_prefix(path, stripped, 48);
+        thins_normalize_path(".", stripped, out_rel, 48);
         return 1;
     }
     if (fat_mounted == 0) {
-        thins_normalize_path(thins_cwd_rel, path, out_rel, 64);
+        thins_normalize_path(thins_cwd_rel, path, out_rel, 48);
         return 1;
     }
     if (vfs_cwd_is_net != 0 && getbyte(path, 0) != 47) {
-        thins_normalize_path(thins_cwd_rel, path, out_rel, 64);
+        thins_normalize_path(thins_cwd_rel, path, out_rel, 48);
         return 1;
     }
     return 0;
@@ -273,6 +273,10 @@ u16 vfs_read_bytes(u16 fd, u16 *dst, u16 max_bytes) {
     return fat32_read_bytes(fd, dst, max_bytes);
 }
 
+u16 *vfs_chunk_ptr(void) {
+    return sec_buf;
+}
+
 // Fast zero-copy chunk read (up to 512 bytes) directly into sec_buf[256].
 // Returns valid byte count in sec_buf (0 = EOF or error).
 u16 vfs_read_chunk_sec(u16 fd) {
@@ -416,7 +420,7 @@ u16 vfs_chdir(u16 *path) {
             return 2;
         }
         vfs_cwd_is_net = 1;
-        str_copy(thins_cwd_rel, thins_path_a, 64);
+        str_copy(thins_cwd_rel, thins_path_a, 48);
         vfs_format_net_display_cwd();
         return 0;
     }
@@ -442,7 +446,7 @@ u16 vfs_chdir_worker(u16 *path) {
             return 2;
         }
         vfs_cwd_is_net = 1;
-        str_copy(thins_cwd_rel, thins_path_a, 64);
+        str_copy(thins_cwd_rel, thins_path_a, 48);
         return 0;
     }
 

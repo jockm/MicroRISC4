@@ -13,6 +13,7 @@ const u16 SYS_CLOSE     = 0x05;
 const u16 SYS_UPTIME    = 0x06;
 const u16 SYS_SLEEP_MS  = 0x07;
 const u16 SYS_CON_MODE  = 0x08;
+const u16 SYS_UI_POLL   = 0x09;
 
 // Class B: Buffer Out (0x10..0x1F)
 const u16 SYS_WRITE_CON = 0x10;
@@ -26,6 +27,7 @@ const u16 SYS_RMDIR     = 0x17;
 const u16 SYS_CHDIR     = 0x18;
 const u16 SYS_RENAME    = 0x19;
 const u16 SYS_STAT_PATH = 0x1A;
+const u16 SYS_UI_SEND   = 0x1B;
 
 // Class C: Buffer In (0x20..0x2F)
 const u16 SYS_READ      = 0x20;
@@ -35,6 +37,7 @@ const u16 SYS_GETARGS   = 0x23;
 const u16 SYS_STAT_GET  = 0x24;
 const u16 SYS_GETCWD    = 0x25;
 const u16 SYS_TIME      = 0x26;
+const u16 SYS_UI_RECV   = 0x27;
 
 // Error & Fault Exit Codes
 const u16 ERR_OK          = 0x0000;
@@ -200,6 +203,15 @@ void handle_syscall(void) {
             }
             noc_tx_word(con_remote_mode);
         }
+        return;
+    }
+
+    if (id == SYS_UI_POLL) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+        arg1 = thins_ui_poll_count();
+        noc_tx_word(ERR_OK);
+        noc_tx_word(arg1);
         return;
     }
 
@@ -451,6 +463,29 @@ void handle_syscall(void) {
         return;
     }
 
+    if (id == SYS_UI_SEND) {
+        extra = noc_rx_word();          // (flags << 8) | (msg_type & 0xFF)
+        wlen  = noc_rx_word();
+        i = wlen;
+        if (i > SYS_BUF_WORDS) {
+            i = SYS_BUF_WORDS;
+        }
+        if (i > 0) {
+            noc_rx_block(sys_buf, i);
+        }
+        if (wlen > i) {
+            drain_fifo(wlen - i);
+        }
+        arg1 = thins_ui_send(extra & 0x00FF, extra >> 8, sys_buf, i);
+        if (arg1 == 0) {
+            noc_tx_word(ERR_OK);
+        } else {
+            noc_tx_word(ERR_IO);
+        }
+        noc_tx_word(thins_last_status);
+        return;
+    }
+
     if (id == SYS_READ) {
         extra = noc_rx_word();          // fd
         wlen  = noc_rx_word();          // max_words
@@ -626,6 +661,24 @@ void handle_syscall(void) {
         while (i < wlen) {
             noc_tx_word(sys_buf[i]);
             i++;
+        }
+        return;
+    }
+
+    if (id == SYS_UI_RECV) {
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+        if (wlen > UI_EVT_WORDS) {
+            wlen = UI_EVT_WORDS;
+        }
+        arg1 = thins_ui_pop(sys_buf, wlen);
+        if (arg1 == 0) {
+            noc_tx_word(ERR_EMPTY);
+            noc_tx_word(0);
+        } else {
+            noc_tx_word(ERR_OK);
+            noc_tx_word(arg1);
+            noc_tx_block(sys_buf, arg1);
         }
         return;
     }

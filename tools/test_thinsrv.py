@@ -142,6 +142,30 @@ class ThinServerSimHarness:
         for b in tp.encode_uart_frame(pkt):
             self.rx_queue.append(b)
 
+    def send_ui_event(
+        self,
+        tab_id: int,
+        elem_id: int,
+        evt_type: int,
+        val: int = 0,
+        text: str = "",
+        sid: int = 1,
+    ) -> None:
+        pkt = self.server.make_ui_event_packet(sid, tab_id, elem_id, evt_type, val, text)
+        for b in tp.encode_uart_frame(pkt):
+            self.rx_queue.append(b)
+
+    def step_until_pred(self, pred, desc: str, max_steps: int = 12_000_000) -> None:
+        check_every = 2000
+        for _ in range(0, max_steps, check_every):
+            self.step_n(check_every)
+            if pred():
+                return
+        raise AssertionError(
+            f"Timed out waiting for {desc} after {max_steps:,} steps.\n"
+            f"--- Captured console output ---\n{self.output()}\n-------------------------------"
+        )
+
     def step_n(self, steps: int) -> None:
         for _ in range(steps):
             for c in self.cores:
@@ -575,6 +599,163 @@ def test_s2_remote_console_and_keepalive() -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test 6: Track S.3 Interactive Control Panel App (UI_DEMO.PRG)
+# ------------------------------------------------------------------------------
+def test_s3_ui_demo() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "ui_demo.prg", root / "BIN" / "UI_DEMO.PRG")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=3)
+        try:
+            h.step_until("mr4:/WORK> ")
+            h.clear_output()
+            h.send_keys("!UI_DEMO\r")
+            h.step_until("UI_DEMO active on ThinServer")
+
+            sess = h.server.sessions[1]
+            tab = sess.tabs[1]
+            assert tab["title"] == "Control Panel"
+            assert tab["elements"][3].val == 25
+            assert tab["elements"][10].text == "Level: 25% | Boost: OFF"
+
+            # Enable Boost toggle (elem 5) -> +10 step
+            h.send_ui_event(1, 5, tp.THINS_EVT_CHANGE, val=1)
+            h.step_until_pred(
+                lambda: "Boost: ON" in tab["elements"][10].text,
+                "Boost toggle update",
+            )
+
+            # Click "+ Step" (elem 7) -> 25 + 10 = 35
+            h.send_ui_event(1, 7, tp.THINS_EVT_CLICK)
+            h.step_until_pred(
+                lambda: tab["elements"][10].text == "Level: 35% | Boost: ON",
+                "Status Level 35",
+            )
+            assert tab["elements"][3].val == 35
+            assert tab["elements"][4].val == 35
+
+            # Drag slider (elem 4) -> 80
+            h.send_ui_event(1, 4, tp.THINS_EVT_CHANGE, val=80)
+            h.step_until_pred(
+                lambda: tab["elements"][10].text == "Level: 80% | Boost: ON",
+                "Status Level 80",
+            )
+            assert tab["elements"][3].val == 80
+
+            # Click Quit (elem 9)
+            h.send_ui_event(1, 9, tp.THINS_EVT_CLICK)
+            out = h.step_until("mr4:/WORK> ")
+            assert "UI_DEMO exited cleanly" in out
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 7: Track S.3 Multi-Core Process Activity Monitor (UI_MON.PRG)
+# ------------------------------------------------------------------------------
+def test_s3_ui_mon() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "ui_mon.prg", root / "BIN" / "UI_MON.PRG")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=3)
+        try:
+            h.step_until("mr4:/WORK> ")
+            h.clear_output()
+            h.send_keys("!UI_MON\r")
+            h.step_until("UI_MON active on ThinServer")
+
+            sess = h.server.sessions[1]
+            tab = sess.tabs[2]
+            assert tab["title"] == "MR4 Monitor"
+            assert tab["elements"][2].val == 2 and tab["elements"][2].aux1 == 4
+            assert "Active Cores: 2 / 4" in tab["elements"][2].text
+            assert "os_kernel" in tab["elements"][10].text
+            assert "UI_MON.PRG" in tab["elements"][11].text
+            assert "FREE" in tab["elements"][12].text
+            assert "Refresh #1" in tab["elements"][3].text
+
+            # Click Refresh button (elem 4)
+            h.send_ui_event(2, 4, tp.THINS_EVT_CLICK)
+            h.step_until_pred(
+                lambda: "Refresh #2" in tab["elements"][3].text,
+                "Monitor Refresh #2",
+            )
+
+            # Close via WINDOW_CLOSE event
+            h.send_ui_event(2, 0, tp.THINS_EVT_WINDOW_CLOSE)
+            out = h.step_until("mr4:/WORK> ")
+            assert "UI_MON exited cleanly" in out
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 8: Track S.3 Interactive f16 Mandelbrot Viewer (UI_MAND.PRG)
+# ------------------------------------------------------------------------------
+def test_s3_ui_mand() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "BIN").mkdir()
+        (root / "WORK").mkdir()
+        shutil.copy(OS_BUILD / "ui_mand.prg", root / "BIN" / "UI_MAND.PRG")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=1)
+        try:
+            h.step_until("mr4:/WORK> ")
+            h.clear_output()
+            h.send_keys("!UI_MAND\r")
+            h.step_until("UI_MAND active on ThinServer", max_steps=40_000_000)
+
+            sess = h.server.sessions[1]
+            tab = sess.tabs[3]
+            assert tab["title"] == "Mandelbrot f16"
+            assert "Zoom: 1x | Iter: 8 | Frame #1" in tab["elements"][11].text
+
+            rows_before = [tab["elements"][20 + r].text for r in range(10)]
+            assert all(len(row) == 24 for row in rows_before), f"Bad row lengths: {rows_before}"
+            joined = "".join(rows_before)
+            assert "#" in joined and "." in joined, f"Expected interior '#' and exterior '.':\n{rows_before}"
+
+            # Click Zoom In (elem 2) -> Zoom 2x, Frame #2
+            h.send_ui_event(3, 2, tp.THINS_EVT_CLICK)
+            h.step_until_pred(
+                lambda: "Zoom: 2x | Iter: 8 | Frame #2" in tab["elements"][11].text,
+                "Mandelbrot Zoom 2x Frame #2",
+                max_steps=40_000_000,
+            )
+            rows_after = [tab["elements"][20 + r].text for r in range(10)]
+            assert rows_after != rows_before, "Expected zoomed fractal rows to change"
+
+            # Click Quit (elem 9)
+            h.send_ui_event(3, 9, tp.THINS_EVT_CLICK)
+            out = h.step_until("mr4:/WORK> ")
+            assert "UI_MAND exited cleanly" in out
+            assert h.demux.bad_frames == 0
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS ThinServer integration regression tests")
     ap.add_argument(
@@ -590,6 +771,9 @@ def main() -> int:
         ("dual_backend_sd_and_net", lambda: test_dual_backend_sd_and_net(Path(args.sd_image))),
         ("s2_time_syscalls_and_shell", test_s2_time_syscalls_and_shell),
         ("s2_remote_console_and_keepalive", test_s2_remote_console_and_keepalive),
+        ("s3_ui_demo", test_s3_ui_demo),
+        ("s3_ui_mon", test_s3_ui_mon),
+        ("s3_ui_mand", test_s3_ui_mand),
     ]
 
     passed = 0

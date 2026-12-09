@@ -5,6 +5,7 @@
 
 const u16 FD_MAX          = 8;
 
+u16 sec_buf[256];                       // Shared 512-byte (256-word) FAT32 sector buffer
 u16 sec_cache_valid  = 0;               // 1-sector LBA read/write cache on sec_buf
 u16 sec_cache_lba_lo = 0;
 u16 sec_cache_lba_hi = 0;

@@ -12,7 +12,6 @@
 
 const u16 THINS_PROTO_VER        = 1;
 const u16 THINS_HEADER_WORDS     = 6;
-const u16 THINS_PKT_WORDS        = 272;     // 544 bytes: 12-byte hdr + 532-byte payload
 const u16 THINS_FRAME_MAGIC_0    = 0x00FE;
 const u16 THINS_FRAME_MAGIC_1    = 0x00CA;
 const u16 THINS_CHK_SEED         = 0x5A3C;
@@ -69,10 +68,9 @@ const u16 THINS_ENTRY_DIR        = 2;
 const u16 THINS_ATTR_RO          = 0x0001;
 const u16 THINS_DEL_DIR          = 0x0001;
 
-// Remote FD table (external FD numbers: THINS_FD_BASE .. THINS_FD_BASE+7)
+// Remote FD table (external FD numbers: THINS_FD_BASE .. THINS_FD_BASE+THINS_FD_MAX-1)
 const u16 THINS_FD_BASE          = 8;
-const u16 THINS_FD_MAX           = 8;
-const u16 THINS_PATH_WORDS       = 32;      // 64-byte packed relative path
+const u16 THINS_PATH_WORDS       = 24;      // 48-byte packed relative path
 
 type ThinsFile {
     u16 in_use;
@@ -147,10 +145,10 @@ u16 div32_q_hi          = 0;
 u16 div32_r_lo          = 0;
 u16 div32_r_hi          = 0;
 
-// Queued async UI events (from THINS_MSG_UI_EVT 0x30, used by S.3)
+// Queued async UI events (from THINS_MSG_UI_EVT 0x30)
 const u16 UI_EVT_CAP    = 4;
-const u16 UI_EVT_WORDS  = 24;               // tab, elem, type, val_lo, val_hi, tlen, text[18w]
-u16 thins_ui_evt_q[96];                     // UI_EVT_CAP * UI_EVT_WORDS
+const u16 UI_EVT_WORDS  = 16;               // tab, elem, type, val_lo, val_hi, tlen, text[10w]
+u16 thins_ui_evt_q[64];                     // UI_EVT_CAP * UI_EVT_WORDS
 u16 thins_ui_evt_head   = 0;
 u16 thins_ui_evt_tail   = 0;
 
@@ -397,52 +395,18 @@ u16 thins_feed_byte(u16 b) {
 // Non-blocking console input poll (replaces direct uart_poll_getc in shell_poll):
 // Demuxes incoming ThinServer frames and returns next console character or 0xFFFF.
 u16 thins_poll_console_getc(void) {
-    u16 ch  = 0;
-    u16 res = 0;
-    u16 lim = 0;
+    u16 ch = 0;
 
+    thins_poll_rx();
     if (con_remote_mode != 0) {
-        // Drain incoming UART frames; local Ctrl-\ (0x1C) detaches back to local UART
-        while (lim < 64) {
-            ch = uart_raw_poll_getc();
-            if (ch == 0xFFFF) {
-                break;
-            }
-            res = thins_feed_byte(ch);
-            if (thins_rx_ready != 0) {
-                thins_rx_ready = 0;
-                thins_dispatch_async();
-            } else if (res == 28) {
-                thins_console_set_mode(0);
-                return 0xFFFF;
-            } else if (res != 0xFFFF) {
-                local_rx_push(res);
-            }
-            lim++;
+        ch = local_rx_pop();
+        if (ch == 28) {                     // Local Ctrl-\ emergency detach
+            thins_console_set_mode(0);
+            return 0xFFFF;
         }
         return thins_con_rx_pop();
     }
-
-    ch = local_rx_pop();
-    if (ch != 0xFFFF) {
-        return ch;
-    }
-
-    while (lim < 64) {
-        ch = uart_raw_poll_getc();
-        if (ch == 0xFFFF) {
-            return 0xFFFF;
-        }
-        res = thins_feed_byte(ch);
-        if (thins_rx_ready != 0) {
-            thins_rx_ready = 0;
-            thins_dispatch_async();
-        } else if (res != 0xFFFF) {
-            return res;
-        }
-        lim++;
-    }
-    return 0xFFFF;
+    return local_rx_pop();
 }
 
 // Send request in thins_tx_pkt[0..6+payload_words-1] and wait for matching reply.
@@ -791,8 +755,8 @@ u16 thins_read_bytes(u16 fd, u16 *dst_buf, u16 max_bytes) {
     if (thins_fds[slot].in_use == 0 || thins_fds[slot].is_dir != 0 || max_bytes == 0) {
         return 0;
     }
-    if (max_bytes > 512) {
-        max_bytes = 512;
+    if (max_bytes > THINS_IO_MAX_BYTES) {
+        max_bytes = THINS_IO_MAX_BYTES;
     }
 
     thins_tx_pkt[6] = thins_fds[slot].handle;
@@ -839,8 +803,8 @@ u16 thins_write_bytes(u16 fd, u16 *src_buf, u16 byte_count) {
     if (thins_fds[slot].in_use == 0 || thins_fds[slot].is_dir != 0 || byte_count == 0) {
         return 0;
     }
-    if (byte_count > 512) {
-        byte_count = 512;
+    if (byte_count > THINS_IO_MAX_BYTES) {
+        byte_count = THINS_IO_MAX_BYTES;
     }
 
     thins_tx_pkt[6] = thins_fds[slot].handle;
@@ -1230,26 +1194,15 @@ u16 os_uptime_secs(void) {
     return os_ticks_hi;
 }
 
-// Bounded millisecond sleep (keeps polling NoC/UART framing & keepalive; ~1ms per loop chunk).
+// Bounded millisecond sleep (keeps polling UART framing & ticks).
 void os_sleep_ms(u16 ms) {
     u16 m = 0;
     u16 k = 0;
-    u16 ch = 0;
-    u16 res = 0;
 
     while (m < ms) {
         k = 0;
-        while (k < 200) {
-            ch = uart_raw_poll_getc();
-            if (ch != 0xFFFF) {
-                res = thins_feed_byte(ch);
-                if (thins_rx_ready != 0) {
-                    thins_rx_ready = 0;
-                    thins_dispatch_async();
-                } else if (res != 0xFFFF) {
-                    local_rx_push(res);
-                }
-            }
+        while (k < 40) {
+            thins_poll_rx();
             k++;
         }
         os_ticks_lo++;
@@ -1445,4 +1398,96 @@ void os_print_epoch(u16 hi, u16 lo, u16 show_secs) {
         uart_putc(58);
         uart_put_dec2(sec);
     }
+}
+
+// ------------------------------------------------------------------------------
+// ThinServer UI Messaging Transport (Track S.3: SYS_UI_SEND / RECV / POLL)
+// ------------------------------------------------------------------------------
+// Drain any pending UART bytes into frame demuxer (preserving local console keys).
+void thins_poll_rx(void) {
+    u16 ch   = 0;
+    u16 res  = 0;
+    u16 lim  = 0;
+    u16 next = 0;
+
+    while (lim < 128) {
+        if (thins_rx_state == 0) {
+            next = (local_rx_head + 1) & LOCAL_RX_MASK;
+            if (next == local_rx_tail) {
+                return;
+            }
+        }
+        ch = uart_raw_poll_getc();
+        if (ch == 0xFFFF) {
+            return;
+        }
+        res = thins_feed_byte(ch);
+        if (thins_rx_ready != 0) {
+            thins_rx_ready = 0;
+            thins_dispatch_async();
+        } else if (res != 0xFFFF) {
+            local_rx_push(res);
+            if (con_remote_mode == 0) {
+                return;
+            }
+        }
+        lim++;
+    }
+}
+
+u16 thins_ui_poll_count(void) {
+    thins_poll_rx();
+    return (thins_ui_evt_head - thins_ui_evt_tail) & (UI_EVT_CAP - 1);
+}
+
+// Pop oldest queued UI_EVT into dst[0..nwords-1]. Returns word count copied (0 if empty).
+u16 thins_ui_pop(u16 *dst, u16 max_words) {
+    u16 base = 0;
+    u16 n    = UI_EVT_WORDS;
+    u16 i    = 0;
+
+    thins_poll_rx();
+    if (thins_ui_evt_head == thins_ui_evt_tail) {
+        return 0;
+    }
+    if (max_words < n) {
+        n = max_words;
+    }
+    base = thins_ui_evt_tail * UI_EVT_WORDS;
+    while (i < n) {
+        dst[i] = thins_ui_evt_q[base + i];
+        i++;
+    }
+    thins_ui_evt_tail = (thins_ui_evt_tail + 1) & (UI_EVT_CAP - 1);
+    return n;
+}
+
+// Send a ThinServer UI / control message whose payload words are in `src_words[0..wlen-1]`.
+// Always requests ACK (except SESSION_PING which replies PONG) so real thinsrv confirms receipt.
+// Returns 0 = OK, 1 = offline/timeout, 2 = server returned nonzero status (see thins_last_status).
+u16 thins_ui_send(u16 msg_type, u16 flags, u16 *src_words, u16 wlen) {
+    u16 i = 0;
+
+    if (thins_connected == 0) {
+        thins_last_status = 5;              // THINS_ERR_NO_SESSION
+        return 1;
+    }
+    if (wlen > (THINS_PKT_WORDS - THINS_HEADER_WORDS)) {
+        thins_last_status = 1;              // THINS_ERR_BAD_PACKET
+        return 1;
+    }
+    while (i < wlen) {
+        thins_tx_pkt[6 + i] = src_words[i];
+        i++;
+    }
+    if (msg_type != THINS_MSG_SESS_PING) {
+        flags = flags | THINS_FLAG_ACK_REQ;
+    }
+    if (thins_rpc(msg_type, flags, thins_session_id, wlen << 1, 25) != 0) {
+        return 1;
+    }
+    if (thins_last_status != 0) {
+        return 2;
+    }
+    return 0;
 }

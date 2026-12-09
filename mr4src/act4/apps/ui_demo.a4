@@ -1,0 +1,177 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/ui_demo.a4
+// ThinServer Interactive Control Panel Demo (UI_DEMO.PRG)
+//
+// Showcases ThinServer v1 widgets (LABEL, DIVIDER, GAUGE, SLIDER, TOGGLE,
+// BUTTON), live ELEM_UPDATE refresh, UI_EVT click/change/close handling,
+// and app-managed SESSION_PING keepalive.
+// ==============================================================================
+
+import "ui.a4";
+
+const u16 TAB_DEMO     = 1;
+const u16 ID_TITLE     = 1;
+const u16 ID_DIV       = 2;
+const u16 ID_GAUGE     = 3;
+const u16 ID_SLIDER    = 4;
+const u16 ID_TOGGLE    = 5;
+const u16 ID_BTN_DEC   = 6;
+const u16 ID_BTN_INC   = 7;
+const u16 ID_BTN_RST   = 8;
+const u16 ID_BTN_QUIT  = 9;
+const u16 ID_STATUS    = 10;
+
+u16 status_buf[32];
+u16 level = 25;
+u16 boost = 0;
+
+u16 append_str(u16 *dst, u16 pos, u16 *src) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (pos < 62) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(dst, pos, ch);
+        pos++;
+        i++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+u16 append_u16(u16 *dst, u16 pos, u16 v) {
+    u16 dig[5];
+    u16 n = 0;
+    if (v == 0) {
+        if (pos < 62) {
+            setbyte(dst, pos, 48);
+            pos++;
+        }
+        setbyte(dst, pos, 0);
+        return pos;
+    }
+    while (v > 0) {
+        dig[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0 && pos < 62) {
+        n--;
+        setbyte(dst, pos, dig[n]);
+        pos++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+void format_status(void) {
+    u16 p = 0;
+    p = append_str(status_buf, p, "Level: ");
+    p = append_u16(status_buf, p, level);
+    p = append_str(status_buf, p, "% | Boost: ");
+    if (boost != 0) {
+        p = append_str(status_buf, p, "ON");
+    } else {
+        p = append_str(status_buf, p, "OFF");
+    }
+}
+
+void sync_widgets(void) {
+    format_status();
+    ui_update_elem(TAB_DEMO, ID_GAUGE, UI_UPD_VAL | UI_UPD_TEXT, level, 0, 0, 100, 0, status_buf);
+    ui_update_val(TAB_DEMO, ID_SLIDER, level, 0);
+    ui_update_text(TAB_DEMO, ID_STATUS, status_buf);
+}
+
+void main(void) {
+    UiEvent evt;
+    u16 step     = 1;
+    u16 ch       = 0;
+    u16 idle_cnt = 0;
+
+    if (ui_tab_set(TAB_DEMO, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Control Panel") != 0) {
+        sys_puts("UI_DEMO: ThinServer not connected\r\n");
+        sys_exit(1);
+    }
+
+    format_status();
+    ui_begin_display(TAB_DEMO, UI_LAYOUT_AUTO, 0);
+    ui_add_elem(ID_TITLE,    UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW,    0, 0, 0, 0,   "MicroRISC4 Control Panel");
+    ui_add_elem(ID_DIV,      UI_TYPE_DIVIDER, 0, UI_HINT_NEW_ROW,    0, 0, 0, 0,   "");
+    ui_add_elem(ID_GAUGE,    UI_TYPE_GAUGE,   0, UI_HINT_FULL_WIDTH, level, 0, 0, 100, status_buf);
+    ui_add_elem(ID_SLIDER,   UI_TYPE_SLIDER,  0, UI_HINT_NEW_ROW,    level, 0, 0, 100, "Level");
+    ui_add_elem(ID_TOGGLE,   UI_TYPE_TOGGLE,  0, UI_HINT_NEW_ROW,    0, 0, 0, 0,   "Boost (+10)");
+    ui_add_elem(ID_BTN_DEC,  UI_TYPE_BUTTON,  0, UI_HINT_NEW_ROW,    0, 0, 0, 0,   "- Step");
+    ui_add_elem(ID_BTN_INC,  UI_TYPE_BUTTON,  0, UI_HINT_INLINE,     0, 0, 0, 0,   "+ Step");
+    ui_add_elem(ID_BTN_RST,  UI_TYPE_BUTTON,  0, UI_HINT_INLINE,     0, 0, 0, 0,   "Reset");
+    ui_add_elem(ID_BTN_QUIT, UI_TYPE_BUTTON,  0, UI_HINT_INLINE,     0, 0, 0, 0,   "Quit");
+    ui_add_elem(ID_STATUS,   UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW,    0, 0, 0, 0,   status_buf);
+    ui_commit_display();
+
+    sys_puts("UI_DEMO active on ThinServer (click Quit or press 'q')\r\n");
+
+    while (true) {
+        if (ui_recv(&evt) == 0) {
+            idle_cnt = 0;
+            if (evt.evt_type == UI_EVT_WINDOW_CLOSE) {
+                break;
+            }
+            if (evt.elem_id == ID_BTN_QUIT && evt.evt_type == UI_EVT_CLICK) {
+                break;
+            }
+            if (boost != 0) {
+                step = 10;
+            } else {
+                step = 1;
+            }
+            if (evt.elem_id == ID_BTN_INC && evt.evt_type == UI_EVT_CLICK) {
+                if ((level + step) <= 100) {
+                    level = level + step;
+                } else {
+                    level = 100;
+                }
+                sync_widgets();
+            } else if (evt.elem_id == ID_BTN_DEC && evt.evt_type == UI_EVT_CLICK) {
+                if (level >= step) {
+                    level = level - step;
+                } else {
+                    level = 0;
+                }
+                sync_widgets();
+            } else if (evt.elem_id == ID_BTN_RST && evt.evt_type == UI_EVT_CLICK) {
+                level = 25;
+                boost = 0;
+                ui_update_val(TAB_DEMO, ID_TOGGLE, 0, 0);
+                sync_widgets();
+            } else if (evt.elem_id == ID_SLIDER && evt.evt_type == UI_EVT_CHANGE) {
+                level = evt.val_lo;
+                if (level > 100) {
+                    level = 100;
+                }
+                sync_widgets();
+            } else if (evt.elem_id == ID_TOGGLE && evt.evt_type == UI_EVT_CHANGE) {
+                if (evt.val_lo != 0) {
+                    boost = 1;
+                } else {
+                    boost = 0;
+                }
+                sync_widgets();
+            }
+        } else {
+            if (sys_getc(&ch) == 0 && (ch == 113 || ch == 81 || ch == 3)) {
+                break;
+            }
+            idle_cnt++;
+            if (idle_cnt >= 200) {
+                idle_cnt = 0;
+                ui_ping();                  // App-managed keepalive (< 60s lease)
+            }
+            sys_sleep_ms(1);
+        }
+    }
+
+    sys_puts("UI_DEMO exited cleanly\r\n");
+    sys_exit(0);
+}

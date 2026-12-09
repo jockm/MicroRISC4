@@ -1,0 +1,176 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/ui_mon.a4
+// ThinServer Live Multi-Core CPU & Process Activity Monitor (UI_MON.PRG)
+//
+// Polls MR4OS process table (`sys_ps`) and uptime (`sys_uptime`), displaying
+// an active-cores gauge and per-core status rows live in ThinServer.
+// ==============================================================================
+
+import "ui.a4";
+
+const u16 TAB_MON      = 2;
+const u16 ID_TITLE     = 1;
+const u16 ID_GAUGE     = 2;
+const u16 ID_UPTIME    = 3;
+const u16 ID_BTN_REF   = 4;
+const u16 ID_BTN_QUIT  = 5;
+const u16 ID_DIV       = 6;
+const u16 ID_CORE_BASE = 10;
+
+u16 line_buf[32];
+u16 refresh_cnt = 0;
+u16 total_cores = 0;
+
+u16 mon_append_str(u16 *dst, u16 pos, u16 *src) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (pos < 60) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(dst, pos, ch);
+        pos++;
+        i++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+u16 mon_append_u16(u16 *dst, u16 pos, u16 v) {
+    u16 dig[5];
+    u16 n = 0;
+    if (v == 0) {
+        if (pos < 60) {
+            setbyte(dst, pos, 48);
+            pos++;
+        }
+        setbyte(dst, pos, 0);
+        return pos;
+    }
+    while (v > 0) {
+        dig[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0 && pos < 60) {
+        n--;
+        setbyte(dst, pos, dig[n]);
+        pos++;
+    }
+    setbyte(dst, pos, 0);
+    return pos;
+}
+
+void format_core_row(u16 cid, ProcEntry *pe) {
+    u16 p = 0;
+    p = mon_append_str(line_buf, p, "Core ");
+    p = mon_append_u16(line_buf, p, cid);
+    if (pe->state == 0) {
+        p = mon_append_str(line_buf, p, ": FREE  -");
+    } else if (pe->state == 1) {
+        p = mon_append_str(line_buf, p, ": LOAD  ");
+        p = mon_append_str(line_buf, p, pe->name);
+    } else {
+        p = mon_append_str(line_buf, p, ": RUN   ");
+        p = mon_append_str(line_buf, p, pe->name);
+    }
+}
+
+void refresh_monitor(u16 initial) {
+    ProcEntry pe;
+    u16 i       = 0;
+    u16 running = 0;
+    u16 up      = 0;
+    u16 p       = 0;
+
+    refresh_cnt++;
+    sys_uptime(&up);
+
+    // Count cores and update per-core rows
+    i = 0;
+    while (i < 16) {
+        if (sys_ps(i, &pe) != 0) {
+            break;
+        }
+        if (pe.state != 0) {
+            running++;
+        }
+        format_core_row(i, &pe);
+        if (initial != 0) {
+            ui_upsert_elem(TAB_MON, ID_CORE_BASE + i, UI_TYPE_LABEL, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, line_buf);
+        } else {
+            ui_update_text(TAB_MON, ID_CORE_BASE + i, line_buf);
+        }
+        i++;
+    }
+    total_cores = i;
+    if (total_cores == 0) {
+        total_cores = 1;
+    }
+
+    p = 0;
+    p = mon_append_str(line_buf, p, "Active Cores: ");
+    p = mon_append_u16(line_buf, p, running);
+    p = mon_append_str(line_buf, p, " / ");
+    p = mon_append_u16(line_buf, p, total_cores);
+    ui_update_elem(TAB_MON, ID_GAUGE, UI_UPD_VAL | UI_UPD_TEXT | UI_UPD_AUX, running, 0, 0, total_cores, 0, line_buf);
+
+    p = 0;
+    p = mon_append_str(line_buf, p, "Uptime: ");
+    p = mon_append_u16(line_buf, p, up);
+    p = mon_append_str(line_buf, p, "s | Refresh #");
+    p = mon_append_u16(line_buf, p, refresh_cnt);
+    ui_update_text(TAB_MON, ID_UPTIME, line_buf);
+}
+
+void main(void) {
+    UiEvent evt;
+    u16 ch       = 0;
+    u16 tick_cnt = 0;
+
+    if (ui_tab_set(TAB_MON, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "MR4 Monitor") != 0) {
+        sys_puts("UI_MON: ThinServer not connected\r\n");
+        sys_exit(1);
+    }
+
+    ui_begin_display(TAB_MON, UI_LAYOUT_AUTO, 0);
+    ui_add_elem(ID_TITLE,    UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW,    0, 0, 0, 0, "MicroRISC4 Core Activity Monitor");
+    ui_add_elem(ID_GAUGE,    UI_TYPE_GAUGE,   0, UI_HINT_FULL_WIDTH, 1, 0, 0, 4, "Active Cores");
+    ui_add_elem(ID_UPTIME,   UI_TYPE_LABEL,   0, UI_HINT_NEW_ROW,    0, 0, 0, 0, "Uptime: 0s");
+    ui_add_elem(ID_BTN_REF,  UI_TYPE_BUTTON,  0, UI_HINT_NEW_ROW,    0, 0, 0, 0, "Refresh");
+    ui_add_elem(ID_BTN_QUIT, UI_TYPE_BUTTON,  0, UI_HINT_INLINE,     0, 0, 0, 0, "Quit");
+    ui_add_elem(ID_DIV,      UI_TYPE_DIVIDER, 0, UI_HINT_NEW_ROW,    0, 0, 0, 0, "");
+    ui_commit_display();
+
+    refresh_monitor(1);
+    sys_puts("UI_MON active on ThinServer (click Quit or press 'q')\r\n");
+
+    while (true) {
+        if (ui_recv(&evt) == 0) {
+            if (evt.evt_type == UI_EVT_WINDOW_CLOSE) {
+                break;
+            }
+            if (evt.elem_id == ID_BTN_QUIT && evt.evt_type == UI_EVT_CLICK) {
+                break;
+            }
+            if (evt.elem_id == ID_BTN_REF && evt.evt_type == UI_EVT_CLICK) {
+                refresh_monitor(0);
+                tick_cnt = 0;
+            }
+        } else {
+            if (sys_getc(&ch) == 0 && (ch == 113 || ch == 81 || ch == 3)) {
+                break;
+            }
+            tick_cnt++;
+            if (tick_cnt >= 150) {
+                tick_cnt = 0;
+                refresh_monitor(0);         // Periodic live refresh also renews 60s lease
+            }
+            sys_sleep_ms(1);
+        }
+    }
+
+    sys_puts("UI_MON exited cleanly\r\n");
+    sys_exit(0);
+}

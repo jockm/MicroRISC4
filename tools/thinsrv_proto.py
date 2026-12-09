@@ -723,7 +723,7 @@ class MockThinServer:
             return [self._reply(THINS_MSG_ACK, sid, seq)]
 
         if mtype == THINS_MSG_ELEM_UPDATE:
-            if len(payload) < 20:
+            if len(payload) < 18:
                 return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
             tab_id, elem_id, mask, val_lo, val_hi, aux0, aux1, eflags, tlen = struct.unpack_from(
                 "<HHHHHHHHH", payload, 0
@@ -732,6 +732,8 @@ class MockThinServer:
             if tab is None or elem_id not in tab["elements"]:
                 return [self._error(sid, seq, THINS_ERR_BAD_ID)]
             el = tab["elements"][elem_id]
+            if tlen > THINS_MAX_TEXT_BYTES:
+                return [self._error(sid, seq, THINS_ERR_BAD_PACKET)]
             off = 18
             try:
                 text, off = self._read_padded_str(payload, off, tlen)

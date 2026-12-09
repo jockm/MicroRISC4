@@ -13,7 +13,6 @@ const u16 ATTR_LFN        = 0x000F;
 
 const u16 SYS_BUF_WORDS   = 256;
 
-u16 sec_buf[256];                       // Shared 512-byte (256-word) sector/transfer buffer
 u16 sys_buf[SYS_BUF_WORDS];             // Shared 512-byte syscall / shell transfer buffer
 u16 cwd_path[CWD_PATH_WORDS];           // Core 0 display CWD string (e.g. "/WORK" or "/NET")
 

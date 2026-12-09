@@ -6,7 +6,10 @@
 // LFE5U-25F while mounting ThinServer directly at "/" over a single UART.
 // ==============================================================================
 
-const u16 MAX_CORES = 4;                // Colorlight 5A-75B (LFE5U-25F, 1 OS + up to 3 workers)
+const u16 MAX_CORES          = 4;       // Colorlight 5A-75B (LFE5U-25F, 1 OS + up to 3 workers)
+const u16 THINS_FD_MAX       = 4;       // 4 concurrent remote ThinServer FDs (8..11)
+const u16 THINS_PKT_WORDS    = 160;     // 320B packets (256B file chunks + UI display lists)
+const u16 THINS_IO_MAX_BYTES = 256;
 
 import "os_uart.a4";
 import "os_fs_types.a4";

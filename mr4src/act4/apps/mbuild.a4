@@ -1,0 +1,764 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/mbuild.a4
+// Native Resident MR4OS Incremental Build Tool (MBUILD.PRG)
+//
+// Usage: ! MBUILD [-f <recipe>] [-B] [-n] [clean | <target>]
+//
+// Recipe format (default file: MBUILD.MK):
+//   # comment
+//   TARGET.PRG: MAIN.A4 [DEP1.A4 DEP2.A4 ...]
+//   TARGET.PRG: PROG.ASM [DEP1.INC ...]
+//   TARGET.ASM: MAIN.A4 [DEP1.A4 ...]
+//
+// Incremental builds:
+//   Stores a content-hash + byte-size fingerprint per target in MBUILD.DB so
+//   unchanged targets are skipped cleanly and even 1-byte edits trigger rebuilds
+//   without requiring filesystem mtime support.
+// ==============================================================================
+
+import "sys.a4";
+
+const u16 IO_WORDS    = 256;            // 512-byte buffered file I/O
+const u16 MAX_RULES   = 12;
+const u16 MAX_DEPS    = 4;
+const u16 NAME_WORDS  = 16;             // 32-byte path/name slot
+const u16 NAME_BYTES  = NAME_WORDS << 1;
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 recipe_path[NAME_WORDS];
+u16 want_target[NAME_WORDS];
+u16 flag_force  = 0;                    // -B: rebuild all
+u16 flag_dry    = 0;                    // -n: dry-run
+u16 flag_clean  = 0;                    // clean subcommand
+u16 has_target  = 0;
+
+// Parsed build rules
+u16 rule_count = 0;
+u16 rule_target[MAX_RULES * NAME_WORDS];
+u16 rule_dep_cnt[MAX_RULES];
+u16 rule_deps[MAX_RULES * MAX_DEPS * NAME_WORDS];
+
+// Cached fingerprint table (loaded from / saved to MBUILD.DB)
+u16 db_count = 0;
+u16 db_name[MAX_RULES * NAME_WORDS];
+u16 db_hash[MAX_RULES];
+u16 db_size[MAX_RULES];
+
+// Working buffers
+u16 read_buf[IO_WORDS + 1];
+u16 line_buf[64];
+u16 stem_asm[NAME_WORDS];
+u16 cmd_buf[48];
+u16 out_buf[48];
+u16 out_len   = 0;
+u16 out_redir = 0;
+DirEntry st_ent;
+ProcEntry pe_ent;
+
+void mb_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void mb_putc(u16 ch) {
+    if (out_len >= 72) {
+        mb_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void mb_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        mb_putc(ch);
+        i++;
+    }
+}
+
+void mb_nl(void) {
+    if (out_redir == 0) {
+        mb_putc(13);
+    }
+    mb_putc(10);
+    mb_flush();
+}
+
+void mb_put_u16(u16 v) {
+    u16 d[6];
+    u16 n = 0;
+    if (v == 0) {
+        mb_putc(48);
+        return;
+    }
+    while (v > 0) {
+        d[n] = (v % 10) + 48;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        mb_putc(d[n]);
+    }
+}
+
+u16 to_upper(u16 ch) {
+    if (ch >= 97 && ch <= 122) {
+        return ch - 32;
+    }
+    return ch;
+}
+
+u16 str_ieq(u16 *a, u16 *b) {
+    u16 i  = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    while (true) {
+        ca = to_upper(getbyte(a, i));
+        cb = to_upper(getbyte(b, i));
+        if (ca != cb) {
+            return 0;
+        }
+        if (ca == 0) {
+            return 1;
+        }
+        i++;
+    }
+    return 1;
+}
+
+u16 str_len(u16 *s) {
+    u16 n = 0;
+    while (getbyte(s, n) != 0) {
+        n++;
+    }
+    return n;
+}
+
+void str_copy(u16 *dst, u16 *src, u16 max_b) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < (max_b - 1)) {
+        ch = getbyte(src, i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(dst, i, 0);
+}
+
+void str_cat(u16 *dst, u16 *src, u16 max_b) {
+    u16 o  = str_len(dst);
+    u16 i  = 0;
+    u16 ch = 0;
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        setbyte(dst, o, ch);
+        if (ch == 0) {
+            return;
+        }
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+}
+
+// Check if path ends with case-insensitive 3-char suffix (e.g. ".A4", ".PRG", ".ASM")
+u16 ends_with_ext(u16 *path, u16 *ext) {
+    u16 plen = str_len(path);
+    u16 elen = str_len(ext);
+    u16 i    = 0;
+    if (plen < elen) {
+        return 0;
+    }
+    while (i < elen) {
+        if (to_upper(getbyte(path, plen - elen + i)) != to_upper(getbyte(ext, i))) {
+            return 0;
+        }
+        i++;
+    }
+    return 1;
+}
+
+// Build "<stem>.ASM" from "<stem>.PRG"
+void make_asm_name(u16 *dst, u16 *target) {
+    u16 len = str_len(target);
+    u16 dot = len;
+    u16 i   = len;
+    while (i > 0) {
+        i--;
+        if (getbyte(target, i) == 46) {     // '.'
+            dot = i;
+            break;
+        }
+        if (getbyte(target, i) == 47) {     // '/'
+            break;
+        }
+    }
+    i = 0;
+    while (i < dot && i < (NAME_BYTES - 5)) {
+        setbyte(dst, i, getbyte(target, i));
+        i++;
+    }
+    setbyte(dst, i, 0);
+    str_cat(dst, ".ASM", NAME_BYTES);
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+u16 parse_hex16(u16 *s) {
+    u16 i  = 0;
+    u16 v  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = to_upper(getbyte(s, i));
+        if (ch >= 48 && ch <= 57) {
+            v = (v << 4) | (ch - 48);
+        } else if (ch >= 65 && ch <= 70) {
+            v = (v << 4) | (ch - 55);
+        } else {
+            break;
+        }
+        i++;
+    }
+    return v;
+}
+
+void fmt_hex16(u16 v, u16 *dst) {
+    u16 i = 0;
+    u16 d = 0;
+    while (i < 4) {
+        d = (v >> (12 - (i << 2))) & 0x000F;
+        if (d < 10) {
+            setbyte(dst, i, d + 48);
+        } else {
+            setbyte(dst, i, d + 55);
+        }
+        i++;
+    }
+    setbyte(dst, 4, 0);
+}
+
+// ------------------------------------------------------------------------------
+// Fingerprint Database (MBUILD.DB): "<TARGET> <HASH4> <SIZE4>\n"
+// ------------------------------------------------------------------------------
+u16 db_find(u16 *name) {
+    u16 i = 0;
+    while (i < db_count) {
+        if (str_ieq(&db_name[i * NAME_WORDS], name) != 0) {
+            return i;
+        }
+        i++;
+    }
+    return 0xFFFF;
+}
+
+void db_set(u16 *name, u16 h, u16 sz) {
+    u16 idx = db_find(name);
+    if (idx == 0xFFFF) {
+        if (db_count >= MAX_RULES) {
+            return;
+        }
+        idx = db_count;
+        db_count++;
+        str_copy(&db_name[idx * NAME_WORDS], name, NAME_BYTES);
+    }
+    db_hash[idx] = h;
+    db_size[idx] = sz;
+}
+
+void db_parse_line(u16 *ln) {
+    u16 pos = 0;
+    u16 nm[NAME_WORDS];
+    u16 hs[8];
+    u16 ss[8];
+    if (next_tok(ln, &pos, nm, NAME_BYTES) == 0) {
+        return;
+    }
+    if (next_tok(ln, &pos, hs, 16) == 0) {
+        return;
+    }
+    if (next_tok(ln, &pos, ss, 16) == 0) {
+        return;
+    }
+    db_set(nm, parse_hex16(hs), parse_hex16(ss));
+}
+
+void db_load(void) {
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+    u16 llen   = 0;
+
+    db_count = 0;
+    if (sys_open("MBUILD.DB", O_RDONLY, &fd) != 0) {
+        return;
+    }
+    while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(read_buf, i);
+            if (ch == 0) {
+                break;
+            }
+            if (ch == 13) {
+                i++;
+                continue;
+            }
+            if (ch == 10) {
+                setbyte(line_buf, llen, 0);
+                db_parse_line(line_buf);
+                llen = 0;
+            } else if (llen < 120) {
+                setbyte(line_buf, llen, ch);
+                llen++;
+            }
+            i++;
+        }
+    }
+    if (llen > 0) {
+        setbyte(line_buf, llen, 0);
+        db_parse_line(line_buf);
+    }
+    sys_close(fd);
+}
+
+void db_save(void) {
+    u16 fd  = 0;
+    u16 i   = 0;
+    u16 hx[4];
+    u16 len = 0;
+
+    if (sys_open("MBUILD.DB", O_WRONLY, &fd) != 0) {
+        return;
+    }
+    while (i < db_count) {
+        setbyte(line_buf, 0, 0);
+        str_cat(line_buf, &db_name[i * NAME_WORDS], 120);
+        str_cat(line_buf, " ", 120);
+        fmt_hex16(db_hash[i], hx);
+        str_cat(line_buf, hx, 120);
+        str_cat(line_buf, " ", 120);
+        fmt_hex16(db_size[i], hx);
+        str_cat(line_buf, hx, 120);
+        str_cat(line_buf, "\n", 120);
+        len = str_len(line_buf);
+        sys_write(fd, line_buf, len);
+        i++;
+    }
+    sys_close(fd);
+}
+
+// Hash one file's full contents into (*hash_p, *size_p). Returns 0=OK, 1=missing.
+u16 hash_file(u16 *path, u16 *hash_p, u16 *size_p) {
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+    u16 h      = hash_p[0];
+    u16 sz     = size_p[0];
+
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        return 1;
+    }
+    while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(read_buf, i);
+            if (ch == 0) {
+                break;
+            }
+            h = ((h << 5) + h) ^ ch;        // djb2-xor 16-bit hash
+            sz++;
+            i++;
+        }
+    }
+    sys_close(fd);
+    hash_p[0] = h;
+    size_p[0] = sz;
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// Recipe File Parser (`TARGET: SRC [DEP1 DEP2 ...]`)
+// ------------------------------------------------------------------------------
+void parse_recipe_line(u16 *ln) {
+    u16 i     = 0;
+    u16 colon = 0xFFFF;
+    u16 ch    = 0;
+    u16 pos   = 0;
+    u16 r     = rule_count;
+    u16 dcnt  = 0;
+    u16 tlen  = 0;
+
+    while (getbyte(ln, i) == 32 || getbyte(ln, i) == 9) {
+        i++;
+    }
+    ch = getbyte(ln, i);
+    if (ch == 0 || ch == 35) {              // blank or '#' comment
+        return;
+    }
+    while (true) {
+        ch = getbyte(ln, i);
+        if (ch == 0 || ch == 35) {
+            break;
+        }
+        if (ch == 58) {                     // ':'
+            colon = i;
+            break;
+        }
+        i++;
+    }
+    if (colon == 0xFFFF || r >= MAX_RULES) {
+        return;
+    }
+
+    // Extract target before ':'
+    setbyte(ln, colon, 0);
+    pos = 0;
+    tlen = next_tok(ln, &pos, &rule_target[r * NAME_WORDS], NAME_BYTES);
+    if (tlen == 0) {
+        return;
+    }
+
+    // Extract dependencies after ':'
+    pos = colon + 1;
+    dcnt = 0;
+    while (dcnt < MAX_DEPS) {
+        tlen = next_tok(ln, &pos, tok_buf, NAME_BYTES);
+        if (tlen == 0 || getbyte(tok_buf, 0) == 35) {
+            break;
+        }
+        str_copy(&rule_deps[((r * MAX_DEPS) + dcnt) * NAME_WORDS], tok_buf, NAME_BYTES);
+        dcnt++;
+    }
+    if (dcnt == 0) {
+        return;
+    }
+    rule_dep_cnt[r] = dcnt;
+    rule_count++;
+}
+
+u16 load_recipe(u16 *path) {
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+    u16 llen   = 0;
+
+    rule_count = 0;
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        mb_puts("mbuild: cannot open recipe ");
+        mb_puts(path);
+        mb_nl();
+        return 1;
+    }
+    while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(read_buf, i);
+            if (ch == 0) {
+                break;
+            }
+            if (ch == 13) {
+                i++;
+                continue;
+            }
+            if (ch == 10) {
+                setbyte(line_buf, llen, 0);
+                parse_recipe_line(line_buf);
+                llen = 0;
+            } else if (llen < 120) {
+                setbyte(line_buf, llen, ch);
+                llen++;
+            }
+            i++;
+        }
+    }
+    if (llen > 0) {
+        setbyte(line_buf, llen, 0);
+        parse_recipe_line(line_buf);
+    }
+    sys_close(fd);
+    return 0;
+}
+
+// Spawn child tool synchronously and return its exit code (0 = success).
+u16 run_tool(u16 *tool_path, u16 *a1, u16 *a2) {
+    u16 pid = 0;
+    u16 k   = 0;
+
+    setbyte(cmd_buf, 0, 0);
+    str_cat(cmd_buf, tool_path, 96);
+    str_cat(cmd_buf, " ", 96);
+    str_cat(cmd_buf, a1, 96);
+    str_cat(cmd_buf, " ", 96);
+    str_cat(cmd_buf, a2, 96);
+
+    mb_puts("  ");
+    mb_puts(cmd_buf);
+    mb_nl();
+
+    if (flag_dry != 0) {
+        return 0;
+    }
+
+    if (sys_spawn(cmd_buf, &pid) != 0) {
+        mb_puts("mbuild: failed to spawn ");
+        mb_puts(tool_path);
+        mb_nl();
+        return 1;
+    }
+    while (true) {
+        if (sys_ps(pid, &pe_ent) != 0 || pe_ent.state == 0) {
+            return pe_ent.exit_code;
+        }
+        // Brief local backoff so parent polling never starves child VFS syscalls on Core 0
+        k = 0;
+        while (k < 512) {
+            k++;
+        }
+    }
+    return 0;
+}
+
+u16 build_rule(u16 r) {
+    u16 *tgt = &rule_target[r * NAME_WORDS];
+    u16 *src = &rule_deps[(r * MAX_DEPS) * NAME_WORDS];
+    u16 d    = 0;
+    u16 h    = 5381;
+    u16 sz   = 0;
+    u16 didx = 0;
+    u16 rc   = 0;
+
+    // Hash primary source + all listed dependencies
+    while (d < rule_dep_cnt[r]) {
+        if (hash_file(&rule_deps[((r * MAX_DEPS) + d) * NAME_WORDS], &h, &sz) != 0) {
+            mb_puts("mbuild: missing dependency ");
+            mb_puts(&rule_deps[((r * MAX_DEPS) + d) * NAME_WORDS]);
+            mb_nl();
+            return 1;
+        }
+        d++;
+    }
+
+    // Check incremental cache unless -B force rebuild
+    if (flag_force == 0 && sys_stat(tgt, &st_ent) == 0) {
+        didx = db_find(tgt);
+        if (didx != 0xFFFF && db_hash[didx] == h && db_size[didx] == sz) {
+            mb_puts("[up-to-date] ");
+            mb_puts(tgt);
+            mb_nl();
+            return 0;
+        }
+    }
+
+    mb_puts("[build] ");
+    mb_puts(tgt);
+    mb_nl();
+
+    if (ends_with_ext(src, ".A4") != 0 && ends_with_ext(tgt, ".PRG") != 0) {
+        make_asm_name(stem_asm, tgt);
+        rc = run_tool("/BIN/ACT4C.PRG", src, stem_asm);
+        if (rc != 0) {
+            mb_puts("mbuild: ACT4C failed (exit ");
+            mb_put_u16(rc);
+            mb_puts(")");
+            mb_nl();
+            return rc;
+        }
+        rc = run_tool("/BIN/ASM.PRG", stem_asm, tgt);
+        if (rc != 0) {
+            mb_puts("mbuild: ASM failed (exit ");
+            mb_put_u16(rc);
+            mb_puts(")");
+            mb_nl();
+            return rc;
+        }
+    } else if (ends_with_ext(src, ".A4") != 0 && ends_with_ext(tgt, ".ASM") != 0) {
+        rc = run_tool("/BIN/ACT4C.PRG", src, tgt);
+        if (rc != 0) {
+            return rc;
+        }
+    } else if (ends_with_ext(src, ".ASM") != 0 && ends_with_ext(tgt, ".PRG") != 0) {
+        rc = run_tool("/BIN/ASM.PRG", src, tgt);
+        if (rc != 0) {
+            return rc;
+        }
+    } else {
+        mb_puts("mbuild: unsupported rule ");
+        mb_puts(tgt);
+        mb_puts(": ");
+        mb_puts(src);
+        mb_nl();
+        return 1;
+    }
+
+    if (flag_dry == 0) {
+        db_set(tgt, h, sz);
+    }
+    return 0;
+}
+
+void do_clean(void) {
+    u16 r    = 0;
+    u16 *tgt = 0;
+    u16 *src = 0;
+
+    while (r < rule_count) {
+        tgt = &rule_target[r * NAME_WORDS];
+        src = &rule_deps[(r * MAX_DEPS) * NAME_WORDS];
+        if (sys_stat(tgt, &st_ent) == 0) {
+            mb_puts("[clean] ");
+            mb_puts(tgt);
+            mb_nl();
+            if (flag_dry == 0) {
+                sys_unlink(tgt);
+            }
+        }
+        if (ends_with_ext(src, ".A4") != 0 && ends_with_ext(tgt, ".PRG") != 0) {
+            make_asm_name(stem_asm, tgt);
+            if (sys_stat(stem_asm, &st_ent) == 0) {
+                mb_puts("[clean] ");
+                mb_puts(stem_asm);
+                mb_nl();
+                if (flag_dry == 0) {
+                    sys_unlink(stem_asm);
+                }
+            }
+        }
+        r++;
+    }
+    if (flag_dry == 0 && sys_stat("MBUILD.DB", &st_ent) == 0) {
+        sys_unlink("MBUILD.DB");
+    }
+}
+
+void main(void) {
+    u16 pos   = 0;
+    u16 tlen  = 0;
+    u16 r     = 0;
+    u16 built = 0;
+    u16 rc    = 0;
+
+    arg_buf[0]     = 0;
+    want_target[0] = 0;
+    str_copy(recipe_path, "MBUILD.MK", NAME_BYTES);
+    sys_getargs(arg_buf, 40);
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, NAME_BYTES);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 102 && tlen == 2) {
+            // `-f <recipe>`
+            if (next_tok(arg_buf, &pos, tok_buf, NAME_BYTES) > 0) {
+                str_copy(recipe_path, tok_buf, NAME_BYTES);
+            }
+        } else if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 66 && tlen == 2) {
+            flag_force = 1;                 // -B
+        } else if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 110 && tlen == 2) {
+            flag_dry = 1;                   // -n
+        } else if (str_ieq(tok_buf, "clean") != 0) {
+            flag_clean = 1;
+        } else if (has_target == 0) {
+            str_copy(want_target, tok_buf, NAME_BYTES);
+            has_target = 1;
+        }
+    }
+
+    if (load_recipe(recipe_path) != 0) {
+        sys_exit(1);
+    }
+    if (rule_count == 0) {
+        mb_puts("mbuild: no rules in ");
+        mb_puts(recipe_path);
+        mb_nl();
+        sys_exit(1);
+    }
+
+    if (flag_clean != 0) {
+        do_clean();
+        sys_exit(0);
+    }
+
+    db_load();
+
+    r = 0;
+    while (r < rule_count) {
+        if (has_target == 0 || str_ieq(&rule_target[r * NAME_WORDS], want_target) != 0) {
+            rc = build_rule(r);
+            if (rc != 0) {
+                if (flag_dry == 0) {
+                    db_save();
+                }
+                sys_exit(rc);
+            }
+            built++;
+        }
+        r++;
+    }
+
+    if (has_target != 0 && built == 0) {
+        mb_puts("mbuild: unknown target ");
+        mb_puts(want_target);
+        mb_nl();
+        sys_exit(1);
+    }
+
+    if (flag_dry == 0) {
+        db_save();
+    }
+    mb_puts("mbuild: done");
+    mb_nl();
+    sys_exit(0);
+}

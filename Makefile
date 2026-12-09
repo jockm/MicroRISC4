@@ -1947,7 +1947,7 @@ OS_BIN_NAMES := os_main os_main_thin
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
-OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot
+OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot mbuild roff man
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
@@ -1969,8 +1969,8 @@ $(OS_MAIN_THIN_ASM): $(OS_MAIN_THIN_A4) $(wildcard $(OS_SRC_DIR)/os/*.a4) | $(OS
 $(OS_MAIN_THIN_BIN) $(OS_MAIN_THIN_LST): $(OS_MAIN_THIN_ASM)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(OS_MAIN_THIN_BIN)" -l "$(OS_MAIN_THIN_LST)"
 
-$(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 lib/sys.a4 lib/ui.a4 lib/fiber.a4 lib/term.a4 | $(OS_BUILD)
-	$(COMPILE) $< -o $@ -I $(OS_SRC_DIR)/os -I lib --org 0x0400 --nopreamble
+$(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 $(OS_SRC_DIR)/apps/roff_inc.a4 lib/sys.a4 lib/ui.a4 lib/fiber.a4 lib/term.a4 | $(OS_BUILD)
+	$(COMPILE) $< -o $@ -I $(OS_SRC_DIR)/os -I $(OS_SRC_DIR)/apps -I lib --org 0x0400 --nopreamble
 
 $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 	$(MR4ASM) -I $(LIB_DIR) --sparsebin "$<" -o "$@" -l "$(@:.prg=.lst)"
@@ -2003,6 +2003,9 @@ $(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB
 	cp $(DIFF_PRG) $(SD_SRC_DIR)/BIN/DIFF.PRG
 	cp $(FIND_PRG) $(SD_SRC_DIR)/BIN/FIND.PRG
 	cp $(REBOOT_PRG) $(SD_SRC_DIR)/BIN/REBOOT.PRG
+	cp $(MBUILD_PRG) $(SD_SRC_DIR)/BIN/MBUILD.PRG
+	cp $(ROFF_PRG) $(SD_SRC_DIR)/BIN/ROFF.PRG
+	cp $(MAN_PRG) $(SD_SRC_DIR)/BIN/MAN.PRG
 
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)

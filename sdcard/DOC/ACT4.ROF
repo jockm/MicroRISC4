@@ -1,0 +1,39 @@
+.\" MR4OS Manual: ACT4
+.bo 1
+.ce 1
+ACT4(1) - Resident ACT4 Compiler & Assembler Guide
+.sp 1
+.sh SYNOPSIS
+.in 4
+! ACT4C <source.a4> <output.asm>
+.br
+! ASM <source.asm> <output.prg>
+.sh DESCRIPTION
+.in 4
+ACT4 is the native 16-bit systems language for MicroRISC4. Programs
+import OS wrappers via `import "sys.a4";` (located in /LIB/) and load
+at address 0x0400 in each worker core's 64K-word address space.
+.sh TYPES & MEMORY NOTES
+.in 4
+.nf
+u16, u16*, arrays, structs    16-bit word-addressed types
+f16, fp4, fp4x4               Hardware/soft float & packed FP4
+getbyte(buf, i) / setbyte()   Packed 2-bytes-per-word string I/O
+const u16 N = ...;            Compile-time constants
+.fi
+.sp 1
+ACT4 allocates function locals statically in BSS; avoid recursive
+functions that expect locals to survive nested calls. Worker stacks
+live at ASP = 0xFAFF and RSP = 0xFEFF.
+.sh EXAMPLE
+.in 4
+.nf
+import "sys.a4";
+void main(void) {
+    sys_puts("Hello MicroRISC4!\r\n");
+    sys_exit(0);
+}
+.fi
+.sh SEE ALSO
+.in 4
+MBUILD(1), SYS(2), SHELL(1)

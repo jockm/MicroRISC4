@@ -1,0 +1,493 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/roff_inc.a4
+// Shared Classic Software Tools `runoff` Formatting Engine (for ROFF & MAN)
+//
+// Directives:
+//   .fi / .nf       fill (word-wrap) / no-fill (verbatim) mode
+//   .br             break current output line
+//   .sp [N]         break + N blank lines (default 1)
+//   .bp             page break (rule or pause)
+//   .in [N|+N|-N]   set / adjust left indent (0..32)
+//   .ti [N]         temporary indent for next output line only
+//   .ce [N]         center next N input lines (default 1)
+//   .rm N           right margin width (24..78, default 72)
+//   .bo [N]         ANSI bold next N lines (default 1)
+//   .ul [N]         ANSI underline next N lines (default 1)
+//   .sh <heading>   section header (blank line + bold heading)
+//   .\"             comment (ignored)
+// ==============================================================================
+
+const u16 ROFF_IO_WORDS = 256;          // 512-byte buffered file I/O
+const u16 ROFF_IN_MAX   = 180;
+const u16 ROFF_LINE_MAX = 80;
+
+u16 rf_rbuf[ROFF_IO_WORDS + 1];
+u16 rf_in_line[96];                     // 192-byte input line buffer
+u16 rf_fill_buf[48];                    // 96-byte word-wrap assembly buffer
+u16 rf_fill_len  = 0;
+
+u16 rf_out_buf[48];
+u16 rf_out_len   = 0;
+u16 rf_out_redir = 0;
+u16 rf_ansi      = 1;                   // Emit ANSI bold/underline when interactive
+u16 rf_pager     = 0;                   // 1 = pause every rf_page_rows lines (MAN)
+u16 rf_page_rows = 22;
+u16 rf_cur_row   = 0;
+u16 rf_quit      = 0;
+
+// Formatter state
+u16 rf_fill_mode = 1;                   // 1 = fill/wrap, 0 = verbatim
+u16 rf_indent    = 0;
+u16 rf_ti_active = 0;
+u16 rf_ti_val    = 0;
+u16 rf_rmargin   = 72;
+u16 rf_ce_rem    = 0;
+u16 rf_bo_rem    = 0;
+u16 rf_ul_rem    = 0;
+
+void rf_init(u16 use_pager, u16 rows) {
+    rf_out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+    rf_out_len   = 0;
+    rf_fill_len  = 0;
+    rf_ansi      = 1;
+    if (rf_out_redir != 0) {
+        rf_ansi  = 0;
+        rf_pager = 0;
+    } else {
+        rf_pager = use_pager;
+    }
+    rf_page_rows = rows;
+    rf_cur_row   = 0;
+    rf_quit      = 0;
+    rf_fill_mode = 1;
+    rf_indent    = 0;
+    rf_ti_active = 0;
+    rf_ti_val    = 0;
+    rf_rmargin   = 72;
+    rf_ce_rem    = 0;
+    rf_bo_rem    = 0;
+    rf_ul_rem    = 0;
+}
+
+void rf_flush(void) {
+    if (rf_out_len == 0) {
+        return;
+    }
+    setbyte(rf_out_buf, rf_out_len, 0);
+    sys_puts(rf_out_buf);
+    rf_out_len = 0;
+}
+
+void rf_putc(u16 ch) {
+    if (rf_out_len >= 72) {
+        rf_flush();
+    }
+    setbyte(rf_out_buf, rf_out_len, ch);
+    rf_out_len++;
+}
+
+void rf_puts(u16 *s) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        rf_putc(ch);
+        i++;
+    }
+}
+
+void rf_pager_pause(void) {
+    u16 key = 0;
+    if (rf_pager == 0 || rf_quit != 0) {
+        return;
+    }
+    rf_putc(27);
+    rf_puts("[7m--More--");
+    rf_putc(27);
+    rf_puts("[0m");
+    rf_flush();
+    while (true) {
+        if (sys_tty_getc(&key) != 0) {
+            rf_quit = 1;
+            break;
+        }
+        if (key == 113 || key == 81 || key == 3) {  // q, Q, Ctrl-C
+            rf_quit = 1;
+            break;
+        }
+        if (key == 32) {                            // Space -> next page
+            rf_cur_row = 0;
+            break;
+        }
+        if (key == 13 || key == 10) {               // Enter -> 1 line
+            if (rf_cur_row > 0) {
+                rf_cur_row--;
+            }
+            break;
+        }
+    }
+    sys_puts("\r        \r");
+}
+
+void rf_emit_nl(void) {
+    if (rf_quit != 0) {
+        return;
+    }
+    if (rf_out_redir == 0) {
+        rf_putc(13);
+    }
+    rf_putc(10);
+    rf_cur_row++;
+    if (rf_pager != 0 && rf_cur_row >= rf_page_rows) {
+        rf_pager_pause();
+    }
+}
+
+void rf_emit_spaces(u16 n) {
+    u16 i = 0;
+    while (i < n) {
+        rf_putc(32);
+        i++;
+    }
+}
+
+u16 rf_active_indent(void) {
+    if (rf_ti_active != 0) {
+        return rf_ti_val;
+    }
+    return rf_indent;
+}
+
+void rf_emit_styled_line(u16 *txt, u16 ind, u16 bold, u16 ul) {
+    if (rf_quit != 0) {
+        return;
+    }
+    rf_emit_spaces(ind);
+    if (rf_ansi != 0 && bold != 0) {
+        rf_putc(27);
+        rf_puts("[1m");
+    } else if (rf_ansi != 0 && ul != 0) {
+        rf_putc(27);
+        rf_puts("[4m");
+    }
+    rf_puts(txt);
+    if (rf_ansi != 0 && (bold != 0 || ul != 0)) {
+        rf_putc(27);
+        rf_puts("[0m");
+    }
+    rf_emit_nl();
+}
+
+void rf_break(void) {
+    u16 ind = 0;
+    if (rf_fill_len == 0 || rf_quit != 0) {
+        rf_fill_len = 0;
+        return;
+    }
+    setbyte(rf_fill_buf, rf_fill_len, 0);
+    ind = rf_active_indent();
+    rf_ti_active = 0;
+    rf_emit_styled_line(rf_fill_buf, ind, 0, 0);
+    rf_fill_len = 0;
+}
+
+u16 rf_parse_u16(u16 *s, u16 start, u16 def_val) {
+    u16 i   = start;
+    u16 v   = 0;
+    u16 got = 0;
+    u16 ch  = 0;
+    while (getbyte(s, i) == 32 || getbyte(s, i) == 9) {
+        i++;
+    }
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        v = (v * 10) + (ch - 48);
+        got = 1;
+        i++;
+    }
+    if (got == 0) {
+        return def_val;
+    }
+    return v;
+}
+
+void rf_handle_directive(u16 *ln) {
+    u16 c1  = getbyte(ln, 1);
+    u16 c2  = getbyte(ln, 2);
+    u16 i   = 3;
+    u16 ch  = 0;
+    u16 n   = 0;
+    u16 k   = 0;
+
+    // Comment: .\"
+    if (c1 == 92 && c2 == 34) {
+        return;
+    }
+    // Lowercase 2-char command
+    if (c1 >= 65 && c1 <= 90) { c1 = c1 + 32; }
+    if (c2 >= 65 && c2 <= 90) { c2 = c2 + 32; }
+
+    if (c1 == 102 && c2 == 105) {           // .fi
+        rf_break();
+        rf_fill_mode = 1;
+    } else if (c1 == 110 && c2 == 102) {    // .nf
+        rf_break();
+        rf_fill_mode = 0;
+    } else if (c1 == 98 && c2 == 114) {     // .br
+        rf_break();
+    } else if (c1 == 115 && c2 == 112) {    // .sp [N]
+        rf_break();
+        n = rf_parse_u16(ln, 3, 1);
+        k = 0;
+        while (k < n && rf_quit == 0) {
+            rf_emit_nl();
+            k++;
+        }
+    } else if (c1 == 98 && c2 == 112) {     // .bp
+        rf_break();
+        if (rf_pager != 0) {
+            rf_pager_pause();
+        } else {
+            rf_puts("------------------------------------------------------------------------");
+            rf_emit_nl();
+        }
+    } else if (c1 == 105 && c2 == 110) {    // .in [N|+N|-N]
+        rf_break();
+        while (getbyte(ln, i) == 32 || getbyte(ln, i) == 9) {
+            i++;
+        }
+        ch = getbyte(ln, i);
+        if (ch == 43) {                     // '+N'
+            n = rf_parse_u16(ln, i + 1, 0);
+            rf_indent = rf_indent + n;
+        } else if (ch == 45) {              // '-N'
+            n = rf_parse_u16(ln, i + 1, 0);
+            if (n >= rf_indent) {
+                rf_indent = 0;
+            } else {
+                rf_indent = rf_indent - n;
+            }
+        } else {
+            rf_indent = rf_parse_u16(ln, i, 0);
+        }
+        if (rf_indent > 32) {
+            rf_indent = 32;
+        }
+    } else if (c1 == 116 && c2 == 105) {    // .ti [N]
+        rf_break();
+        n = rf_parse_u16(ln, 3, 0);
+        if (n > 32) { n = 32; }
+        rf_ti_val    = n;
+        rf_ti_active = 1;
+    } else if (c1 == 99 && c2 == 101) {     // .ce [N]
+        rf_break();
+        rf_ce_rem = rf_parse_u16(ln, 3, 1);
+    } else if (c1 == 114 && c2 == 109) {    // .rm N
+        rf_break();
+        n = rf_parse_u16(ln, 3, 72);
+        if (n < 24) { n = 24; }
+        if (n > 78) { n = 78; }
+        rf_rmargin = n;
+    } else if (c1 == 98 && c2 == 111) {     // .bo [N]
+        rf_break();
+        rf_bo_rem = rf_parse_u16(ln, 3, 1);
+    } else if (c1 == 117 && c2 == 108) {    // .ul [N]
+        rf_break();
+        rf_ul_rem = rf_parse_u16(ln, 3, 1);
+    } else if (c1 == 115 && c2 == 104) {    // .sh <heading>
+        rf_break();
+        rf_emit_nl();
+        while (getbyte(ln, i) == 32 || getbyte(ln, i) == 9) {
+            i++;
+        }
+        k = 0;
+        while (k < 76) {
+            ch = getbyte(ln, i + k);
+            setbyte(rf_fill_buf, k, ch);
+            if (ch == 0) {
+                break;
+            }
+            k++;
+        }
+        setbyte(rf_fill_buf, k, 0);
+        rf_indent    = 0;
+        rf_ti_active = 0;
+        rf_emit_styled_line(rf_fill_buf, 0, 1, 0);
+    }
+}
+
+void rf_process_line(u16 llen) {
+    u16 ch     = 0;
+    u16 i      = 0;
+    u16 wstart = 0;
+    u16 wlen   = 0;
+    u16 ind    = 0;
+    u16 avail  = 0;
+    u16 pad    = 0;
+    u16 bold   = 0;
+    u16 ul     = 0;
+    u16 k      = 0;
+
+    if (rf_quit != 0) {
+        return;
+    }
+    setbyte(rf_in_line, llen, 0);
+
+    // Dot directive?
+    if (llen > 0 && getbyte(rf_in_line, 0) == 46) {
+        rf_handle_directive(rf_in_line);
+        return;
+    }
+
+    // Blank line breaks paragraph and emits a blank line
+    if (llen == 0) {
+        rf_break();
+        rf_emit_nl();
+        return;
+    }
+
+    // Centered line (.ce)
+    if (rf_ce_rem > 0) {
+        rf_ce_rem--;
+        bold = 0;
+        ul   = 0;
+        if (rf_bo_rem > 0) { bold = 1; rf_bo_rem--; }
+        if (rf_ul_rem > 0) { ul = 1;   rf_ul_rem--; }
+        if (llen < rf_rmargin) {
+            pad = (rf_rmargin - llen) >> 1;
+        }
+        rf_emit_styled_line(rf_in_line, pad, bold, ul);
+        return;
+    }
+
+    // No-fill / verbatim (.nf) or active bold/underline line
+    if (rf_fill_mode == 0 || rf_bo_rem > 0 || rf_ul_rem > 0) {
+        rf_break();
+        bold = 0;
+        ul   = 0;
+        if (rf_bo_rem > 0) { bold = 1; rf_bo_rem--; }
+        if (rf_ul_rem > 0) { ul = 1;   rf_ul_rem--; }
+        ind = rf_active_indent();
+        rf_ti_active = 0;
+        rf_emit_styled_line(rf_in_line, ind, bold, ul);
+        return;
+    }
+
+    // Fill / word-wrap mode (.fi)
+    i = 0;
+    while (i < llen && rf_quit == 0) {
+        while (i < llen && (getbyte(rf_in_line, i) == 32 || getbyte(rf_in_line, i) == 9)) {
+            i++;
+        }
+        if (i >= llen) {
+            break;
+        }
+        wstart = i;
+        while (i < llen && getbyte(rf_in_line, i) != 32 && getbyte(rf_in_line, i) != 9) {
+            i++;
+        }
+        wlen = i - wstart;
+
+        ind = rf_active_indent();
+        if (rf_rmargin > ind) {
+            avail = rf_rmargin - ind;
+        } else {
+            avail = 20;
+        }
+
+        if (rf_fill_len > 0 && (rf_fill_len + 1 + wlen) > avail) {
+            rf_break();
+            ind = rf_active_indent();
+            if (rf_rmargin > ind) { avail = rf_rmargin - ind; } else { avail = 20; }
+        }
+        if (rf_fill_len > 0 && rf_fill_len < (ROFF_LINE_MAX - 1)) {
+            setbyte(rf_fill_buf, rf_fill_len, 32);
+            rf_fill_len++;
+        }
+        k = 0;
+        while (k < wlen && rf_fill_len < (ROFF_LINE_MAX - 1)) {
+            ch = getbyte(rf_in_line, wstart + k);
+            setbyte(rf_fill_buf, rf_fill_len, ch);
+            rf_fill_len++;
+            k++;
+        }
+    }
+}
+
+u16 rf_format_file(u16 *path) {
+    u16 fd     = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i      = 0;
+    u16 ch     = 0;
+    u16 llen   = 0;
+
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        return 1;
+    }
+    while (rf_quit == 0 && sys_read(fd, rf_rbuf, ROFF_IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes && rf_quit == 0) {
+            ch = getbyte(rf_rbuf, i);
+            if (ch == 0) {
+                break;
+            }
+            if (ch == 13) {
+                i++;
+                continue;
+            }
+            if (ch == 10) {
+                rf_process_line(llen);
+                llen = 0;
+            } else if (llen < ROFF_IN_MAX) {
+                setbyte(rf_in_line, llen, ch);
+                llen++;
+            }
+            i++;
+        }
+    }
+    if (llen > 0 && rf_quit == 0) {
+        rf_process_line(llen);
+    }
+    if (rf_quit == 0) {
+        rf_break();
+    }
+    rf_flush();
+    sys_close(fd);
+    return 0;
+}
+
+void rf_format_stdin(void) {
+    u16 ch   = 0;
+    u16 llen = 0;
+
+    while (rf_quit == 0 && sys_getchar(&ch) == 0) {
+        if (ch == 13) {
+            continue;
+        }
+        if (ch == 10) {
+            rf_process_line(llen);
+            llen = 0;
+        } else if (llen < ROFF_IN_MAX) {
+            setbyte(rf_in_line, llen, ch);
+            llen++;
+        }
+    }
+    if (llen > 0 && rf_quit == 0) {
+        rf_process_line(llen);
+    }
+    if (rf_quit == 0) {
+        rf_break();
+    }
+    rf_flush();
+}

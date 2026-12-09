@@ -1,0 +1,164 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/man.a4
+// MR4OS On-Board Manual Viewer (MAN.PRG) — formats /DOC/<TOPIC>.ROF with paging
+// Usage: ! MAN [-N] [topic]   (no args lists available manual topics in /DOC)
+// ==============================================================================
+
+import "sys.a4";
+import "roff_inc.a4";
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 topic_buf[16];
+u16 doc_path[24];
+DirEntry dir_ent;
+
+u16 to_upper(u16 ch) {
+    if (ch >= 97 && ch <= 122) {
+        return ch - 32;
+    }
+    return ch;
+}
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void list_topics(void) {
+    u16 fd  = 0;
+    u16 i   = 0;
+    u16 ch  = 0;
+    u16 cnt = 0;
+
+    rf_puts("MR4OS On-Board Manual Topics (! MAN <topic>):");
+    rf_emit_nl();
+    if (sys_opendir("/DOC", &fd) != 0) {
+        rf_puts("  (no /DOC directory found)");
+        rf_emit_nl();
+        rf_flush();
+        return;
+    }
+    while (sys_readdir(fd, &dir_ent) == 0) {
+        if ((dir_ent.attr & 0x0010) != 0) {
+            continue;
+        }
+        rf_puts("  ");
+        i = 0;
+        while (i < 15) {
+            ch = getbyte(dir_ent.name, i);
+            if (ch == 0 || ch == 46) {      // stop before '.ROF'
+                break;
+            }
+            rf_putc(ch);
+            i++;
+        }
+        rf_emit_nl();
+        cnt++;
+    }
+    sys_close(fd);
+    if (cnt == 0) {
+        rf_puts("  (empty /DOC)");
+        rf_emit_nl();
+    }
+    rf_flush();
+}
+
+void build_doc_path(u16 *topic) {
+    u16 o   = 0;
+    u16 i   = 0;
+    u16 ch  = 0;
+    u16 dot = 0;
+    u16 *pfx = "/DOC/";
+    u16 *sfx = ".ROF";
+
+    while (getbyte(pfx, o) != 0) {
+        setbyte(doc_path, o, getbyte(pfx, o));
+        o++;
+    }
+    while (o < 40) {
+        ch = getbyte(topic, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch == 46) {
+            dot = 1;
+        }
+        setbyte(doc_path, o, to_upper(ch));
+        o++;
+        i++;
+    }
+    if (dot == 0) {
+        i = 0;
+        while (getbyte(sfx, i) != 0 && o < 46) {
+            setbyte(doc_path, o, getbyte(sfx, i));
+            o++;
+            i++;
+        }
+    }
+    setbyte(doc_path, o, 0);
+}
+
+void main(void) {
+    u16 pos   = 0;
+    u16 tlen  = 0;
+    u16 has_t = 0;
+    u16 rows  = 22;
+    u16 i     = 0;
+
+    arg_buf[0]   = 0;
+    topic_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 32);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) >= 48 && getbyte(tok_buf, 1) <= 57) {
+            rows = rf_parse_u16(tok_buf, 1, 22);
+            if (rows < 3) { rows = 3; }
+        } else if (has_t == 0) {
+            i = 0;
+            while (i <= tlen && i < 31) {
+                setbyte(topic_buf, i, getbyte(tok_buf, i));
+                i++;
+            }
+            setbyte(topic_buf, i, 0);
+            has_t = 1;
+        }
+    }
+
+    rf_init(1, rows);
+
+    if (has_t == 0) {
+        list_topics();
+        sys_exit(0);
+    }
+
+    build_doc_path(topic_buf);
+    if (rf_format_file(doc_path) != 0) {
+        rf_puts("man: no manual entry for ");
+        rf_puts(topic_buf);
+        rf_emit_nl();
+        rf_flush();
+        sys_exit(1);
+    }
+    sys_exit(0);
+}

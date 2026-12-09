@@ -1,0 +1,86 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/roff.a4
+// Classic Software Tools Text Formatter (ROFF.PRG)
+// Usage: ! ROFF [-w N] [-n] [file]  (-w width, -n disable ANSI; reads stdin if no file)
+// ==============================================================================
+
+import "sys.a4";
+import "roff_inc.a4";
+
+u16 arg_buf[40];
+u16 tok_buf[24];
+u16 file_buf[24];
+
+u16 next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_b) {
+    u16 i  = pos_p[0];
+    u16 o  = 0;
+    u16 ch = 0;
+    while (getbyte(src, i) == 32 || getbyte(src, i) == 9) {
+        i++;
+    }
+    while (o < (max_b - 1)) {
+        ch = getbyte(src, i);
+        if (ch == 0 || ch == 32 || ch == 9) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+void main(void) {
+    u16 pos   = 0;
+    u16 tlen  = 0;
+    u16 has_f = 0;
+    u16 i     = 0;
+    u16 w     = 72;
+
+    arg_buf[0]  = 0;
+    file_buf[0] = 0;
+    sys_getargs(arg_buf, 40);
+    rf_init(0, 22);
+
+    while (true) {
+        tlen = next_tok(arg_buf, &pos, tok_buf, 48);
+        if (tlen == 0) {
+            break;
+        }
+        if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 119 && tlen == 2) {
+            // `-w N`
+            if (next_tok(arg_buf, &pos, tok_buf, 48) > 0) {
+                w = rf_parse_u16(tok_buf, 0, 72);
+                if (w < 24) { w = 24; }
+                if (w > 78) { w = 78; }
+                rf_rmargin = w;
+            }
+        } else if (getbyte(tok_buf, 0) == 45 && getbyte(tok_buf, 1) == 110 && tlen == 2) {
+            rf_ansi = 0;                    // `-n` plain ASCII (no ANSI escapes)
+        } else if (has_f == 0) {
+            i = 0;
+            while (i <= tlen && i < 47) {
+                setbyte(file_buf, i, getbyte(tok_buf, i));
+                i++;
+            }
+            setbyte(file_buf, i, 0);
+            has_f = 1;
+        }
+    }
+
+    if (has_f != 0 && !(getbyte(file_buf, 0) == 45 && getbyte(file_buf, 1) == 0)) {
+        if (rf_format_file(file_buf) != 0) {
+            rf_puts("roff: cannot open ");
+            rf_puts(file_buf);
+            rf_emit_nl();
+            rf_flush();
+            sys_exit(1);
+        }
+    } else {
+        rf_format_stdin();
+    }
+
+    sys_exit(0);
+}

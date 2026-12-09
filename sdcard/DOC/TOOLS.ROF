@@ -1,0 +1,37 @@
+.\" MR4OS Manual: TOOLS
+.bo 1
+.ce 1
+TOOLS(1) - Classic Software Tools Suite (/BIN/)
+.sp 1
+.sh DESCRIPTION
+.in 4
+All utilities in /BIN/ are pipe-friendly standalone worker programs
+using 512-byte buffered I/O and Shell 2.0 stdin/stdout descriptors.
+Invoke with `! <TOOL> [args]` (foreground) or inside pipelines.
+.sh UTILITIES
+.in 4
+.nf
+LS [-l] [dir]                 Directory listing (-l shows sizes)
+CAT [file|-]                  Print file or filter stdin
+WC [-l] [-w] [-c] [file...]   Count lines, words, and bytes
+GREP [-ivnc] <pat> [file]     Substring or */? glob line filter
+TAIL [-n N|-N] [file]         Last N lines (default 10, max 32)
+MORE [-N] [file]              Interactive pager (Space/Enter/q)
+DIFF [-q] <f1> <f2>           Line-by-line file comparison
+FIND [dir] [-name g] [-type]  Recursive single-FD tree walk
+ROFF [-w N] [-n] [file]       Classic runoff text formatter
+MAN [-N] [topic]              Formatted on-board manual viewer
+MBUILD [-f F] [-B] [-n]       Native incremental ACT4/ASM builder
+XI [file]                     Full-screen ANSI text editor
+REBOOT                        Kill all workers and reboot MR4OS
+.fi
+.sh EXAMPLES
+.in 4
+.nf
+! CAT DATA.TXT | GREP -i ok | TAIL -n 5 | WC -l
+! FIND /WORK -name *.a4 | MORE
+! DIFF OLD.A4 NEW.A4
+.fi
+.sh SEE ALSO
+.in 4
+SHELL(1), MBUILD(1), ROFF(1)

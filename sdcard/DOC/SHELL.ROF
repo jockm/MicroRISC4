@@ -1,0 +1,57 @@
+.\" MR4OS Manual: SHELL
+.bo 1
+.ce 1
+SHELL(1) - MR4OS Shell 2.0 Command & Scripting Reference
+.sp 1
+.sh SYNOPSIS
+.in 4
+command [args] [< infile] [> outfile | >> outfile]
+.br
+! stage0 | stage1 | stage2 [> outfile]
+.br
+& stage0 | stage1 > outfile
+.br
+do <file.do> [args...]   or   @<file.do> [args...]
+.sh DESCRIPTION
+.in 4
+MR4OS Shell 2.0 runs on Core 0 and dispatches built-in commands,
+foreground (!), and background (&) worker applications across all
+available MicroRISC4 cores. Up to 4-stage pipelines stream live through
+bounded kernel ring-buffer pipes on multi-core systems and fall back
+automatically to temporary files on 1-worker configurations.
+.sh BUILT-IN COMMANDS
+.in 4
+.nf
+ps, fg, bg, kill <pid>         Process & job control
+pwd, cd, ls [-l], mkdir, rmdir Directory navigation & management
+cat, stat, cp, mv, rm, df      File operations (SD / & /NET)
+write, append, echo, clear     File & terminal helpers
+date, time <cmd>, console      ThinServer time & remote console
+thinsrv [connect|ping|status]  ThinServer v1 transport control
+set, unset, expr, [ ... ]      Variables, arithmetic & conditions
+do / @ <script.do> [args]      Run .DO shell script ($1..$9)
+.fi
+.sh SCRIPTING & CONTROL FLOW
+.in 4
+Shell variables expand via $NAME, ${NAME}, $? (last status), and
+$1..$9 inside .DO scripts. Arithmetic uses `set N = $N + 1` or `expr`.
+Structured blocks work in .DO files and interactively (Ctrl-C cancels):
+.sp 1
+.nf
+if [ $N -lt 10 ]
+  echo small
+else
+  echo large
+endif
+
+while [ $I -lt 5 ]
+  set I = $I + 1
+  if [ $I -eq 3 ]
+    continue
+  endif
+  echo $I
+endwhile
+.fi
+.sh SEE ALSO
+.in 4
+TOOLS(1), MBUILD(1), ROFF(1), ACT4(1), SYS(2)

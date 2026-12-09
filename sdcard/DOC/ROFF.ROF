@@ -1,0 +1,36 @@
+.\" MR4OS Manual: ROFF
+.bo 1
+.ce 1
+ROFF(1) - Classic Software Tools Text Formatter
+.sp 1
+.sh SYNOPSIS
+.in 4
+! ROFF [-w N] [-n] [file]
+.br
+! MAN [-N] [topic]
+.sh DESCRIPTION
+.in 4
+ROFF formats plain text with classic runoff dot-directives into
+word-wrapped, indented, centered, and ANSI-styled terminal output.
+When stdout is redirected to a file or pipe, ANSI escapes are omitted
+automatically. MAN uses the same engine with built-in interactive
+paging over /DOC/<TOPIC>.ROF.
+.sh DIRECTIVES
+.in 4
+.nf
+.fi / .nf       Enable fill (word-wrap) / no-fill (verbatim)
+.br             Break current output line
+.sp [N]         Break and emit N blank lines (default 1)
+.bp             Page break (horizontal rule or pager pause)
+.in [N|+N|-N]   Set or adjust left indent (0..32)
+.ti [N]         Temporary indent for next line only
+.ce [N]         Center next N input lines (default 1)
+.rm N           Set right margin width (24..78, default 72)
+.bo [N]         Bold next N lines (ANSI ESC[1m)
+.ul [N]         Underline next N lines (ANSI ESC[4m)
+.sh <title>     Section heading (blank line + bold header)
+.\"             Comment line (ignored)
+.fi
+.sh SEE ALSO
+.in 4
+TOOLS(1), SHELL(1)

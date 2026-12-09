@@ -1,0 +1,37 @@
+.\" MR4OS Manual: MBUILD
+.bo 1
+.ce 1
+MBUILD(1) - Native Resident Incremental Build Tool
+.sp 1
+.sh SYNOPSIS
+.in 4
+! MBUILD [-f <recipe>] [-B] [-n] [clean | <target>]
+.sh DESCRIPTION
+.in 4
+MBUILD reads a recipe file (default: MBUILD.MK in the current directory)
+and incrementally compiles ACT4 (.A4) and assembly (.ASM) targets into
+executable .PRG binaries using resident /BIN/ACT4C.PRG and /BIN/ASM.PRG.
+.sp 1
+Input content hashes and byte counts are stored in MBUILD.DB so
+unchanged targets are skipped cleanly and even 1-byte edits trigger a
+rebuild on both FAT32 SD and ThinServer /NET filesystems.
+.sh RECIPE FORMAT
+.in 4
+.nf
+# Comments begin with '#'
+APP.PRG: APP.A4 HELPER.A4
+FAST.PRG: FAST.ASM
+LIB.ASM: LIB.A4
+.fi
+.sh OPTIONS
+.in 4
+.nf
+-f <file>   Use alternate recipe file instead of MBUILD.MK
+-B          Force rebuild all targets (ignore MBUILD.DB)
+-n          Dry-run: print commands without executing
+clean       Remove built targets, intermediate .ASM, and MBUILD.DB
+<target>    Build only the named target rule
+.fi
+.sh SEE ALSO
+.in 4
+ACT4(1), TOOLS(1), SHELL(1)

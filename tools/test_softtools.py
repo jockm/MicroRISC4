@@ -25,7 +25,20 @@ from test_thinsrv import ThinServerSimHarness  # noqa: E402
 
 def install_u1_bins(bin_dir: Path) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("LS", "CAT", "WC", "GREP", "TAIL", "MORE", "DIFF", "FIND", "REBOOT"):
+    for name in (
+        "LS",
+        "CAT",
+        "WC",
+        "GREP",
+        "TAIL",
+        "MORE",
+        "DIFF",
+        "FIND",
+        "REBOOT",
+        "MBUILD",
+        "ROFF",
+        "MAN",
+    ):
         src = OS_BUILD / f"{name.lower()}.prg"
         assert src.exists(), f"Missing built binary: {src}"
         shutil.copy(src, bin_dir / f"{name}.PRG")
@@ -315,8 +328,187 @@ void main(void) {
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test U.2a: ROFF Text Formatter & MAN On-Board Manual System (/DOC/*.ROF)
+# ------------------------------------------------------------------------------
+def test_u2_roff_and_man() -> None:
+    kernel = OS_BUILD / "os_main_thin.bin"
+    assert kernel.exists()
+
+    sample_rof = (
+        '.\\" comment line that must not appear\n'
+        ".bo 1\n"
+        ".ce 1\n"
+        "TITLE\n"
+        ".sp 1\n"
+        ".in 4\n"
+        ".ti 2\n"
+        "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.\n"
+        ".nf\n"
+        "  raw  verbatim  line\n"
+        ".fi\n"
+        ".bp\n"
+        "After break.\n"
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        install_u1_bins(root / "BIN")
+        shutil.copytree(REPO_ROOT / "sdcard" / "DOC", root / "DOC")
+        work = root / "WORK"
+        work.mkdir()
+        (work / "SAMPLE.ROF").write_text(sample_rof, encoding="utf-8")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=None, workers=3)
+        try:
+            h.step_until("mr4:/WORK> ")
+
+            # 1. ROFF formatting to file (no ANSI escapes, centered, indented, wrapped at 36 cols)
+            h.run_cmd("! ROFF -w 36 SAMPLE.ROF > FMT.TXT", expect_prompt="mr4:/WORK> ")
+            fmt = (work / "FMT.TXT").read_text(encoding="utf-8")
+            assert "comment line" not in fmt, f"ROFF did not strip comment:\n{fmt}"
+            assert "\x1b" not in fmt, f"Redirected ROFF emitted ANSI escapes:\n{fmt!r}"
+            lines = fmt.splitlines()
+            # "TITLE" (len 5) centered in width 36 -> (36-5)//2 = 15 leading spaces
+            assert any(ln == (" " * 15) + "TITLE" for ln in lines), f"Bad .ce centering:\n{fmt}"
+            assert any(ln.startswith("  Alpha") for ln in lines), f"Bad .ti 2 indent:\n{fmt}"
+            assert any(ln.startswith("    ") and "  raw  verbatim  line" in ln for ln in lines), (
+                f"Bad .nf verbatim line:\n{fmt}"
+            )
+            assert any("----" in ln for ln in lines), f"Missing .bp rule:\n{fmt}"
+            assert "After break." in fmt
+
+            # 2. Piped ROFF into WC -l
+            out_pipe = h.run_cmd(
+                "! CAT SAMPLE.ROF | ROFF -w 40 | WC -l",
+                expect_prompt="mr4:/WORK> ",
+                max_steps=20_000_000,
+            )
+            assert "\n" in out_pipe and " 0" not in out_pipe
+
+            # 3. ! MAN (index lists all 6 shipped topics)
+            out_idx = h.run_cmd("! MAN", expect_prompt="mr4:/WORK> ")
+            for topic in ("SHELL", "TOOLS", "MBUILD", "ROFF", "ACT4", "SYS"):
+                assert topic in out_idx, f"MAN index missing {topic}:\n{out_idx}"
+
+            # 4. Interactive ! MAN -5 shell (pauses on --More--, Space advances, q quits)
+            h.clear_output()
+            h.send_keys("! MAN -5 shell\r")
+            p1 = h.step_until("--More--", max_steps=16_000_000)
+            assert "SHELL(1)" in p1, f"MAN shell page 1 missing header:\n{p1}"
+            h.clear_output()
+            h.send_keys(" ")
+            p2 = h.step_until("--More--", max_steps=16_000_000)
+            assert len(p2.strip()) > 0
+            h.clear_output()
+            h.send_keys("q")
+            h.step_until("mr4:/WORK> ", max_steps=12_000_000)
+
+            # 5. Redirected ! MAN mbuild > MB.TXT (passthrough without pausing)
+            h.run_cmd("! MAN mbuild > MB.TXT", expect_prompt="mr4:/WORK> ", max_steps=16_000_000)
+            mb_txt = (work / "MB.TXT").read_text(encoding="utf-8")
+            assert "MBUILD(1)" in mb_txt and "MBUILD.DB" in mb_txt and "\x1b" not in mb_txt
+
+            assert_no_pipe_leaks(h)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
+# ------------------------------------------------------------------------------
+# Test U.2b: Native Resident MBUILD.PRG (Build, Up-To-Date Skip, 1-Byte Rebuild, Clean)
+# ------------------------------------------------------------------------------
+def test_u2_mbuild_incremental(sd_image: Path) -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists()
+    assert sd_image.exists(), f"Missing SD image: {sd_image}"
+
+    # Compact pure-ACT4 program (avoids 780-line sys.a4 import in Python sim while
+    # exercising BOTH resident /BIN/ACT4C.PRG and /BIN/ASM.PRG end-to-end!)
+    hello_v1 = (
+        "void main(void) {\n"
+        "    asm {\n"
+        "        LOAD16 R1, 0x0056\n"
+        "        LD0 R2\n"
+        "        LD0 R0\n"
+        "        INC R0\n"
+        "        TRAP R0, 0x02\n"
+        "        LOAD16 R1, 0x0031\n"
+        "        LD0 R2\n"
+        "        LD0 R0\n"
+        "        INC R0\n"
+        "        TRAP R0, 0x02\n"
+        "        LOAD16 R1, 0x000A\n"
+        "        LD0 R2\n"
+        "        LD0 R0\n"
+        "        INC R0\n"
+        "        TRAP R0, 0x02\n"
+        "        LD0 R1\n"
+        "        LD0 R0\n"
+        "        INC R0\n"
+        "        TRAP R0, 0x01\n"
+        "    }\n"
+        "}\n"
+    )
+    # Exact 1-byte same-size edit: '1' (0x0031) -> '2' (0x0032)!
+    hello_v2 = hello_v1.replace("0x0031", "0x0032")
+    recipe = "# Demo MBUILD recipe\nHELLO.PRG: HELLO.A4\n"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "PROJ").mkdir()
+        (root / "PROJ" / "HELLO1.A4").write_text(hello_v1, encoding="utf-8")
+        (root / "PROJ" / "HELLO2.A4").write_text(hello_v2, encoding="utf-8")
+        (root / "PROJ" / "MBUILD.MK").write_text(recipe, encoding="utf-8")
+
+        h = ThinServerSimHarness(kernel, root, sd_image=sd_image, workers=2)
+        try:
+            h.step_until("mr4:/WORK> ")
+            out = h.run_cmd("thinsrv connect", expect_prompt="mr4:/WORK> ")
+            assert "ThinServer connected" in out
+            # Copy source & recipe from /NET/PROJ into fast local FAT32 /WORK
+            h.run_cmd("cp /NET/PROJ/HELLO1.A4 HELLO.A4", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("cp /NET/PROJ/MBUILD.MK MBUILD.MK", expect_prompt="mr4:/WORK> ")
+
+            # 1. Cold build: invokes resident /BIN/ACT4C.PRG + /BIN/ASM.PRG -> HELLO.PRG
+            out1 = h.run_cmd("! MBUILD", expect_prompt="mr4:/WORK> ", max_steps=160_000_000)
+            assert "[build] HELLO.PRG" in out1, f"Missing build line:\n{out1}"
+            assert "act4c:" in out1 and "asm: wrote HELLO.PRG" in out1, f"Missing tool logs:\n{out1}"
+            assert "mbuild: done" in out1, f"MBUILD failed:\n{out1}"
+
+            # Execute newly built HELLO.PRG!
+            out_run1 = h.run_cmd("! HELLO.PRG", expect_prompt="mr4:/WORK> ", max_steps=8_000_000)
+            assert "V1" in out_run1, f"Built HELLO.PRG output wrong:\n{out_run1}"
+
+            # 2. Second ! MBUILD without edits -> skips cleanly as [up-to-date]!
+            out2 = h.run_cmd("! MBUILD", expect_prompt="mr4:/WORK> ", max_steps=8_000_000)
+            assert "[up-to-date] HELLO.PRG" in out2, f"Expected up-to-date skip:\n{out2}"
+            assert "[build]" not in out2, f"Unexpected rebuild on unchanged source:\n{out2}"
+
+            # 3. 1-byte same-size edit (V1 -> V2) -> content hash triggers rebuild!
+            h.run_cmd("cp /NET/PROJ/HELLO2.A4 HELLO.A4", expect_prompt="mr4:/WORK> ")
+            out3 = h.run_cmd("! MBUILD", expect_prompt="mr4:/WORK> ", max_steps=160_000_000)
+            assert "[build] HELLO.PRG" in out3, f"1-byte same-size edit did not trigger rebuild:\n{out3}"
+            assert "mbuild: done" in out3
+            out_run2 = h.run_cmd("! HELLO.PRG", expect_prompt="mr4:/WORK> ", max_steps=8_000_000)
+            assert "V2" in out_run2, f"Rebuilt HELLO.PRG output wrong:\n{out_run2}"
+
+            # 4. ! MBUILD clean removes HELLO.PRG, HELLO.ASM, and MBUILD.DB
+            out_cl = h.run_cmd("! MBUILD clean", expect_prompt="mr4:/WORK> ", max_steps=8_000_000)
+            assert "[clean] HELLO.PRG" in out_cl
+            out_st = h.run_cmd("[ ! -e HELLO.PRG ]", expect_prompt="mr4:/WORK> ")
+            assert "ST=0" in h.run_cmd("echo ST=$?", expect_prompt="mr4:/WORK> ")
+            h.run_cmd("[ ! -e MBUILD.DB ]", expect_prompt="mr4:/WORK> ")
+            assert "ST=0" in h.run_cmd("echo ST=$?", expect_prompt="mr4:/WORK> ")
+
+            assert_no_pipe_leaks(h)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="MR4OS Track U.1 Software Tools regression suite")
+    ap = argparse.ArgumentParser(description="MR4OS Track U Software Tools regression suite")
     ap.add_argument(
         "--sd-image",
         default="/tmp/mr4_sd.img",
@@ -328,12 +520,15 @@ def main() -> int:
         help="Only run tests whose name contains this substring",
     )
     args = ap.parse_args()
+    sd_img = Path(args.sd_image)
 
     tests = [
         ("u1_ls_wc_grep_tail", test_u1_ls_wc_grep_tail),
         ("u1_diff_and_find", test_u1_diff_and_find),
         ("u1_more_pager", test_u1_more_pager),
         ("u1_reboot_kills_workers", test_u1_reboot_kills_workers),
+        ("u2_roff_and_man", test_u2_roff_and_man),
+        ("u2_mbuild_incremental", lambda: test_u2_mbuild_incremental(sd_img)),
     ]
     if args.filter:
         tests = [(n, fn) for (n, fn) in tests if args.filter in n]
@@ -348,7 +543,7 @@ def main() -> int:
             print(f"[FAIL] {name}")
             traceback.print_exc()
 
-    print(f"\nSoftware Tools (U.1) test summary: {passed}/{len(tests)} passed")
+    print(f"\nSoftware Tools (Track U) test summary: {passed}/{len(tests)} passed")
     return 0 if passed == len(tests) else 1
 
 

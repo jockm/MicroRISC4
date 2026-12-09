@@ -1,0 +1,37 @@
+.\" MR4OS Manual: SYS
+.bo 1
+.ce 1
+SYS(2) - MR4OS Trap-1 Syscall & Library ABI
+.sp 1
+.sh DESCRIPTION
+.in 4
+Worker applications communicate with Core 0 over the Hardware Lean Ring
+NoC via Trap 1 (lib/sys.a4). All file syscalls work transparently on
+both local FAT32 SD (/) and remote ThinServer v1 (/NET).
+.sh CLASS A - SCALAR SYSCALLS (0x01..0x0C)
+.in 4
+.nf
+0x01 SYS_EXIT      sys_exit(code)
+0x02 SYS_PUTC      sys_putc(ch)         (honors stdout pipe/file)
+0x03 SYS_GETC      sys_getc(&ch) / sys_getchar(&ch) / sys_tty_getc(&ch)
+0x04 SYS_KILL      sys_kill(pid)
+0x05 SYS_CLOSE     sys_close(fd)
+0x06 SYS_UPTIME    sys_uptime(&secs)
+0x07 SYS_SLEEP_MS  sys_sleep_ms(ms)
+0x08 SYS_CON_MODE  sys_con_mode(mode)
+0x09 SYS_UI_POLL   sys_ui_poll()        (ThinServer UI events)
+0x0A SYS_DUP2      sys_dup2(fd, slot) / sys_stdio_is_redir(slot)
+0x0B SYS_PIPE      sys_pipe(&rd_fd, &wr_fd)
+0x0C SYS_REBOOT    sys_reboot()
+.fi
+.sh CLASS B/C - VFS, PROCESS & UI SYSCALLS (0x10..0x27)
+.in 4
+.nf
+sys_puts, sys_spawn, sys_ps, sys_getargs, sys_getcwd
+sys_open, sys_read, sys_write, sys_opendir, sys_readdir
+sys_stat, sys_unlink, sys_mkdir, sys_rmdir, sys_chdir, sys_rename
+sys_time, sys_ui_send, sys_ui_recv (see lib/ui.a4)
+.fi
+.sh SEE ALSO
+.in 4
+ACT4(1), SHELL(1), TOOLS(1)

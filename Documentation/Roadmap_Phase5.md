@@ -96,6 +96,173 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_node256_asap7
     ```
 
+    Results:
+
+    ```
+    ########## IR report #################
+    Net              : VDD
+    Corner           : default
+    Total power      : 7.91e-03 W
+    Supply voltage   : 7.70e-01 V
+    Worstcase voltage: 6.84e-01 V
+    Average voltage  : 7.66e-01 V
+    Average IR drop  : 4.31e-03 V
+    Worstcase IR drop: 8.59e-02 V
+    Percentage drop  : 11.16 %
+    ######################################
+    [INFO PSM-0040] All shapes on net VSS are connected.
+    ########## IR report #################
+    Net              : VSS
+    Corner           : default
+    Total power      : 7.91e-03 W
+    Supply voltage   : 0.00e+00 V
+    Worstcase voltage: 2.22e-01 V
+    Average voltage  : 3.56e-03 V
+    Average IR drop  : 3.56e-03 V
+    Worstcase IR drop: 2.22e-01 V
+    Percentage drop  : 28.77 %
+    ######################################
+    Cell type report:                         Count         Area
+      Macro                                      16   8320000.00
+      Fill cell                             1764163    522955.99
+      Tap cell                               167660      4888.97
+      Tie cell                                 2863       125.23
+      Clock buffer                              259        82.04
+      Timing Repair Buffer                       86         9.07
+      Inverter                                    2         0.26
+      Sequential cell                             2         0.58
+      Total                                 1935051   8848062.14
+    Report metrics stage 6, finish...
+
+    ==========================================================================
+    finish report_design_area
+    --------------------------------------------------------------------------
+    Design area 8325106 um^2 93% utilization.
+    Elapsed time: 17:46.74[h:]min:sec. CPU time: user 889.49 sys 122.01 (94%). Peak memory: 28058924KB.
+    Log                    Ext     Elapsed      CPU     CPU/ Peak Mem sha1sum
+                                        s        s  Elapsed       MB [0:10)
+    6_report                             3        3     0.91       64 N/A
+    [MR4_NODE256_ASAP7] ST_LEF=/work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/mr4_supertile_4x4.lef ST_LIB=/work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/mr4_supertile_4x4_typ.lib
+    /opt/orfs-python/bin/python3 /OpenROAD-flow-scripts/flow/scripts/run_command.py --log /work/mr4/build/asic/orfs/logs/asap7/mr4_node256_asap7/base/6_1_merge.log --tee -- \
+            /opt/orfs-python/bin/python3 /OpenROAD-flow-scripts/flow/util/def2stream.py \
+            --design-name=mr4_node256_top \
+            --in-def=/work/mr4/build/asic/orfs/results/asap7/mr4_node256_asap7/base/6_final.def \
+            --in-files="/OpenROAD-flow-scripts/flow/platforms/asap7/gds/asap7sc7p5t_28_R_220121a.gds /work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/6_final.gds " \
+            --seal-file="" \
+            --out-file=/work/mr4/build/asic/orfs/results/asap7/mr4_node256_asap7/base/6_1_merged.gds \
+            --tech-file=/work/mr4/build/asic/orfs/objects/asap7/mr4_node256_asap7/base/klayout.lyt \
+            --layer-map=
+    Warning: DEF UNITS does not match reader DBU (DEF UNITS is 1000 and corresponds to a DBU of 0.001, but reader DBU is set to 0.00025) (line=5, cell=, file=6_final.def)
+    [INFO] Reporting cells prior to loading DEF ...
+            /OpenROAD-flow-scripts/flow/platforms/asap7/gds/asap7sc7p5t_28_R_220121a.gds
+            /work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/6_final.gds
+    [INFO] GDS_ALLOW_EMPTY=fakeram.*
+    [WARNING] LEF Cell 'fakeram7_2048x39' ignored. Matches GDS_ALLOW_EMPTY.
+    [INFO] No orphan cells in the final layout
+    Elapsed time: 0:23.97[h:]min:sec. CPU time: user 14.34 sys 2.82 (71%). Peak memory: 2036984KB.
+    cp /work/mr4/build/asic/orfs/results/asap7/mr4_node256_asap7/base/6_1_merged.gds /work/mr4/build/asic/orfs/results/asap7/mr4_node256_asap7/base/6_final.gds
+    [MR4_NODE256_ASAP7] ST_LEF=/work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/mr4_supertile_4x4.lef ST_LIB=/work/mr4/build/asic/orfs/results/asap7/mr4_supertile16_asap7/base/mr4_supertile_4x4_typ.lib
+    /work/mr4/build/asic/orfs/logs/asap7/mr4_node256_asap7/base
+    Log                    Ext     Elapsed      CPU     CPU/ Peak Mem sha1sum
+                                        s        s  Elapsed       MB [0:10)
+    1_1_yosys_canonicalize .rtlil        0        1     0.91       84 de7d30ef91
+    1_2_yosys              .v            1        2     0.93      154 38a17b8954
+    1_2_yosys              .sdc                                       b1a2a87352
+    1_synth                .odb          0        1     0.71      178 9f21a36615
+    1_synth                .sdc                                       8514fd140b
+    2_1_floorplan          .odb          1        2     1.22      219 098fa4619c
+    2_1_floorplan          .sdc                                       8514fd140b
+    2_2_floorplan_macro    .odb          8        9     1.06     2523 55c23da98d
+    2_2_floorplan_macro    .sdc                                       8514fd140b
+    2_3_floorplan_tapcell  .odb          1        1     0.72      280 e73ecf43ae
+    2_3_floorplan_tapcell  .sdc                                       8514fd140b
+    2_4_floorplan_pdn      .odb        773      244     0.31    27448 e30821fb3b
+    2_4_floorplan_pdn      .sdc                                       8514fd140b
+    3_1_place_gp_skip_io   .odb         19       24     1.22     2889 99b5d81016
+    3_1_place_gp_skip_io   .sdc                                       8514fd140b
+    3_2_place_iop          .odb          3        2     0.69      354 ae6f8bb87f
+    3_2_place_iop          .sdc                                       8514fd140b
+    3_3_place_gp           .odb        122      134     1.09    21029 4d5284967e
+    3_3_place_gp           .sdc                                       8514fd140b
+    3_4_place_resized      .odb          5        7     1.15      485 8a89ad3f21
+    3_4_place_resized      .sdc                                       8514fd140b
+    3_5_place_dp           .odb       2229      543     0.24    27460 bd47ff1edf
+    3_5_place_dp           .sdc                                       8514fd140b
+    4_1_cts                .odb          3        3     0.98       69 4d865a9119
+    4_1_cts                .sdc                                       c68a514075
+    4_rsz_lec                            3        3     0.98       69 N/A
+    5_1_grt                .odb       1655     1655     1.00    10741 12df27dcee
+    5_1_grt                .sdc                                       c68a514075
+    5_2_route              .odb       1555    16211    10.42    26959 0e98b2b5ff
+    5_2_route              .sdc                                       c68a514075
+    5_3_fillcell           .odb       1992      426     0.21    27452 9b13001cff
+    5_3_fillcell           .sdc                                       c68a514075
+    6_1_fill               .odb         41       10     0.24     3111 9b13001cff
+    6_1_fill               .sdc                                       c68a514075
+    6_1_merge                           23       17     0.72     1989 N/A
+    6_final_lec            .v            3        3     0.91       64 42fdc72060
+    6_report                             3        3     0.91       64 N/A
+    write_binary_libs                    0        0     0.64       84 N/A
+    Total                             8434    19294     2.28    27460
+    make: Leaving directory '/OpenROAD-flow-scripts/flow'
+
+    jock@JOCK-ZEN MINGW64 /d/Projects/MicroRISC4 (main)
+    $
+
+    jock@JOCK-ZEN MINGW64 /d/Projects/MicroRISC4 (main)
+    $ make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_node256_tile_asap7
+    make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_supertile16_asap7
+    make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_node256_asap7
+    === ORFS Report: asap7/mr4_node256_tile_asap7 ===
+      Worstcase voltage: 7.64e-01 V
+      Average IR drop  : 2.38e-04 V
+      Worstcase voltage: 6.34e-03 V
+      Average IR drop  : 2.37e-04 V
+      Total                                 72838   17748.07
+      Design area 5303 um^2 29% utilization.
+      finish report_tns
+      tns max 0.00
+      finish report_wns
+      wns max 0.00
+      worst slack max 0.42
+      core_clk period_min = 399.58 fmax = 2502.60
+      Total                  2.06e-02   4.60e-03   1.30e-04   2.53e-02 100.0%
+      [INFO DRT-0199]   Number of violations = 0.
+    === ORFS Report: asap7/mr4_supertile16_asap7 ===
+      Worstcase voltage: 7.54e-01 V
+      Average IR drop  : 5.62e-05 V
+      Worstcase voltage: 1.79e-02 V
+      Average IR drop  : 5.33e-05 V
+      Total                                 520881   475090.55
+      Design area 331606 um^2 67% utilization.
+      finish report_tns
+      tns max -288594.81
+      finish report_wns
+      wns max -499.03
+      worst slack max -499.03
+      core_clk period_min = 999.03 fmax = 1000.97
+      Total                  1.64e-03   1.61e-03   2.02e-07   3.25e-03 100.0%
+      [INFO DRT-0199]   Number of violations = 0.
+    === ORFS Report: asap7/mr4_node256_asap7 ===
+      Worstcase voltage: 6.84e-01 V
+      Average IR drop  : 4.31e-03 V
+      Worstcase voltage: 2.22e-01 V
+      Average IR drop  : 3.56e-03 V
+      Total                                 1935051   8848062.14
+      Design area 8325106 um^2 93% utilization.
+      finish report_tns
+      tns max -417532.59
+      finish report_wns
+      wns max -801.67
+      worst slack max -801.67
+      core_clk period_min = 1301.67 fmax = 768.24
+      Total                  5.04e-03   2.88e-03   9.51e-08   7.91e-03 100.0%
+      [INFO DRT-0199]   Number of violations = 0.
+
+    jock@JOCK-ZEN MINGW64 /d/Projects/MicroRISC4 (main)
+    $ 
+    ```
+
 ---
 
 ### Track R: `FP4x4` Micro-Floating-Point, Vectors & Matrix Support

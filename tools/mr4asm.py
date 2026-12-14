@@ -528,13 +528,15 @@ class Assembler:
 
     def _run_pass(self, pass_num: int):
         cur_word_addr = 0x0000
+        phase_offset = 0x0000
         cur_slot = SLOT_0
 
         def emit_byte(val: int, line: SourceLine):
             nonlocal cur_word_addr, cur_slot
             val &= BYTE_MASK
             if pass_num == 2:
-                self.assembled_items.append(AssembledItem(line, cur_word_addr, cur_slot, val))
+                rt_addr = (cur_word_addr + phase_offset) & WORD_MASK
+                self.assembled_items.append(AssembledItem(line, rt_addr, cur_slot, val))
                 existing = self.memory.get(cur_word_addr, 0x0000)
                 if cur_slot == SLOT_0:
                     self.memory[cur_word_addr] = (existing & 0xFF00) | val
@@ -572,7 +574,7 @@ class Assembler:
                 if pass_num == 1:
                     if lbl in self.symbols:
                         raise AssemblerError(f"Duplicate symbol definition: '" + lbl + "'", line)
-                    self.symbols[lbl] = cur_word_addr
+                    self.symbols[lbl] = (cur_word_addr + phase_offset) & WORD_MASK
                 if not code:
                     break
 
@@ -603,7 +605,21 @@ class Assembler:
                     raise AssemblerError(f".ORG address out of 16-bit range: {val}", line)
                 align_to_word(line, pad_with_nop=False)
                 cur_word_addr = val & WORD_MASK
+                phase_offset = 0x0000
                 cur_slot = SLOT_0
+                continue
+
+            if mnemonic == ".PHASE":
+                val = evaluate_expression(operands, self.symbols, line, pass_num)
+                if val < 0 or val >= MEM_WORD_SIZE:
+                    raise AssemblerError(f".PHASE address out of 16-bit range: {val}", line)
+                align_to_word(line, pad_with_nop=False)
+                phase_offset = (val - cur_word_addr) & WORD_MASK
+                continue
+
+            if mnemonic == ".DEPHASE":
+                align_to_word(line, pad_with_nop=False)
+                phase_offset = 0x0000
                 continue
 
             if mnemonic in ('.DEFINE', '.EQU'):
@@ -632,14 +648,15 @@ class Assembler:
             if mnemonic == ".RESW":
                 align_to_word(line, pad_with_nop=False)
                 count = evaluate_expression(operands, self.symbols, line, pass_num)
-                if count < 0 or (cur_word_addr + count) > MEM_WORD_SIZE:
+                rt_addr = (cur_word_addr + phase_offset) & WORD_MASK
+                if count < 0 or (rt_addr + count) > MEM_WORD_SIZE:
                     raise AssemblerError(
-                        f".RESW count out of 16-bit memory range: {count} at 0x{cur_word_addr:04X}",
+                        f".RESW count out of 16-bit memory range: {count} at 0x{rt_addr:04X}",
                         line,
                     )
                 if pass_num == 2:
-                    self.bss_lines[(line.filename, line.line_no)] = (cur_word_addr, count)
-                cur_word_addr += count
+                    self.bss_lines[(line.filename, line.line_no)] = (rt_addr, count)
+                cur_word_addr = (cur_word_addr + count) & WORD_MASK
                 cur_slot = SLOT_0
                 continue
 

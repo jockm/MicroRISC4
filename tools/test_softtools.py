@@ -312,7 +312,7 @@ void main(void) {
             h.clear_output()
             h.send_keys("! REBOOT\r")
             boot_out = h.step_until("mr4:/WORK> ", max_steps=16_000_000)
-            assert "Rebooting MR4OS..." in boot_out, f"Missing reboot message:\n{boot_out}"
+            assert "Rebooting system..." in boot_out, f"Missing reboot message:\n{boot_out}"
             assert "MicroRISC4 OS" in boot_out, f"Missing fresh boot banner:\n{boot_out}"
 
             # Confirm all workers were killed and shell state was cleanly reset

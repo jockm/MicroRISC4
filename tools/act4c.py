@@ -2563,7 +2563,8 @@ class CodeGen:
                  string_literals: List[Tuple[str, str]], org: int = 0x0200, no_preamble: bool = False,
                  hw_math: bool = False, hw_fpu: bool = False, hw_fp4: bool = False, optimize: bool = True,
                  f16_constants: Optional[set] = None, fp4_constants: Optional[set] = None,
-                 fp4x4_constants: Optional[set] = None, include_dirs: Optional[List[str]] = None):
+                 fp4x4_constants: Optional[set] = None, include_dirs: Optional[List[str]] = None,
+                 reloc_to: Optional[int] = None):
         self.ast = ast
         self.structs = structs
         self.constants = constants
@@ -2573,6 +2574,7 @@ class CodeGen:
         self.string_literals = string_literals
         self.org = org
         self.no_preamble = no_preamble
+        self.reloc_to = reloc_to
         self.hw_math = hw_math
         self.hw_fpu = hw_fpu
         self.hw_fp4 = hw_fp4
@@ -2643,30 +2645,71 @@ class CodeGen:
             self.emit_raw("; ==============================================================================")
             self.emit_raw(".org 0x0100")
             self.emit_raw("_reset_slot:")
-            self.emit("START_PROGRAM")
+            if self.reloc_to is not None:
+                self.emit("LOAD16  R0, _act4_reloc_stub")
+                self.emit("JMP     R0")
+            else:
+                self.emit("START_PROGRAM")
 
-            for vec in range(1, 16):
-                slot_addr = 0x0100 + (vec * 16)
-                self.emit_raw(f"\n.org 0x{slot_addr:04X}")
-                self.emit_raw(f"_trap_{vec}_slot:")
-                if vec in self.trap_bindings:
-                    fn_name = self.trap_bindings[vec]
-                    self.emit("RPUSH   R0")
-                    self.emit(f"LOAD16  R0, _{fn_name}")
-                    self.emit("JMP     R0")
-                elif vec == 14:
-                    # Hardware async cross-trap latches PC into EPC without touching R0
-                    self.emit("ERET")
-                else:
-                    self.emit("JMP     R0")
+            if self.reloc_to is None or self.trap_bindings:
+                for vec in range(1, 16):
+                    slot_addr = 0x0100 + (vec * 16)
+                    self.emit_raw(f"\n.org 0x{slot_addr:04X}")
+                    self.emit_raw(f"_trap_{vec}_slot:")
+                    if vec in self.trap_bindings:
+                        fn_name = self.trap_bindings[vec]
+                        self.emit("RPUSH   R0")
+                        self.emit(f"LOAD16  R0, _{fn_name}")
+                        self.emit("JMP     R0")
+                    elif vec == 14:
+                        # Hardware async cross-trap latches PC into EPC without touching R0
+                        self.emit("ERET")
+                    else:
+                        self.emit("JMP     R0")
             self.emit_raw("")
 
         # Application Code & Global Data (0x0200 or user --org)
         self.emit_raw("; ==============================================================================")
-        self.emit_raw(f"; Application Code & Global Storage (Origin 0x{self.org:04X})")
-        self.emit_raw("; ==============================================================================")
-        self.emit_raw(f".org 0x{self.org:04X}")
-        self.emit_raw("")
+        if self.reloc_to is not None:
+            stub_org = 0x0110 if (not self.no_preamble and not self.trap_bindings and self.org == 0x0200) else self.org
+            self.emit_raw(f"; Self-Relocating Stub (Load 0x{stub_org:04X} -> Run 0x{self.reloc_to:04X})")
+            self.emit_raw("; ==============================================================================")
+            self.emit_raw(f".org 0x{stub_org:04X}")
+            self.emit_raw("_act4_reloc_stub:")
+            self.emit("LOAD16  R1, _act4_reloc_src")
+            self.emit(f"LOAD16  R2, 0x{self.reloc_to:04X}")
+            self.emit("LOAD16  R3, _act4_bss_start")
+            self.emit("SUB     R3, R2")
+            self.emit_raw("_act4_reloc_loop:")
+            self.emit("LOAD16  R0, _act4_reloc_done")
+            self.emit("JMP.Z   R0, R3")
+            self.emit("LD      R0, (R1++)")
+            self.emit("LD      (R2), R0")
+            self.emit("INC     R2")
+            self.emit("DEC     R3")
+            self.emit("LOAD16  R0, _act4_reloc_loop")
+            self.emit("JMP     R0")
+            self.emit_raw("_act4_reloc_done:")
+            self.emit("LOAD16  R0, _act4_reloc_entry")
+            self.emit("JMP     R0")
+            self.emit(".align")
+            self.emit_raw("_act4_reloc_src:")
+            self.emit_raw(f".phase 0x{self.reloc_to:04X}")
+            self.emit_raw("_act4_reloc_entry:")
+            self.emit("LOAD16  R0, _act4_reloc_cold")
+            self.emit("JMP     R0")
+            self.emit(".align")
+            self.emit_raw("_act4_reloc_magic:")
+            self.emit(".word   0x424F")
+            self.emit(".word   0x4F54")
+            self.emit_raw("_act4_reloc_cold:")
+            self.emit("START_PROGRAM")
+            self.emit_raw("")
+        else:
+            self.emit_raw(f"; Application Code & Global Storage (Origin 0x{self.org:04X})")
+            self.emit_raw("; ==============================================================================")
+            self.emit_raw(f".org 0x{self.org:04X}")
+            self.emit_raw("")
 
         if self.no_preamble and "main" in self.functions:
             # Place a 3-word entry trampoline at --org so external loaders
@@ -3419,6 +3462,8 @@ class CodeGen:
             bss_cursor += sz
             bss_local_words += sz
         self.emit_raw("_act4_bss_end:")
+        if self.reloc_to is not None:
+            self.emit_raw(".dephase")
 
         if self.optimize and bss_off:
             self.asm = self._optimize_bss_r0_deltas(self.asm, bss_off)
@@ -5602,6 +5647,8 @@ def main():
     parser.add_argument("-o", "--output", default=None, help="Output assembly file (.asm)")
     parser.add_argument("--org", type=lambda x: int(x, 0), default=0x0200,
                         help="Code origin address (default: 0x0200)")
+    parser.add_argument("--reloc-to", type=lambda x: int(x, 0), default=None,
+                        help="Emit self-relocating stub copying image from --org to runtime address")
     parser.add_argument("--nopreamble", action="store_true",
                         help="Omit startup vector and stack initialization preamble")
     parser.add_argument("--hw-math", action="store_true",
@@ -5699,7 +5746,8 @@ def main():
                       org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math,
                       hw_fpu=args.hw_fpu, hw_fp4=args.hw_fp4, optimize=not args.no_opt,
                       f16_constants=f16_constants, fp4_constants=fp4_constants,
-                      fp4x4_constants=fp4x4_constants, include_dirs=search_dirs)
+                      fp4x4_constants=fp4x4_constants, include_dirs=search_dirs,
+                      reloc_to=args.reloc_to)
     asm_output = codegen.generate()
 
     out_file = args.output

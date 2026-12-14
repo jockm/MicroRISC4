@@ -1,0 +1,514 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/bootos.a4
+// Mr OS Stage-1 Bootloader ("BootOS") — Unified SD Card + ThinServer Loader
+//
+// Builds with ACT4 --reloc-to 0xE300 (fitting in 8K ULX3S BRAM, leaving
+// 0x0100..0xE2FF = 57,856 words free for full os_main.bin at 0x0100..0xE0A6).
+// (For Colorlight 5A-75B 2K BRAM, see mr4src/asm/bootos_thin.asm.)
+// ==============================================================================
+
+u16 boot_uart_rx  @ 0x000E;
+u16 boot_uart_tx  @ 0x000F;
+u16 boot_cpu_caps @ 0x001C;
+u16 boot_reset_w  @ 0x0100;
+
+const u16 THINS_VER         = 1;
+const u16 THINS_M0          = 0x00FE;
+const u16 THINS_M1          = 0x00CA;
+const u16 THINS_SEED        = 0x5A3C;
+const u16 THINS_SESS_OPEN   = 0x10;
+const u16 THINS_SESS_RESP   = 0x11;
+const u16 THINS_SESS_CLOSE  = 0x12;
+const u16 THINS_FILE_OPEN   = 0x40;
+const u16 THINS_FILE_OPEN_R = 0x41;
+const u16 THINS_FILE_CLOSE  = 0x42;
+const u16 THINS_FILE_READ   = 0x45;
+const u16 THINS_FILE_READ_R = 0x46;
+
+u16 boot_buf[256];                      // Shared 512B SD sector / ThinServer RX buffer
+u16 boot_tx[32];                        // 64B ThinServer TX buffer
+u16 boot_path[20];                      // 40B active boot image path
+
+u16 ts_seq         = 1;
+u16 ts_rx_state    = 0;
+u16 ts_rx_expect   = 0;
+u16 ts_rx_pos      = 0;
+u16 ts_rx_lo       = 0;
+u16 ts_rx_chk_lo   = 0;
+u16 ts_rx_ready    = 0;
+u16 ts_last_status = 0;
+u16 ts_connected   = 0;
+
+// ------------------------------------------------------------------------------
+// Console & Small Helpers
+// ------------------------------------------------------------------------------
+void boot_putc(u16 ch) {
+    while (boot_uart_tx != 0) {
+    }
+    boot_uart_tx = ch;
+}
+
+void boot_puts(u16 *s) {
+    u16 *p = s;
+    u16 w  = 0;
+    u16 ch = 0;
+    while (true) {
+        w = p[0];
+        p++;
+        ch = w & 0x00FF;
+        if (ch == 0) {
+            return;
+        }
+        boot_putc(ch);
+        ch = w >> 8;
+        if (ch == 0) {
+            return;
+        }
+        boot_putc(ch);
+    }
+}
+
+void boot_nl(void) {
+    boot_putc(13);
+    boot_putc(10);
+}
+
+u16 boot_poll_getc(void) {
+    u16 v = boot_uart_rx;
+    if ((v & 0x8000) != 0) {
+        return v & 0x00FF;
+    }
+    return 0xFFFF;
+}
+
+u16 boot_getc_blocking(void) {
+    u16 ch = 0xFFFF;
+    while (ch == 0xFFFF) {
+        ch = boot_poll_getc();
+    }
+    return ch;
+}
+
+void boot_put_hex16(u16 w) {
+    u16 s = 12;
+    u16 d = 0;
+    while (true) {
+        d = (w >> s) & 0x000F;
+        if (d < 10) {
+            boot_putc(d + 48);
+        } else {
+            boot_putc(d + 55);
+        }
+        if (s == 0) {
+            return;
+        }
+        s = s - 4;
+    }
+}
+
+u16 boot_upper(u16 ch) {
+    if (ch >= 97 && ch <= 122) {
+        return ch - 32;
+    }
+    return ch;
+}
+
+void boot_strcpy(u16 *dst, u16 *src) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (i < 39) {
+        ch = getbyte(src, i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(dst, 39, 0);
+}
+
+// Validate raw .bin byte size: must be > 512 and <= (BOOT_LOAD_LIMIT * 2)
+u16 boot_size_bad(u16 sz_hi, u16 sz_lo) {
+    u16 max_hi = BOOT_LOAD_LIMIT >> 15;
+    u16 max_lo = BOOT_LOAD_LIMIT << 1;
+    if (sz_hi == 0 && sz_lo <= 512) {
+        return 1;
+    }
+    if (sz_hi > max_hi || (sz_hi == max_hi && sz_lo > max_lo)) {
+        return 1;
+    }
+    return 0;
+}
+
+void boot_copy_words(u16 dst_addr, u16 *src, u16 count) {
+    u16 *d = dst_addr;
+    u16 *s = src;
+    u16  n = count;
+    while (n > 0) {
+        d[0] = s[0];
+        d++;
+        s++;
+        n--;
+    }
+}
+
+import[BOOT_SD]  "bootos_sd.a4";
+import[!BOOT_SD] "bootos_sd_stub.a4";
+
+// ------------------------------------------------------------------------------
+// Minimal ThinServer v1 Single-UART Client (Read-Only Loader)
+// ------------------------------------------------------------------------------
+u16 ts_checksum(u16 *pkt, u16 nwords) {
+    u16 s1 = nwords << 1;
+    u16 s2 = THINS_SEED;
+    u16 i  = 0;
+    for (i = 0; i < nwords; i++) {
+        s1 = s1 + pkt[i];
+        s2 = s2 + s1;
+    }
+    return s1 ^ s2;
+}
+
+void ts_send_word(u16 w) {
+    boot_putc(w & 0x00FF);
+    boot_putc(w >> 8);
+}
+
+void ts_send_frame(u16 *pkt, u16 nwords) {
+    u16 chk = ts_checksum(pkt, nwords);
+    u16 i   = 0;
+    boot_putc(THINS_M0);
+    boot_putc(THINS_M1);
+    ts_send_word(nwords << 1);
+    for (i = 0; i < nwords; i++) {
+        ts_send_word(pkt[i]);
+    }
+    ts_send_word(chk);
+}
+
+void ts_feed_byte(u16 b) {
+    u16 chk = 0;
+    switch (ts_rx_state) {
+    case 0:
+        if (b == THINS_M0) {
+            ts_rx_state = 1;
+        }
+    case 1:
+        if (b == THINS_M1) {
+            ts_rx_state = 2;
+        } else {
+            ts_rx_state = 0;
+        }
+    case 2:
+        ts_rx_expect = b;
+        ts_rx_state  = 3;
+    case 3:
+        ts_rx_expect = ts_rx_expect | (b << 8);
+        if (ts_rx_expect < 12 || (ts_rx_expect & 1) != 0 || ts_rx_expect > 512) {
+            ts_rx_state = 0;
+        } else {
+            ts_rx_pos   = 0;
+            ts_rx_state = 4;
+        }
+    case 4:
+        if ((ts_rx_pos & 1) == 0) {
+            ts_rx_lo = b;
+        } else {
+            boot_buf[ts_rx_pos >> 1] = ts_rx_lo | (b << 8);
+        }
+        ts_rx_pos++;
+        if (ts_rx_pos >= ts_rx_expect) {
+            ts_rx_state = 5;
+        }
+    case 5:
+        ts_rx_chk_lo = b;
+        ts_rx_state  = 6;
+    default:
+        ts_rx_state = 0;
+        chk = ts_rx_chk_lo | (b << 8);
+        if (chk == ts_checksum(boot_buf, ts_rx_expect >> 1)) {
+            ts_rx_ready = 1;
+        }
+    }
+}
+
+u16 ts_rpc(u16 mtype, u16 plen, u16 timeout_outer) {
+    u16 seq = ts_seq;
+    u16 o   = 0;
+    u16 i   = 0;
+    u16 ch  = 0;
+
+    ts_seq++;
+    if (ts_seq == 0) {
+        ts_seq = 1;
+    }
+    boot_tx[0]  = (mtype << 8) | THINS_VER;
+    boot_tx[1]  = 0;
+    boot_tx[2]  = 1;
+    boot_tx[3]  = seq;
+    boot_tx[4]  = plen;
+    boot_tx[5]  = 0;
+    ts_rx_state = 0;
+    ts_rx_ready = 0;
+    ts_send_frame(boot_tx, 6 + ((plen + 1) >> 1));
+
+    for (o = 0; o < timeout_outer; o++) {
+        for (i = 0; i < 8000; i++) {
+            ch = boot_poll_getc();
+            if (ch != 0xFFFF) {
+                ts_feed_byte(ch);
+                if (ts_rx_ready != 0) {
+                    ts_rx_ready = 0;
+                    if (boot_buf[3] == seq) {
+                        ts_last_status = boot_buf[5];
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    ts_last_status = 0xFFFF;
+    return 1;
+}
+
+void ts_finish(u16 handle) {
+    if (handle != 0) {
+        boot_tx[6] = handle;
+        ts_rpc(THINS_FILE_CLOSE, 2, 10);
+    }
+    if (ts_connected != 0) {
+        ts_rpc(THINS_SESS_CLOSE, 0, 10);
+        ts_connected = 0;
+    }
+}
+
+u16 boot_thins_load(u16 *path) {
+    u16 *title   = "Mr OS BootOS";
+    u16 p_off    = 0;
+    u16 plen     = 0;
+    u16 i        = 0;
+    u16 handle   = 0;
+    u16 size_lo  = 0;
+    u16 size_hi  = 0;
+    u16 pos_lo   = 512;
+    u16 pos_hi   = 0;
+    u16 dst_addr = 0x0100;
+    u16 dlen     = 0;
+    u16 nlo      = 0;
+    u16 dots     = 0;
+
+    boot_tx[6] = 0;
+    boot_tx[7] = 800;
+    boot_tx[8] = 600;
+    boot_tx[9] = 12;
+    for (i = 0; i < 12; i++) {
+        setbyte(boot_tx, 20 + i, getbyte(title, i));
+    }
+    if (ts_rpc(THINS_SESS_OPEN, 20, 12) != 0 ||
+        (boot_buf[0] >> 8) != THINS_SESS_RESP || ts_last_status != 0) {
+        boot_puts("ERR: ThinServer\r\n");
+        return 0;
+    }
+    ts_connected = 1;
+
+    while (getbyte(path, p_off) == 47) {
+        p_off++;
+    }
+    while (getbyte(path, p_off + plen) != 0 && plen < 36) {
+        setbyte(boot_tx, 16 + plen, getbyte(path, p_off + plen));
+        plen++;
+    }
+    if ((plen & 1) != 0) {
+        setbyte(boot_tx, 16 + plen, 0);
+    }
+    boot_tx[6] = 1;                         // THINS_OPEN_READ
+    boot_tx[7] = plen;
+    if (ts_rpc(THINS_FILE_OPEN, 4 + ((plen + 1) & 0xFFFE), 20) != 0 ||
+        (boot_buf[0] >> 8) != THINS_FILE_OPEN_R || ts_last_status != 0) {
+        boot_puts("ERR: open\r\n");
+        ts_finish(0);
+        return 0;
+    }
+
+    handle  = boot_buf[6];
+    size_lo = boot_buf[8];
+    size_hi = boot_buf[9];
+    if (boot_size_bad(size_hi, size_lo) != 0) {
+        boot_puts("ERR: size\r\n");
+        ts_finish(handle);
+        return 0;
+    }
+
+    while (pos_hi < size_hi || (pos_hi == size_hi && pos_lo < size_lo)) {
+        boot_tx[6] = handle;
+        boot_tx[7] = 480;
+        boot_tx[8] = pos_lo;
+        boot_tx[9] = pos_hi;
+        if (ts_rpc(THINS_FILE_READ, 8, 25) != 0 ||
+            (boot_buf[0] >> 8) != THINS_FILE_READ_R || ts_last_status != 0) {
+            boot_puts("\r\nERR: read\r\n");
+            ts_finish(handle);
+            return 0;
+        }
+        dlen = boot_buf[7];
+        if (dlen == 0) {
+            break;
+        }
+        if (dlen > 480) {
+            dlen = 480;
+        }
+        boot_copy_words(dst_addr, &boot_buf[10], dlen >> 1);
+        dst_addr = dst_addr + (dlen >> 1);
+
+        nlo = pos_lo + dlen;
+        if (nlo < pos_lo) {
+            pos_hi++;
+        }
+        pos_lo = nlo;
+        dots++;
+        if ((dots & 0x001F) == 0) {
+            boot_putc(46);
+        }
+    }
+
+    ts_finish(handle);
+    boot_nl();
+    return dst_addr - 0x0100;
+}
+
+// ------------------------------------------------------------------------------
+// Boot Launch & Interactive Menu
+// ------------------------------------------------------------------------------
+void boot_read_line(u16 *dst, u16 max_len) {
+    u16 n  = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = boot_getc_blocking();
+        if (ch == 13 || ch == 10) {
+            boot_nl();
+            break;
+        }
+        if ((ch == 8 || ch == 127) && n > 0) {
+            n--;
+            boot_putc(8);
+            boot_putc(32);
+            boot_putc(8);
+        } else if (ch >= 32 && ch < 127 && n < max_len) {
+            setbyte(dst, n, ch);
+            n++;
+            boot_putc(ch);
+        }
+    }
+    setbyte(dst, n, 0);
+}
+
+void boot_try_load(u16 dev, u16 *path) {
+    u16 words = 0;
+    if (dev == 1 && BOOT_SD != 0) {
+        boot_puts("SD /");
+        boot_puts(path);
+        boot_putc(32);
+        words = boot_sd_load(path);
+    } else {
+        boot_puts("ThinServer ");
+        boot_puts(path);
+        boot_putc(32);
+        words = boot_thins_load(path);
+    }
+    if (words < 16 || boot_reset_w == 0) {
+        return;
+    }
+    boot_puts("Loaded 0x");
+    boot_put_hex16(words);
+    boot_puts(" words -> 0x0100\r\n");
+    asm {
+        LOAD16  R0, 0x0100
+        JMP     R0
+    }
+}
+
+void boot_menu(void) {
+    u16 ch  = 0;
+    u16 dev = 2;
+
+    while (true) {
+        boot_puts("\r\n[1] SD /MR.OS  [2] ThinServer MR.OS  [3] Custom  [R] Retry\r\nboot> ");
+        ch = boot_upper(boot_getc_blocking());
+        boot_putc(ch);
+        boot_nl();
+
+        switch (ch) {
+        case 49:
+            boot_strcpy(boot_path, "MR.OS");
+            boot_try_load(1, boot_path);
+        case 50:
+            boot_strcpy(boot_path, "MR.OS");
+            boot_try_load(2, boot_path);
+        case 51:
+            dev = 2;
+            if (BOOT_SD != 0 && sd_mounted != 0) {
+                boot_puts("Dev (1=SD 2=Net): ");
+                ch = boot_getc_blocking();
+                boot_putc(ch);
+                boot_nl();
+                if (ch == 49) {
+                    dev = 1;
+                }
+            }
+            boot_puts("Path: ");
+            boot_read_line(boot_path, 31);
+            if (getbyte(boot_path, 0) != 0) {
+                boot_try_load(dev, boot_path);
+            }
+        case 82:
+            return;
+        default:
+            boot_puts("?\r\n");
+        }
+    }
+}
+
+void main(void) {
+    u16 o    = 0;
+    u16 i    = 0;
+    u16 ch   = 0;
+    u16 menu = 0;
+
+    ts_seq       = 1;
+    ts_connected = 0;
+    boot_puts("\r\nMr OS BootOS v0.2\r\n");
+
+    while (true) {
+        if (BOOT_SD != 0) {
+            boot_puts("SD: ");
+            ch = boot_sd_mount();
+            if (ch == 0) {
+                boot_puts("FAT32 OK\r\n");
+            } else {
+                boot_puts("none\r\n");
+            }
+        }
+        boot_puts("Key for menu...\r\n");
+        menu = 0;
+        for (o = 0; o < BOOT_DELAY; o++) {
+            for (i = 0; i < 4000; i++) {
+                ch = boot_poll_getc();
+                if (ch != 0xFFFF) {
+                    if (ch != 13 && ch != 10) {
+                        menu = 1;
+                    }
+                    o = BOOT_DELAY;
+                    break;
+                }
+            }
+        }
+        if (menu == 0) {
+            boot_strcpy(boot_path, "MR.OS");
+            if (BOOT_SD != 0 && sd_mounted != 0 && boot_sd_find(boot_path) == 0) {
+                boot_try_load(1, boot_path);
+            }
+            boot_try_load(2, boot_path);
+        }
+        boot_menu();
+    }
+}

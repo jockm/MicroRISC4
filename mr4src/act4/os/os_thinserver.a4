@@ -637,6 +637,13 @@ u16 thins_ping(void) {
     return 0;
 }
 
+void thins_disconnect(void) {
+    if (thins_connected != 0) {
+        thins_rpc(THINS_MSG_SESS_CLOSE, 0, thins_session_id, 0, 10);
+        thins_connected = 0;
+    }
+}
+
 // ------------------------------------------------------------------------------
 // Remote Filesystem Operations (FDs 8..15)
 // ------------------------------------------------------------------------------

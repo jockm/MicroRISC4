@@ -513,6 +513,19 @@ ulx3s-mr4os:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+ulx3s-mr4os-bootos: $(OS_BUILD)/bootos.asm
+	@"$(MAKE)" ulx3s-bit \
+		ULX3S_PROGRAM=$(OS_BUILD)/bootos.asm \
+		ULX3S_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
+		ULX3S_NOC_CORES=4 \
+		ULX3S_NOC_FIFO_DEPTH=64 \
+		ULX3S_SDRAM_CACHE=1 \
+		ULX3S_ENABLE_SPI=1 \
+		ULX3S_ENABLE_MATH=all \
+		ULX3S_MEM_WORDS=8192 \
+		ULX3S_WORKER_MEM_WORDS=2048 \
+		ULX3S_CLOCK_MHZ=72
+
 ulx3s-mesh16-mr4os:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
@@ -745,7 +758,7 @@ cl5-mr4os:
 
 cl5-sdram-8core:
 	@"$(MAKE)" cl5-bit \
-		CL5_PROGRAM=mr4src/asm/monitor.asm \
+		CL5_PROGRAM=mr4src/asm/bootos_thin.asm \
 		CL5_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
 		CL5_NOC_CORES=8 \
 		CL5_SDRAM_CACHE=1 \
@@ -1952,7 +1965,14 @@ $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os os-test test-os test-thinsrv test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn clean-os
+.PHONY: os-build sd-img sim-os sim-bootos os-test test-os test-thinsrv test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn test-bootos clean-os
+
+BOOTOS_DELAY    ?= 2
+BOOTOS_ASM      := $(OS_BUILD)/bootos.asm
+BOOTOS_BIN      := $(OS_BUILD)/bootos.bin
+BOOTOS_LST      := $(OS_BUILD)/bootos.lst
+BOOTOS_THIN_BIN := $(OS_BUILD)/bootos_thin.bin
+BOOTOS_THIN_LST := $(OS_BUILD)/bootos_thin.lst
 
 $(OS_BUILD):
 	mkdir -p $(OS_BUILD)
@@ -1969,18 +1989,29 @@ $(OS_MAIN_THIN_ASM): $(OS_MAIN_THIN_A4) $(wildcard $(OS_SRC_DIR)/os/*.a4) | $(OS
 $(OS_MAIN_THIN_BIN) $(OS_MAIN_THIN_LST): $(OS_MAIN_THIN_ASM)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(OS_MAIN_THIN_BIN)" -l "$(OS_MAIN_THIN_LST)"
 
+$(BOOTOS_ASM): $(OS_SRC_DIR)/os/bootos.a4 $(OS_SRC_DIR)/os/bootos_sd.a4 $(OS_SRC_DIR)/os/bootos_sd_stub.a4 $(OS_SRC_DIR)/os/os_sd.a4 | $(OS_BUILD)
+	$(COMPILE) $(OS_SRC_DIR)/os/bootos.a4 -o $(BOOTOS_ASM) -I $(OS_SRC_DIR)/os -I lib \
+		-D BOOT_SD=1 -D BOOT_DELAY=$(BOOTOS_DELAY) -D BOOT_LOAD_LIMIT=0xE300 --reloc-to 0xE300
+
+$(BOOTOS_BIN) $(BOOTOS_LST): $(BOOTOS_ASM)
+	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(BOOTOS_BIN)" -l "$(BOOTOS_LST)"
+
+$(BOOTOS_THIN_BIN) $(BOOTOS_THIN_LST): mr4src/asm/bootos_thin.asm | $(OS_BUILD)
+	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(BOOTOS_THIN_BIN)" -l "$(BOOTOS_THIN_LST)"
+
 $(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 $(OS_SRC_DIR)/apps/roff_inc.a4 lib/sys.a4 lib/ui.a4 lib/net.a4 lib/fiber.a4 lib/term.a4 | $(OS_BUILD)
 	$(COMPILE) $< -o $@ -I $(OS_SRC_DIR)/os -I $(OS_SRC_DIR)/apps -I lib --org 0x0400 --nopreamble
 
 $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 	$(MR4ASM) -I $(LIB_DIR) --sparsebin "$<" -o "$@" -l "$(@:.prg=.lst)"
 
-os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
+os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(BOOTOS_BIN) $(BOOTOS_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
-$(SD_SRC_DIR): $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
+$(SD_SRC_DIR): $(OS_MAIN_BIN) $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
 	rm -rf $(SD_SRC_DIR)
 	mkdir -p $(SD_SRC_DIR)/BIN $(SD_SRC_DIR)/LIB
 	cp -R $(SD_DATA_DIR)/. $(SD_SRC_DIR)/
+	cp $(OS_MAIN_BIN) $(SD_SRC_DIR)/MR.OS
 	cp $(LIB_DIR)/*.a4 $(SD_SRC_DIR)/LIB/
 	cp $(LIB_DIR)/M4R_LIB.asm $(SD_SRC_DIR)/LIB/M4R_LIB.asm
 	cp $(LIB_DIR)/M4R_SYS.asm $(SD_SRC_DIR)/LIB/M4R_SYS.asm
@@ -2017,6 +2048,9 @@ sd-img: $(SD_SRC_DIR)
 sim-os: os-build sd-img
 	python3 $(SIM) $(OS_MAIN_BIN) --sym $(OS_MAIN_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
 
+sim-bootos: os-build sd-img
+	python3 $(SIM) $(BOOTOS_BIN) --sym $(BOOTOS_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
+
 os-test: test-os
 
 test-act4c:
@@ -2030,6 +2064,9 @@ test-thinsrv: os-build sd-img
 
 test-lfn: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_lfn.py
+
+test-bootos: os-build sd-img
+	$(PYTHON) $(TOOLS_DIR)/test_bootos.py --sd-image $(SD_IMG)
 
 test-shell2: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_shell2.py --sd-image $(SD_IMG)

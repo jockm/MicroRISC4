@@ -1,0 +1,18 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/bootos_sd_stub.a4
+// Zero-overhead SD/FAT32 stub imported when BOOT_SD=0 (Colorlight 2K BRAM build)
+// ==============================================================================
+
+u16 sd_mounted = 0;
+
+u16 boot_sd_mount(void) {
+    return 1;
+}
+
+u16 boot_sd_find(u16 *path) {
+    return 1;
+}
+
+u16 boot_sd_load(u16 *path) {
+    return 0;
+}

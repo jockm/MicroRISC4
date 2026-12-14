@@ -58,6 +58,10 @@ const u16 FAULT_CODE_MASK = 0xFFF0;
 const u16 FAULT_CODE_BASE = 0xFF00;
 const u16 FAULT_ALIGN     = 0xFF0F;
 
+// Optional resident BootOS-Thin cold-reboot signature at 0xEE03..0xEE04 ("BOOT")
+u16 bootos_magic0 @ 0xEE03;
+u16 bootos_magic1 @ 0xEE04;
+
 DirEntry sys_ent;
 
 // Drain remaining words of an unhandled syscall so RX FIFO stays aligned
@@ -314,6 +318,13 @@ void handle_syscall(void) {
             thins_console_set_mode(0);
         }
         uart_puts("\r\nRebooting system...\r\n");
+        thins_disconnect();
+        if (bootos_magic0 == 0x424F && bootos_magic1 == 0x4F54) {
+            asm {
+                LOAD16  R0, 0xEE00
+                JMP     R0
+            }
+        }
         asm {
             LOAD16  R0, 0x0100
             JMP     R0

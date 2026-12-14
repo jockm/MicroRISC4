@@ -1,0 +1,300 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/bootos_sd.a4
+// BootOS Compact Read-Only SPI SDHC + FAT32 Loader (ULX3S & Simulator)
+// ==============================================================================
+
+import "os_sd.a4";
+
+// Mounted FAT32 volume geometry
+u16 sd_mounted      = 0;
+u16 sd_spc          = 0;
+u16 sd_fat_lba_lo   = 0;
+u16 sd_fat_lba_hi   = 0;
+u16 sd_data_lba_lo  = 0;
+u16 sd_data_lba_hi  = 0;
+u16 sd_root_clus_lo = 0;
+u16 sd_root_clus_hi = 0;
+
+// 32-bit scratch & lookup outputs
+u16 sd_t32_lo       = 0;
+u16 sd_t32_hi       = 0;
+u16 sd_ent_clus_lo  = 0;
+u16 sd_ent_clus_hi  = 0;
+u16 sd_ent_size_lo  = 0;
+u16 sd_ent_size_hi  = 0;
+u16 sd_ent_attr     = 0;
+
+// Compact 8.3 encoded target name (11 bytes -> 6 words)
+u16 sd_sfn[6];
+
+u16 sd_rd16(u16 off) {
+    return getbyte(boot_buf, off) | (getbyte(boot_buf, off + 1) << 8);
+}
+
+void sd_add32(u16 a_hi, u16 a_lo, u16 b_hi, u16 b_lo) {
+    sd_t32_lo = a_lo + b_lo;
+    sd_t32_hi = a_hi + b_hi;
+    if (sd_t32_lo < a_lo) {
+        sd_t32_hi++;
+    }
+}
+
+void sd_clus_sec_lba(u16 c_hi, u16 c_lo, u16 sec_off) {
+    u16 lo = c_lo - 2;
+    u16 hi = c_hi;
+    u16 s  = sd_spc;
+    if (c_lo < 2) {
+        hi--;
+    }
+    while (s > 1) {
+        hi = (hi << 1) | (lo >> 15);
+        lo = lo << 1;
+        s  = s >> 1;
+    }
+    sd_add32(sd_data_lba_hi, sd_data_lba_lo, hi, lo);
+    if (sec_off != 0) {
+        sd_add32(sd_t32_hi, sd_t32_lo, 0, sec_off);
+    }
+}
+
+u16 sd_next_clus(u16 c_hi, u16 c_lo) {
+    u16 eoff = (c_lo & 0x007F) << 2;
+    sd_add32(sd_fat_lba_hi, sd_fat_lba_lo, c_hi >> 7, (c_lo >> 7) | (c_hi << 9));
+    if (sd_read_sector(sd_t32_hi, sd_t32_lo, boot_buf) != 0) {
+        return 1;
+    }
+    sd_t32_lo = sd_rd16(eoff);
+    sd_t32_hi = sd_rd16(eoff + 2) & 0x0FFF;
+    if (sd_t32_hi >= 0x0FFF && sd_t32_lo >= 0xFFF8) {
+        return 1;
+    }
+    return 0;
+}
+
+// Probe SPI capability, init SDv2/SDHC card, and parse FAT32 MBR + BPB.
+// Returns 0 = OK, 1 = no SPI, 2 = no card, 3 = bad FAT32.
+u16 boot_sd_mount(void) {
+    u16 part_lo = 0;
+    u16 part_hi = 0;
+    u16 nfats   = 0;
+    u16 fsz_lo  = 0;
+    u16 fsz_hi  = 0;
+
+    sd_mounted = 0;
+    if ((boot_cpu_caps & 0x0020) == 0) {
+        return 1;
+    }
+    if (sd_init() != 0 || sd_read_sector(0, 0, boot_buf) != 0) {
+        return 2;
+    }
+    if (sd_rd16(510) != 0xAA55) {
+        return 3;
+    }
+    part_lo = sd_rd16(454);
+    part_hi = sd_rd16(456);
+    if (part_lo != 0 || part_hi != 0) {
+        if (sd_read_sector(part_hi, part_lo, boot_buf) != 0 || sd_rd16(510) != 0xAA55) {
+            return 3;
+        }
+    }
+
+    sd_spc          = getbyte(boot_buf, 13);
+    nfats           = getbyte(boot_buf, 16);
+    fsz_lo          = sd_rd16(36);
+    fsz_hi          = sd_rd16(38);
+    sd_root_clus_lo = sd_rd16(44);
+    sd_root_clus_hi = sd_rd16(46);
+    if (sd_spc == 0 || nfats == 0) {
+        return 3;
+    }
+
+    sd_add32(part_hi, part_lo, 0, sd_rd16(14));
+    sd_fat_lba_hi  = sd_t32_hi;
+    sd_fat_lba_lo  = sd_t32_lo;
+    sd_data_lba_hi = sd_t32_hi;
+    sd_data_lba_lo = sd_t32_lo;
+    while (nfats > 0) {
+        sd_add32(sd_data_lba_hi, sd_data_lba_lo, fsz_hi, fsz_lo);
+        sd_data_lba_hi = sd_t32_hi;
+        sd_data_lba_lo = sd_t32_lo;
+        nfats--;
+    }
+    sd_mounted = 1;
+    return 0;
+}
+
+// Encode path component path[start..end) into 11-byte FAT 8.3 uppercase `sd_sfn`
+void sd_encode_83(u16 *path, u16 start, u16 len) {
+    u16 i   = 0;
+    u16 dst = 0;
+    u16 ch  = 0;
+    for (i = 0; i < 11; i++) {
+        setbyte(sd_sfn, i, 32);             // ' '
+    }
+    for (i = 0; i < len; i++) {
+        ch = boot_upper(getbyte(path, start + i));
+        if (ch == 46) {                     // '.'
+            dst = 8;
+        } else if (dst < 11) {
+            setbyte(sd_sfn, dst, ch);
+            dst++;
+        }
+    }
+}
+
+// Find `sd_sfn` inside directory cluster chain (dir_hi:dir_lo). Returns 0 = found.
+u16 sd_find_in_dir(u16 dir_hi, u16 dir_lo) {
+    u16 c_hi = dir_hi;
+    u16 c_lo = dir_lo;
+    u16 sec  = 0;
+    u16 off  = 0;
+    u16 b0   = 0;
+    u16 k    = 0;
+
+    while (true) {
+        for (sec = 0; sec < sd_spc; sec++) {
+            sd_clus_sec_lba(c_hi, c_lo, sec);
+            if (sd_read_sector(sd_t32_hi, sd_t32_lo, boot_buf) != 0) {
+                return 1;
+            }
+            for (off = 0; off < 512; off = off + 32) {
+                b0 = getbyte(boot_buf, off);
+                if (b0 == 0) {
+                    return 1;
+                }
+                if (b0 == 0xE5 || (getbyte(boot_buf, off + 11) & 0x08) != 0) {
+                    continue;
+                }
+                for (k = 0; k < 11; k++) {
+                    if (getbyte(boot_buf, off + k) != getbyte(sd_sfn, k)) {
+                        break;
+                    }
+                }
+                if (k == 11) {
+                    sd_ent_attr    = getbyte(boot_buf, off + 11);
+                    sd_ent_clus_lo = sd_rd16(off + 26);
+                    sd_ent_clus_hi = sd_rd16(off + 20);
+                    sd_ent_size_lo = sd_rd16(off + 28);
+                    sd_ent_size_hi = sd_rd16(off + 30);
+                    return 0;
+                }
+            }
+        }
+        if (sd_next_clus(c_hi, c_lo) != 0) {
+            return 1;
+        }
+        c_hi = sd_t32_hi;
+        c_lo = sd_t32_lo;
+    }
+    return 1;
+}
+
+// Resolve 8.3 path (e.g. "MR.OS" or "/SUB/OS.BIN") from FAT32 root. Returns 0 = found.
+u16 boot_sd_find(u16 *path) {
+    u16 dir_hi = sd_root_clus_hi;
+    u16 dir_lo = sd_root_clus_lo;
+    u16 i      = 0;
+    u16 start  = 0;
+    u16 ch     = 0;
+
+    if (sd_mounted == 0) {
+        return 1;
+    }
+    while (true) {
+        while (getbyte(path, i) == 47) {
+            i++;
+        }
+        if (getbyte(path, i) == 0) {
+            return 1;
+        }
+        start = i;
+        while (true) {
+            ch = getbyte(path, i);
+            if (ch == 0 || ch == 47) {
+                break;
+            }
+            i++;
+        }
+        sd_encode_83(path, start, i - start);
+        if (sd_find_in_dir(dir_hi, dir_lo) != 0) {
+            return 1;
+        }
+        if (getbyte(path, i) == 0) {
+            return 0;
+        }
+        if ((sd_ent_attr & 0x10) == 0) {
+            return 1;
+        }
+        dir_hi = sd_ent_clus_hi;
+        dir_lo = sd_ent_clus_lo;
+    }
+    return 1;
+}
+
+// Load raw flat .bin from SD FAT32 path into RAM starting at 0x0100 (skipping 0..511B).
+// Returns total words loaded (>= 16) on success, or 0 on error.
+u16 boot_sd_load(u16 *path) {
+    u16 rem_lo   = 0;
+    u16 rem_hi   = 0;
+    u16 c_hi     = 0;
+    u16 c_lo     = 0;
+    u16 sec      = 0;
+    u16 first    = 1;
+    u16 dst_addr = 0x0100;
+    u16 chunk_b  = 0;
+    u16 chunk_w  = 0;
+    u16 dots     = 0;
+
+    if (boot_sd_find(path) != 0 || (sd_ent_attr & 0x10) != 0) {
+        boot_puts("ERR: SD open\r\n");
+        return 0;
+    }
+    rem_lo = sd_ent_size_lo;
+    rem_hi = sd_ent_size_hi;
+    if (boot_size_bad(rem_hi, rem_lo) != 0) {
+        boot_puts("ERR: size\r\n");
+        return 0;
+    }
+
+    c_hi = sd_ent_clus_hi;
+    c_lo = sd_ent_clus_lo;
+    while (rem_hi != 0 || rem_lo != 0) {
+        for (sec = 0; sec < sd_spc; sec++) {
+            if (rem_hi == 0 && rem_lo == 0) {
+                break;
+            }
+            sd_clus_sec_lba(c_hi, c_lo, sec);
+            if (sd_read_sector(sd_t32_hi, sd_t32_lo, boot_buf) != 0) {
+                boot_puts("\r\nERR: SD read\r\n");
+                return 0;
+            }
+            chunk_b = 512;
+            if (rem_hi == 0 && rem_lo < 512) {
+                chunk_b = rem_lo;
+            }
+            if (rem_lo < chunk_b) {
+                rem_hi--;
+            }
+            rem_lo = rem_lo - chunk_b;
+
+            if (first != 0) {
+                first = 0;
+            } else {
+                chunk_w = chunk_b >> 1;
+                boot_copy_words(dst_addr, boot_buf, chunk_w);
+                dst_addr = dst_addr + chunk_w;
+                dots++;
+                if ((dots & 0x001F) == 0) {
+                    boot_putc(46);
+                }
+            }
+        }
+        if ((rem_hi == 0 && rem_lo == 0) || sd_next_clus(c_hi, c_lo) != 0) {
+            break;
+        }
+        c_hi = sd_t32_hi;
+        c_lo = sd_t32_lo;
+    }
+    boot_nl();
+    return dst_addr - 0x0100;
+}

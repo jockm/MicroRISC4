@@ -32,6 +32,8 @@ void main(List<String> args) async {
   var enableFpu = false;
   var enableFp4 = false;
   var enableVec = false;
+  var enableEth = false;
+  var ethRxDelayTaps = 0;
   var enable5Stage = false;
   var pipelineDepth = 4;
   var btbEntries = 0;
@@ -80,6 +82,10 @@ void main(List<String> args) async {
       enableFp4 = true;
     } else if (args[i] == '--enable-vec') {
       enableVec = true;
+    } else if (args[i] == '--enable-eth') {
+      enableEth = true;
+    } else if (args[i] == '--eth-rx-delay-taps' && i + 1 < args.length) {
+      ethRxDelayTaps = int.tryParse(args[++i]) ?? ethRxDelayTaps;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
       if (pipelineDepth < 5) pipelineDepth = 5;
@@ -109,6 +115,7 @@ void main(List<String> args) async {
     '${enableFpu ? ', fpu=fp16' : ''}'
     '${enableFp4 ? ', fp4=e2m1' : ''}'
     '${enableVec ? ', vec=dma' : ''}'
+    '${enableEth ? ', eth=rgmii(rxDly=$ethRxDelayTaps)' : ''}'
     '${pipelineDepth != 4 ? ', pipe=${pipelineDepth}stage' : (enable5Stage ? ', pipe=5stage' : '')}'
     '${btbEntries > 0 ? ', btb=$btbEntries' : ''})...',
   );
@@ -125,6 +132,7 @@ void main(List<String> args) async {
     enableFpu: enableFpu,
     enableFp4: enableFp4,
     enableVec: enableVec,
+    enableEth: enableEth,
     enableSpi: false,
     enableNoc: nocCores >= 2,
     enableSdramCache: enableSdramCache,
@@ -142,6 +150,7 @@ void main(List<String> args) async {
   final top = Cl5Top(
     clk25mhz: clk25,
     uartRxd: uartRxd,
+    ethRxDelayTaps: ethRxDelayTaps,
     config: cfg,
     nocCores: nocCores,
     nocTopology: nocTopology,

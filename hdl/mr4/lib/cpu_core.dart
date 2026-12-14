@@ -41,6 +41,7 @@ class CpuCore extends Module {
     Logic? extTrapNum,
     Logic? spiMiso,
     Logic? nocRdata,
+    Logic? ethRdata,
     Logic? icReqReady,
     Logic? icRespValid,
     Logic? icRespData,
@@ -125,6 +126,14 @@ class CpuCore extends Module {
           width: 16);
     } else {
       nocRdataIn = Const(0, width: 16);
+    }
+
+    final Logic ethRdataIn;
+    if (config.enableEth) {
+      ethRdataIn = addInput('mmio_eth_rdata', ethRdata ?? Const(0, width: 16),
+          width: 16);
+    } else {
+      ethRdataIn = Const(0, width: 16);
     }
 
     final useExtCache = config.enableSdramCache && config.memWords < 65536;
@@ -360,6 +369,12 @@ class CpuCore extends Module {
             mmioOff.lte(Const(MicroRISC4Constants.addrNocBcastSend, width: 6)))
         : Const(0);
 
+    final isEthMatch = config.enableEth
+        ? portBAddr.slice(15, 3).eq(Const(
+            (MicroRISC4Constants.addrEthCtrlStat >> 3) & 0x1FFF,
+            width: 13))
+        : Const(0);
+
     final isMmio = isMmioCpuid |
         isMmioRx |
         isMmioTx |
@@ -372,7 +387,8 @@ class CpuCore extends Module {
         isFp4Match |
         isVecMatch |
         isSpiMatch |
-        isNocMatch;
+        isNocMatch |
+        isEthMatch;
 
     // Pre-registered MMIO flag for 5/7-stage mode (Track I.3b): removes 10 gates
     // of portBAddr MMIO decode from ramBEn/ramBWe -> portAStall -> portAAddr!
@@ -416,13 +432,19 @@ class CpuCore extends Module {
             (off.gte(Const(MicroRISC4Constants.addrFp4A, width: 6)) &
                 off.lte(Const(MicroRISC4Constants.addrFp4Acc, width: 6)));
       }
-      final baseMmio = pg & m;
+      Logic effMmio = pg & m;
       if (config.enableVec) {
-        return baseMmio |
+        effMmio = effMmio |
             addr.slice(15, 3).eq(
                 Const((MicroRISC4Constants.addrVecDst >> 3) & 0x1FFF, width: 13));
       }
-      return baseMmio;
+      if (config.enableEth) {
+        effMmio = effMmio |
+            addr.slice(15, 3).eq(Const(
+                (MicroRISC4Constants.addrEthCtrlStat >> 3) & 0x1FFF,
+                width: 13));
+      }
+      return effMmio;
     }
 
     final portBIsMmioQ = use5Stage ? Logic(name: 'port_b_is_mmio_q') : null;
@@ -558,7 +580,11 @@ class CpuCore extends Module {
                             mux(
                               isNocMatch,
                               nocRdataIn,
-                              Const(0, width: 16),
+                              mux(
+                                isEthMatch,
+                                ethRdataIn,
+                                Const(0, width: 16),
+                              ),
                             ),
                           ),
                         ),

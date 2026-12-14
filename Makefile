@@ -89,13 +89,20 @@ CL5_NOC_FIFO_DEPTH     ?= 16
 CL5_CLOCK_MHZ          ?= 48
 CL5_ENABLE_MATH        ?= 0
 CL5_ENABLE_FPU         ?= 0
+CL5_ENABLE_ETH         ?= 0
+CL5_ETH_PORT           ?= 0
+CL5_ETH_RX_DELAY_TAPS  ?= 0
 CL5_ENABLE_5STAGE      ?= 0
 CL5_PIPELINE_DEPTH     ?= 4
 CL5_BTB_ENTRIES        ?= 0
 CL5_DEVICE             ?= 25k
 CL5_PACKAGE            ?= CABGA256
 CL5_SPEED              ?= 6
+ifeq ($(CL5_ENABLE_ETH),1)
+CL5_LPF                := $(ROHD_DIR)/boards/cl5/cl5_v8_eth$(CL5_ETH_PORT).lpf
+else
 CL5_LPF                := $(ROHD_DIR)/boards/cl5/cl5_v8.lpf
+endif
 CL5_TOP                := Cl5Top
 CL5_SV                 := cl5_top_rohd.sv
 CL5_BIT                := $(CL5_BLD)/cl5_top_rohd.bit
@@ -725,6 +732,7 @@ generate-cl5: setup | $(CL5_BLD)
 		$(if $(filter 1,$(CL5_SDRAM_CACHE)),--enable-sdram-cache --cache-lines "$(CL5_CACHE_LINES)",) \
 		$(if $(filter-out 0 none,$(CL5_ENABLE_MATH)),--enable-math "$(CL5_ENABLE_MATH)",) \
 		$(if $(filter 1,$(CL5_ENABLE_FPU)),--enable-fpu,) \
+		$(if $(filter 1,$(CL5_ENABLE_ETH)),--enable-eth --eth-rx-delay-taps "$(CL5_ETH_RX_DELAY_TAPS)",) \
 		$(if $(filter 1,$(CL5_ENABLE_5STAGE)),--enable-5stage,) \
 		$(if $(filter 5 7,$(CL5_PIPELINE_DEPTH)),--pipeline-depth $(CL5_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(CL5_BTB_ENTRIES)),--btb-entries "$(CL5_BTB_ENTRIES)",) \
@@ -762,6 +770,7 @@ cl5-sdram-8core:
 		CL5_WORKER_PROGRAM=mr4src/asm/worker_stub.asm \
 		CL5_NOC_CORES=8 \
 		CL5_SDRAM_CACHE=1 \
+		CL5_ENABLE_ETH=1 \
 		CL5_MEM_WORDS=2048 \
 		CL5_WORKER_MEM_WORDS=2048 \
 		CL5_CLOCK_MHZ=72

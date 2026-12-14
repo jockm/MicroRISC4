@@ -17,13 +17,16 @@ import 'ecp5_pll.dart';
 import 'noc_cache_wrapper.dart';
 import 'noc_router.dart';
 import 'reset_repeater.dart';
+import 'rgmii_eth_mac.dart';
 import 'uart.dart';
 
 class Cl5Top extends Module {
   late final CpuCore cpu;
   late final List<CpuCore> cores;
   late final bool hasSdram;
+  late final bool hasEth;
   LogicNet? sdramDNet;
+  LogicNet? ethMdioNet;
   Logic? sdramDqOutDebug;
   Logic? sdramDqOeDebug;
   final int clkFreqMhz;
@@ -47,6 +50,11 @@ class Cl5Top extends Module {
     required Logic clk25mhz,
     required Logic uartRxd,
     LogicNet? sdramD,
+    Logic? ethRxClk,
+    Logic? ethRxCtl,
+    Logic? ethRxd,
+    LogicNet? ethMdio,
+    int ethRxDelayTaps = 0,
     CpuConfig config = const CpuConfig(
       coreId: 0,
       enableCpuid: false,
@@ -154,6 +162,7 @@ class Cl5Top extends Module {
       enableFpu: config.enableFpu,
       enableFp4: config.enableFp4,
       enableVec: config.enableVec,
+      enableEth: config.enableEth,
       enableSpi: false,
       enableNoc: useNoc ? true : config.enableNoc,
       enableSdramCache: useSdramCache && config.memWords < 65536,
@@ -177,6 +186,10 @@ class Cl5Top extends Module {
 
     final cpuRxData = Logic(name: 'cpu_rx_data', width: 16);
     final cpuTxStatus = Logic(name: 'cpu_tx_status', width: 16);
+    final ethRdataSig = effectiveConfig.enableEth
+        ? Logic(name: 'eth_rdata_core0', width: 16)
+        : null;
+    hasEth = effectiveConfig.enableEth;
     final nocRdataPerCore = List.generate(
       coreCount,
       (i) => Logic(name: 'noc_rdata_core$i', width: 16),
@@ -229,6 +242,7 @@ class Cl5Top extends Module {
           ? mboxTrapVecConst
           : null,
       nocRdata: useNoc ? nocRdataPerCore[0] : null,
+      ethRdata: ethRdataSig,
       icReqReady: core0ExtCache ? icReqReadyPerCore[0] : null,
       icRespValid: core0ExtCache ? icRespValidPerCore[0] : null,
       icRespData: core0ExtCache ? icRespDataPerCore[0] : null,
@@ -432,6 +446,85 @@ class Cl5Top extends Module {
 
     uartTxdOut <= uart.serialTxd;
 
+    if (effectiveConfig.enableEth) {
+      final rxClkIn = addInput('eth_rx_clk', ethRxClk ?? Const(0));
+      final rxCtlIn = addInput('eth_rx_ctl', ethRxCtl ?? Const(0));
+      final rxdIn = addInput('eth_rxd', ethRxd ?? Const(0, width: 4), width: 4);
+      final txClkOut = addOutput('eth_tx_clk');
+      final txCtlOut = addOutput('eth_tx_ctl');
+      final txdOut = addOutput('eth_txd', width: 4);
+      final rstNOut = addOutput('eth_rst_n');
+      final mdcOut = addOutput('eth_mdc');
+      final mdioNet = addInOut(
+        'eth_mdio',
+        ethMdio ?? LogicNet(name: 'eth_mdio_net'),
+      );
+      ethMdioNet = mdioNet;
+
+      final ethPll = Ecp5EthPll(clkIn: clk25mhz, name: 'cl5_eth_pll');
+      final ethRxCtlR = Logic(name: 'eth_rx_ctl_r_wire');
+      final ethRxCtlF = Logic(name: 'eth_rx_ctl_f_wire');
+      final ethRxdR = Logic(name: 'eth_rxd_r_wire', width: 4);
+      final ethRxdF = Logic(name: 'eth_rxd_f_wire', width: 4);
+
+      final c0BusEn = cpu.output('port_b_en_out');
+      final c0BusWe = cpu.output('port_b_we_out');
+      final c0BusAddr = cpu.output('port_b_addr_out');
+      final c0BusWdata = cpu.output('port_b_wdata_out');
+      final inEthRange = c0BusAddr.slice(15, 3).eq(Const(
+          (MicroRISC4Constants.addrEthCtrlStat >> 3) & 0x1FFF,
+          width: 13));
+
+      final ethMac = EthMacCore(
+        clkSys: clkSys,
+        rstN: sysRstN,
+        clkTx: ethPll.clk125mhz,
+        clkRx: rxClkIn,
+        mmioAddr: c0BusAddr,
+        mmioWdata: c0BusWdata,
+        mmioWe: c0BusEn & c0BusWe & inEthRange,
+        mmioRe: c0BusEn & (~c0BusWe) & inEthRange,
+        rxCtlR: ethRxCtlR,
+        rxCtlF: ethRxCtlF,
+        rxdR: ethRxdR,
+        rxdF: ethRxdF,
+        mdioIn: mdioNet,
+        name: 'cl5_eth_mac',
+      );
+      ethRdataSig! <= ethMac.mmioRdataReg;
+
+      final ethPads = Ecp5RgmiiPads(
+        clkTx: ethPll.clk125mhz,
+        ethRxClk: rxClkIn,
+        ethRxCtl: rxCtlIn,
+        ethRxd: rxdIn,
+        txcD0: ethMac.txcD0,
+        txcD1: ethMac.txcD1,
+        txCtlR: ethMac.txCtlR,
+        txCtlF: ethMac.txCtlF,
+        txdR: ethMac.txdR,
+        txdF: ethMac.txdF,
+        rxDelayTaps: ethRxDelayTaps,
+        name: 'cl5_eth_pads',
+      );
+      txClkOut <= ethPads.ethTxClk;
+      txCtlOut <= ethPads.ethTxCtl;
+      txdOut <= ethPads.ethTxd;
+      rstNOut <= ethPads.ethRstN;
+      ethRxCtlR <= ethPads.rxCtlR;
+      ethRxCtlF <= ethPads.rxCtlF;
+      ethRxdR <= ethPads.rxdR;
+      ethRxdF <= ethPads.rxdF;
+
+      mdcOut <= ethMac.mdcOut;
+      final mdioTri = TriStateBuffer(
+        ethMac.mdioOut,
+        enable: ethMac.mdioOe,
+        name: 'eth_mdio_tri',
+      );
+      mdioNet <= mdioTri.out;
+    }
+
     if (useNoc) {
       final mmioAddr = <Logic>[];
       final mmioWdata = <Logic>[];
@@ -542,4 +635,9 @@ class Cl5Top extends Module {
   Logic get sdramWen => output('sdram_wen');
   Logic get sdramBa => output('sdram_ba');
   Logic get sdramA => output('sdram_a');
+  Logic get ethTxClk => output('eth_tx_clk');
+  Logic get ethTxCtl => output('eth_tx_ctl');
+  Logic get ethTxd => output('eth_txd');
+  Logic get ethRstN => output('eth_rst_n');
+  Logic get ethMdc => output('eth_mdc');
 }

@@ -36,6 +36,7 @@ abstract class MicroRISC4Constants {
   static const int capPipelined    = 1 << 10; // 0x0400: 4-stage pipelined CpuCore
   static const int capFp4          = 1 << 11; // 0x0800: OCP MXFP4 (E2M1) fp4x4 SIMD & dot-product unit @ 0x0038-0x003C
   static const int capVec          = 1 << 12; // 0x1000: SRAM-Streaming Vector Engine (fp4x4 & f16 DMA) @ 0x0040-0x0047
+  static const int capEth          = 1 << 13; // 0x2000: Hardware Ethernet MAC (RGMII + MDIO) @ 0x0048-0x004F
 
   // Lean Direct-Addressed NoC Ring & Doorbell MMIO Registers (0x0020-0x002A)
   static const int addrNocTxData    = 0x0020; // W: send 16-bit DATA word to dstCore
@@ -75,6 +76,16 @@ abstract class MicroRISC4Constants {
   static const int addrVecAcc       = 0x0045; // R/W: IEEE-754 f16 accumulator (DOT result/bias)
   static const int addrVecStride    = 0x0046; // R/W: {stride_b[7:0], stride_a[7:0]} (reset 0x0101)
   static const int addrVecDstStride = 0x0047; // R/W: Destination stride[7:0] (reset 0x0001)
+
+  // RGMII Gigabit/100M Ethernet MAC + MDIO MMIO (0x0048-0x004F, CPU_CAPS.b13)
+  static const int addrEthCtrlStat  = 0x0048; // R/W: Control/Status ({speed1000_est@15, ..., tx_busy@4, tx_ovf@3, rx_ovf@2, tx_rdy@1, rx_avail@0})
+  static const int addrEthRxLen     = 0x0049; // R: Front RX frame len (bytes); W: pop/discard front RX frame
+  static const int addrEthData      = 0x004A; // R: Pop/advance RX word; W: push TX word
+  static const int addrEthTxLen     = 0x004B; // W: Trigger TX of frame byte length (14..1514)
+  static const int addrEthMac0      = 0x004C; // R/W: MAC bytes [1:0] LE (reset 0x4D02)
+  static const int addrEthMac1      = 0x004D; // R/W: MAC bytes [3:2] LE (reset 0x3452)
+  static const int addrEthMac2      = 0x004E; // R/W: MAC bytes [5:4] LE (reset 0x0100)
+  static const int addrEthMdio      = 0x004F; // W: {mdio_oe@2, mdio_o@1, mdc@0}; R: {mdio_i@15, 12'b0, oe, o, mdc}
 
   // Primary Opcodes (Bits [7:4])
   static const int opLdReg      = 0x0;

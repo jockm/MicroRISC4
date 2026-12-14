@@ -133,9 +133,19 @@ void handle_syscall(void) {
     noc_dst_core = pid;
     proc_use_cwd(pid);
 
+    // Pre-read common 2-word framing header once per syscall class
+    if (id == SYS_EXIT) {
+        arg1 = noc_rx_word();
+    } else if (id < 0x10) {
+        arg1 = noc_rx_word();
+        arg2 = noc_rx_word();
+    } else if (id < 0x30) {
+        extra = noc_rx_word();
+        wlen  = noc_rx_word();
+    }
+
     switch (id) {
     case SYS_EXIT:
-        arg1 = noc_rx_word();
         if ((arg1 & FAULT_CODE_MASK) == FAULT_CODE_BASE && pid > 0 && pid < num_cores) {
             uart_puts("\r\n[FAULT] PID ");
             uart_put_dec16(pid);
@@ -162,14 +172,10 @@ void handle_syscall(void) {
         return;                         // No reply expected
 
     case SYS_PUTC:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         sys_reply(stdio_proc_putc(pid, arg1), 0);
         return;
 
     case SYS_GETC:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         if (arg1 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
             fd = proc_stdin_fd[pid];
             if ((fd & 0xFFF0) == STDIO_PIPE_RD_BASE) {
@@ -204,36 +210,26 @@ void handle_syscall(void) {
         return;
 
     case SYS_KILL:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         arg2 = proc_kill(arg1);
         noc_dst_core = pid;
         sys_reply(arg2, 0);
         return;
 
     case SYS_CLOSE:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         stdio_close_fd(arg1);
         sys_reply(ERR_OK, 0);
         return;
 
     case SYS_UPTIME:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         sys_reply(ERR_OK, os_uptime_secs());
         return;
 
     case SYS_SLEEP_MS:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         os_sleep_ms(arg1);
         sys_reply(ERR_OK, 0);
         return;
 
     case SYS_CON_MODE:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         if (arg1 == 0xFFFF) {
             sys_reply(ERR_OK, con_remote_mode);
         } else {
@@ -246,14 +242,10 @@ void handle_syscall(void) {
         return;
 
     case SYS_UI_POLL:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         sys_reply(ERR_OK, thins_ui_poll_count());
         return;
 
     case SYS_DUP2:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         if (arg1 == 0xFFFE) {
             fd = 0;
             if (arg2 == 0 && pid < MAX_CORES && proc_stdin_fd[pid] != STDIO_CON) {
@@ -299,8 +291,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_PIPE:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         arg1 = pipe_alloc();
         if (arg1 == 0xFFFF) {
             sys_reply(ERR_IO, 0);
@@ -310,8 +300,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_REBOOT:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         con_redir_end();
         fd = 1;
         while (fd < num_cores) {
@@ -333,8 +321,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_NET_CLOSE:
-        arg1 = noc_rx_word();
-        arg2 = noc_rx_word();
         if (thins_net_close(arg1) == 0) {
             sys_reply(ERR_OK, 0);
         } else {
@@ -343,15 +329,11 @@ void handle_syscall(void) {
         return;
 
     case SYS_WRITE_CON:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply(stdio_proc_puts(pid, sys_buf), wlen);
         return;
 
     case SYS_SPAWN:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         // Split optional "PATH ARGS..." at first space
         i = 0;
@@ -390,8 +372,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_OPEN:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         if (extra == 0) {
             fd = vfs_open(pid, sys_buf);
@@ -408,8 +388,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_WRITE:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         i = read_fifo_buf(wlen);
         fd   = extra & 0x000F;
         arg2 = extra >> 4;
@@ -428,8 +406,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_OPENDIR:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         fd = vfs_opendir(pid, sys_buf);
         if (fd == 0xFFFF) {
@@ -440,29 +416,21 @@ void handle_syscall(void) {
         return;
 
     case SYS_UNLINK:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_unlink(sys_buf));
         return;
 
     case SYS_MKDIR:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_mkdir(sys_buf));
         return;
 
     case SYS_RMDIR:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         sys_reply_err(vfs_rmdir(sys_buf));
         return;
 
     case SYS_CHDIR:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         arg2 = vfs_chdir_worker(sys_buf);
         if (arg2 == 0) {
@@ -472,8 +440,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_RENAME:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         // Split "SRC DST" into sys_buf (SRC) and upper half of sys_buf (DST)
         i = 0;
@@ -512,8 +478,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_STAT_PATH:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         read_fifo_str(wlen);
         if (pid >= MAX_CORES) {
             sys_reply(ERR_IO, 1);
@@ -528,8 +492,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_UI_SEND:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         i = read_fifo_buf(wlen);
         if (thins_ui_send(extra & 0x00FF, extra >> 8, sys_buf, i) == 0) {
             sys_reply(ERR_OK, thins_last_status);
@@ -540,8 +502,6 @@ void handle_syscall(void) {
 
     case SYS_NET_OPEN:
         // Buffer layout: sys_buf[0]=proto (1=TCP,2=UDP), sys_buf[1]=port, sys_buf[2..]=host bytes; extra=host_len
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         i = read_fifo_buf(wlen);
         if (i < 3) {
             sys_reply(ERR_IO, 1);
@@ -557,8 +517,6 @@ void handle_syscall(void) {
 
     case SYS_NET_WRITE:
         // extra = (byte_len << 4) | (sock_id & 0x0F)
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         i = read_fifo_buf(wlen);
         fd   = extra & 0x000F;
         arg2 = extra >> 4;
@@ -574,8 +532,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_READ:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (wlen > SYS_BUF_WORDS) {
             wlen = SYS_BUF_WORDS;
         }
@@ -590,22 +546,18 @@ void handle_syscall(void) {
         return;
 
     case SYS_READDIR:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (vfs_readdir(extra, &sys_ent) != 0) {
             sys_reply(ERR_EOF, 0);
         } else {
-            sys_reply(ERR_OK, 11);
+            sys_reply(ERR_OK, DIRENTRY_WORDS);
             noc_tx_word(sys_ent.attr);
             noc_tx_word(sys_ent.size_lo);
             noc_tx_word(sys_ent.size_hi);
-            noc_tx_block(sys_ent.name, 8);
+            noc_tx_block(sys_ent.name, NAME_MAX_WORDS);
         }
         return;
 
     case SYS_PS:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (extra >= num_cores) {
             sys_reply(ERR_EOF, 0);
         } else {
@@ -617,8 +569,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_GETARGS:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (pid >= MAX_CORES || wlen == 0) {
             sys_reply(ERR_IO, 0);
             return;
@@ -649,22 +599,18 @@ void handle_syscall(void) {
         return;
 
     case SYS_STAT_GET:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (pid >= MAX_CORES) {
             sys_reply(ERR_IO, 0);
             return;
         }
-        sys_reply(ERR_OK, 11);
+        sys_reply(ERR_OK, DIRENTRY_WORDS);
         noc_tx_word(stat_cache[pid].attr);
         noc_tx_word(stat_cache[pid].size_lo);
         noc_tx_word(stat_cache[pid].size_hi);
-        noc_tx_block(stat_cache[pid].name, 8);
+        noc_tx_block(stat_cache[pid].name, NAME_MAX_WORDS);
         return;
 
     case SYS_GETCWD:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (wlen == 0) {
             sys_reply(ERR_IO, 0);
             return;
@@ -690,8 +636,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_TIME:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (wlen > 6) {
             wlen = 6;
         }
@@ -710,8 +654,6 @@ void handle_syscall(void) {
         return;
 
     case SYS_UI_RECV:
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
         if (wlen > UI_EVT_WORDS) {
             wlen = UI_EVT_WORDS;
         }
@@ -726,9 +668,7 @@ void handle_syscall(void) {
 
     case SYS_NET_READ:
         // extra = sock_id, wlen = max_bytes (1..256). Replies [ERR_OK, 1+nw] + [nbytes, data...],
-        // [ERR_EMPTY, 0] on WouldBlock, [ERR_EOF, 0] on TCP EOF, or [ERR_IO, thins_last_status].
-        extra = noc_rx_word();
-        wlen  = noc_rx_word();
+        // [ERR_EMPTY, 0] on WouldBlock, [ERR_EOF, 0] on TCP EOF, or [ERR_IO, 0].
         arg1 = thins_net_read(extra, &sys_buf[1], wlen);
         if (arg1 == 0xFFFF) {
             sys_reply(ERR_IO, 0);
@@ -747,8 +687,12 @@ void handle_syscall(void) {
         return;
 
     default:
-        // Unknown syscall: drain payload and return error
-        drain_fifo(len);
+        // Unknown syscall: drain any remaining payload and return error
+        if (id < 0x30 && len >= 2) {
+            drain_fifo(len - 2);
+        } else {
+            drain_fifo(len);
+        }
         sys_reply(ERR_UNKNOWN, 0);
     }
 }

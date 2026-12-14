@@ -63,11 +63,13 @@ const u16 O_RDONLY      = 0;
 const u16 O_WRONLY      = 1;
 const u16 O_APPEND      = 2;
 
+const u16 DIRENTRY_WORDS = 19;
+
 type DirEntry {
     u16 attr;
     u16 size_lo;
     u16 size_hi;
-    u16 name[8];
+    u16 name[16];
 };
 
 type ProcEntry {
@@ -290,7 +292,7 @@ u16 sys_opendir(u16 *path, u16 *out_fd) {
 
 u16 sys_readdir(u16 dir_fd, DirEntry *ent) {
     _sys_p1 = ent;
-    _sys_p2 = 11;
+    _sys_p2 = 19;
     _sys_p3 = dir_fd;
     asm {
         LOAD16  R0, __sys_p1
@@ -587,7 +589,7 @@ u16 sys_stat(u16 *path, DirEntry *out_ent) {
         return _sys_r1;
     }
     _sys_p1 = out_ent;
-    _sys_p2 = 11;
+    _sys_p2 = 19;
     asm {
         LOAD16  R0, __sys_p1
         LD      R1, (R0)

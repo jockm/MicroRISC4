@@ -3404,15 +3404,24 @@ class CodeGen:
         self.emit_raw("; ==============================================================================")
         self.emit(".align")
         self.emit_raw("_act4_bss_start:")
+        bss_off: Dict[str, int] = {}
+        bss_cursor = 0
         bss_global_words = 0
         for lbl, sz in bss_globals:
+            bss_off[lbl] = bss_cursor
             self.emit_raw(f"{lbl}: .resw {sz}")
+            bss_cursor += sz
             bss_global_words += sz
         bss_local_words = 0
         for lbl, sz in self.bss_entries:
+            bss_off[lbl] = bss_cursor
             self.emit_raw(f"{lbl}: .resw {sz}")
+            bss_cursor += sz
             bss_local_words += sz
         self.emit_raw("_act4_bss_end:")
+
+        if self.optimize and bss_off:
+            self.asm = self._optimize_bss_r0_deltas(self.asm, bss_off)
 
         total_code_words = sum(cw for _, cw, _ in self.func_metrics) + lib_words
         total_bss_words = bss_global_words + bss_local_words
@@ -3436,6 +3445,68 @@ class CodeGen:
             "est_end": self.org + total_code_words + data_words + rodata_words + total_bss_words,
         }
         return "\n".join(self.asm) + "\n"
+
+    @staticmethod
+    def _optimize_bss_r0_deltas(asm_lines: List[str], bss_off: Dict[str, int]) -> List[str]:
+        """Post-BSS -O1 peephole: replace adjacent-BSS `LOAD16 R0, sym` with `INC/DEC R0`."""
+        load_r0_re = re.compile(r"^(\s*)LOAD16\s+R0,\s+(_[A-Za-z0-9_]+)\s*$")
+        # Strict whitelist of single instructions guaranteed never to modify R0
+        safe_non_r0_re = re.compile(
+            r"^\s*(?:"
+            r"LD\s+\(R[0-3]\),\s*R[1-3]|"
+            r"LD\s+R[1-3],\s*(?:\(R[0-3]\)|\(R[1-3]\+\+\)|R[0-3]|-?(?:0x[0-9A-Fa-f]+|\d+))|"
+            r"LD0\s+R[1-3]|"
+            r"LOAD16\s+R[1-3],\s*\S+|"
+            r"PUSH8\s+R[1-3],\s*.+|"
+            r"(?:INC|DEC|SHIFT\.L|SHIFT\.R)\s+R[1-3]|"
+            r"(?:ADD|SUB|AND|OR|XOR)\s+R[1-3],\s*R[0-3]"
+            r")\s*$"
+        )
+        out: List[str] = []
+        r0_off: Optional[int] = None
+        for raw in asm_lines:
+            code = raw.split(";", 1)[0]
+            stripped = code.strip()
+            if not stripped:
+                out.append(raw)
+                continue
+            m = load_r0_re.match(code)
+            if m:
+                indent, sym = m.group(1), m.group(2)
+                target = bss_off.get(sym)
+                if target is not None:
+                    if r0_off is not None:
+                        delta = target - r0_off
+                        if delta == 0:
+                            r0_off = target
+                            continue
+                        if delta == 1:
+                            out.append(f"{indent}INC     R0")
+                            r0_off = target
+                            continue
+                        if delta == -1:
+                            out.append(f"{indent}DEC     R0")
+                            r0_off = target
+                            continue
+                        if delta == 2:
+                            out.append(f"{indent}INC     R0")
+                            out.append(f"{indent}INC     R0")
+                            r0_off = target
+                            continue
+                        if delta == -2:
+                            out.append(f"{indent}DEC     R0")
+                            out.append(f"{indent}DEC     R0")
+                            r0_off = target
+                            continue
+                    r0_off = target
+                else:
+                    r0_off = None
+                out.append(raw)
+                continue
+            if not safe_non_r0_re.match(code):
+                r0_off = None
+            out.append(raw)
+        return out
 
     @staticmethod
     def _collect_asm_symbol_refs(lines: List[str]) -> set:

@@ -683,7 +683,7 @@ void thins_close_owner(u16 owner_core) {
     }
 }
 
-// Extract leaf filename component from relative path into DirEntry.name (max 15 chars)
+// Extract leaf filename component from relative path into DirEntry.name (max 31 chars)
 void thins_copy_leaf_name(u16 *rel, u16 *dst_name) {
     u16 i    = 0;
     u16 last = 0;
@@ -700,7 +700,7 @@ void thins_copy_leaf_name(u16 *rel, u16 *dst_name) {
         }
         i++;
     }
-    while (j < 15) {
+    while (j < 31) {
         ch = getbyte(rel, last + j);
         setbyte(dst_name, j, ch);
         if (ch == 0) {
@@ -711,7 +711,7 @@ void thins_copy_leaf_name(u16 *rel, u16 *dst_name) {
         }
         j++;
     }
-    setbyte(dst_name, 15, 0);
+    setbyte(dst_name, 31, 0);
 }
 
 // Open remote file with explicit ThinServer open_flags. Returns FD 8..15 or 0xFFFF.
@@ -993,7 +993,7 @@ u16 thins_readdir(u16 fd, DirEntry *out) {
     out->size_lo = thins_rx_pkt[11];
     out->size_hi = thins_rx_pkt[12];
     i = 0;
-    while (i < 15) {
+    while (i < 31) {
         ch = getbyte(thins_rx_pkt, 26 + i);
         setbyte(out->name, i, ch);
         if (ch == 0) {
@@ -1004,7 +1004,7 @@ u16 thins_readdir(u16 fd, DirEntry *out) {
         }
         i++;
     }
-    setbyte(out->name, 15, 0);
+    setbyte(out->name, 31, 0);
     return 0;
 }
 

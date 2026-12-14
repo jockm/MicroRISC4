@@ -287,7 +287,7 @@ _sys_readdir:
     RPUSH   R0
     LOAD16  R0, _sys_a1
     LD      R1, (R0)                ; ent
-    LOAD16  R2, 11
+    LOAD16  R2, 19
     LOAD16  R0, _sys_a0
     LD      R3, (R0)                ; dir_fd
     LD0     R0

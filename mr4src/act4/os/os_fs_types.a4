@@ -20,9 +20,12 @@ u16 cwd_path[CWD_PATH_WORDS];           // Core 0 display CWD string (e.g. "/WOR
 u16 tmp32_lo = 0;
 u16 tmp32_hi = 0;
 
+const u16 NAME_MAX_WORDS  = 16;         // 32 bytes = 31 chars + NUL (matches ThinServer)
+const u16 DIRENTRY_WORDS  = 19;         // attr + size_lo + size_hi + name[16]
+
 type DirEntry {
     u16 attr;
     u16 size_lo;
     u16 size_hi;
-    u16 name[8];                        // Null-terminated packed filename (up to 15 chars)
+    u16 name[16];                       // Null-terminated packed filename (up to 31 chars)
 };

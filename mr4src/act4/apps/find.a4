@@ -7,7 +7,7 @@
 import "sys.a4";
 
 const u16 STACK_MAX   = 32;             // Up to 32 queued subdirectories
-const u16 PATH_WORDS  = 32;             // 64-byte full path per slot
+const u16 PATH_WORDS  = 48;             // 96-byte full path per slot (handles nested 31-char LFNs)
 const u16 PATH_BYTES  = PATH_WORDS << 1;
 
 u16 arg_buf[40];

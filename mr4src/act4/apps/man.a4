@@ -61,7 +61,7 @@ void list_topics(void) {
         }
         rf_puts("  ");
         i = 0;
-        while (i < 15) {
+        while (i < 31) {
             ch = getbyte(dir_ent.name, i);
             if (ch == 0 || ch == 46) {      // stop before '.ROF'
                 break;

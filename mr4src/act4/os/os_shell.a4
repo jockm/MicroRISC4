@@ -15,8 +15,8 @@ u16 sh_line[LINE_WORDS]; // 80 bytes packed
 u16 sh_len = 0;
 
 u16 sh_pipe_stages[PIPE_STAGES_MAX * PIPE_STAGE_WORDS];
-u16 sh_redir_in[16];                    // 32-byte '<' path
-u16 sh_redir_out[16];                   // 32-byte '>' / '>>' path
+u16 sh_redir_in[24];                    // 48-byte '<' path
+u16 sh_redir_out[24];                   // 48-byte '>' / '>>' path
 u16 sh_redir_app = 0;                   // 1 = '>>' append, 0 = '>' truncate
 u16 sh_redir_cmd[LINE_WORDS];           // Cleaned command without redirection tokens
 
@@ -26,8 +26,8 @@ u16 sh_hist_next  = 0;
 u16 sh_hist_nav   = 0;
 u16 sh_esc_state  = 0;
 
-u16 sh_cmd[8];          // 16-byte command token
-u16 sh_arg[16];         // 32-byte first argument token
+u16 sh_cmd[20];         // 40-byte command token (holds /NET/<31-char-app>)
+u16 sh_arg[32];         // 64-byte first argument token (matches CWD_PATH_WORDS)
 u16 sh_arg_idx  = 0;    // Byte offset in sh_line where first arg starts
 u16 sh_rest_idx = 0;    // Byte offset in sh_line after first arg
 DirEntry sh_ent;
@@ -107,7 +107,7 @@ void shell_tokenize(void) {
     }
 
     // Copy command token
-    while (j < 15) {
+    while (j < 39) {
         ch = getbyte(sh_line, i);
         if (ch == 0 || ch == 32) {
             break;
@@ -126,7 +126,7 @@ void shell_tokenize(void) {
 
     // Copy argument token
     j = 0;
-    while (j < 31) {
+    while (j < 63) {
         ch = getbyte(sh_line, i);
         if (ch == 0 || ch == 32) {
             break;
@@ -481,10 +481,10 @@ void shell_cmd_write_mode(u16 append_mode) {
 }
 
 void shell_cmd_mv(void) {
-    u16 dst[16];
+    u16 dst[24];
     u16 err = 0;
 
-    if (getbyte(sh_arg, 0) == 0 || shell_get_arg2(dst, 32) == 0) {
+    if (getbyte(sh_arg, 0) == 0 || shell_get_arg2(dst, 48) == 0) {
         uart_puts("Usage: mv <src> <dst>\r\n");
         return;
     }
@@ -511,10 +511,10 @@ void shell_cmd_mv(void) {
 }
 
 void shell_cmd_cp(void) {
-    u16 dst[16];
+    u16 dst[24];
     u16 err = 0;
 
-    if (getbyte(sh_arg, 0) == 0 || shell_get_arg2(dst, 32) == 0) {
+    if (getbyte(sh_arg, 0) == 0 || shell_get_arg2(dst, 48) == 0) {
         uart_puts("Usage: cp <src> <dst>\r\n");
         return;
     }
@@ -626,7 +626,7 @@ void shell_build_path(u16 *dst, u16 *prefix, u16 *name, u16 *ext) {
         i++;
     }
     i = 0;
-    while (o < 31) {
+    while (o < 47) {
         ch = getbyte(name, i);
         if (ch == 0) {
             break;
@@ -636,7 +636,7 @@ void shell_build_path(u16 *dst, u16 *prefix, u16 *name, u16 *ext) {
         i++;
     }
     i = 0;
-    while (o < 31) {
+    while (o < 47) {
         ch = getbyte(ext, i);
         if (ch == 0) {
             break;
@@ -678,7 +678,7 @@ u16 shell_resolve_exec_path(u16 *name, u16 *out) {
 
     // 1. Exact path / name
     if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
-        str_copy(out, name, 32);
+        str_copy(out, name, 48);
         return 1;
     }
     // 2. Append .PRG in CWD / explicit dir
@@ -699,7 +699,7 @@ u16 shell_resolve_exec_path(u16 *name, u16 *out) {
             return 1;
         }
     }
-    str_copy(out, name, 32);
+    str_copy(out, name, 48);
     return 0;
 }
 
@@ -741,7 +741,7 @@ u16 shell_resolve_script_path(u16 *name, u16 *out) {
     }
 
     if (has_slash != 0) {
-        str_copy(out, name, 32);
+        str_copy(out, name, 48);
         if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
             return 1;
         }
@@ -753,7 +753,7 @@ u16 shell_resolve_script_path(u16 *name, u16 *out) {
         return 1;
     }
     if (vfs_stat(name, &sh_ent) == 0 && (sh_ent.attr & ATTR_DIRECTORY) == 0) {
-        str_copy(out, name, 32);
+        str_copy(out, name, 48);
         return 1;
     }
     if (has_dot == 0) {
@@ -762,12 +762,12 @@ u16 shell_resolve_script_path(u16 *name, u16 *out) {
             return 1;
         }
     }
-    str_copy(out, name, 32);
+    str_copy(out, name, 48);
     return 0;
 }
 
 void shell_cmd_do(u16 *path_arg, u16 arg_off) {
-    u16 sc_path[16];
+    u16 sc_path[24];
     u16 fd = 0xFFFF;
     u16 i  = 0;
     u16 ch = 0;
@@ -809,7 +809,7 @@ void shell_cmd_do(u16 *path_arg, u16 arg_off) {
 void shell_cmd_run(u16 foreground, u16 arg_off) {
     u16 pid  = 0;
     u16 mode = 0;
-    u16 exec_path[16];
+    u16 exec_path[24];
 
     if (getbyte(sh_arg, 0) == 0) {
         if (foreground != 0) {
@@ -1278,7 +1278,7 @@ u16 shell_parse_redir(u16 *src, u16 *out_cmd, u16 max_cmd) {
                 i++;
             }
             j = 0;
-            while (j < 31) {
+            while (j < 47) {
                 ch = getbyte(src, i);
                 if (ch == 0 || ch == 32 || ch == 60 || ch == 62 || ch == 124) {
                     break;
@@ -1310,8 +1310,8 @@ u16 shell_parse_redir(u16 *src, u16 *out_cmd, u16 max_cmd) {
 // Spawn a single pipeline/redirected worker app from stage text `cmd_str` (without leading !/&).
 // Returns allocated PID (>0) on success, or 0 on error (also closes in_fd/out_fd on failure).
 u16 shell_spawn_stage_app(u16 *cmd_str, u16 in_fd, u16 out_fd, u16 con_mode) {
-    u16 prog[16];
-    u16 exec_path[16];
+    u16 prog[24];
+    u16 exec_path[24];
     u16 i       = 0;
     u16 j       = 0;
     u16 ch      = 0;
@@ -1321,7 +1321,7 @@ u16 shell_spawn_stage_app(u16 *cmd_str, u16 in_fd, u16 out_fd, u16 con_mode) {
     while (getbyte(cmd_str, i) == 32) {
         i++;
     }
-    while (j < 31) {
+    while (j < 47) {
         ch = getbyte(cmd_str, i);
         if (ch == 0 || ch == 32) {
             break;
@@ -1481,8 +1481,8 @@ void shell_exec_pipeline(void) {
     u16 pipes[4];
     u16 pids[4];
     u16 tok[16];
-    u16 st_in[16];
-    u16 st_out[16];
+    u16 st_in[24];
+    u16 st_out[24];
     u16 st_app     = 0;
     u16 con_m      = 0;
     u16 s_in       = STDIO_CON;
@@ -1600,14 +1600,14 @@ void shell_exec_pipeline(void) {
         return;
     }
     str_copy(&sh_pipe_stages[0], sh_redir_cmd, PIPE_STAGE_WORDS << 1);
-    str_copy(st_in, sh_redir_in, 32);
+    str_copy(st_in, sh_redir_in, 48);
 
     base = (nstages - 1) * PIPE_STAGE_WORDS;
     if (shell_parse_redir(&sh_pipe_stages[base], sh_redir_cmd, PIPE_STAGE_WORDS << 1) != 0) {
         return;
     }
     str_copy(&sh_pipe_stages[base], sh_redir_cmd, PIPE_STAGE_WORDS << 1);
-    str_copy(st_out, sh_redir_out, 32);
+    str_copy(st_out, sh_redir_out, 48);
     st_app = sh_redir_app;
 
     // Decide if Stage 0 is a built-in (only when no leading !/& was given)

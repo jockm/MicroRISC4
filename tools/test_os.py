@@ -714,7 +714,7 @@ ERET
         )
 
         hello_output = run_app("! HELLO.PRG")
-        assert "Hello from Mr4OS!" in hello_output, f"HELLO.ASM syscall output missing:\n{hello_output}"
+        assert "Hello from Mr OS!" in hello_output, f"HELLO.ASM syscall output missing:\n{hello_output}"
         assert sim.mem[pid1_state] == 0 and sim.mem[pid1_state + 1] == 0
 
         output = run_app("! ASM.PRG BAD.ASM SHOULD.PRG")

@@ -68,6 +68,12 @@ At this point we want to make sure all documentation is up to date, all programs
 
 With Phase 5 we have reached a realistic level of performance, and a more mature operating system.  While no system is ever *done*, it has reached a reasonable level of completeness.  It can stand on it's own, one can do resident development on it, and the like. So what remains is refinement.
 
+### Port to Pano G2
+Ethernet, max cores, etc
+
+### Code Cleanup
+No Magic Numbers! Proper constants everywhere! All os relateded constants in sys.a4.  Function level comments, code level where appropraite. Nice modular functions where possible.
+
 ### Sleep
 We need the ability to put a core to sleep and be woken up by a trap.  This way they don't draw power when sitting idle waiting for a program
 

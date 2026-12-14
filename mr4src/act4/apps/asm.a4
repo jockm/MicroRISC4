@@ -2119,6 +2119,10 @@ void main(void) {
         u16 status = 0;
         asm_args[0] = 0;
         sys_getargs(asm_args, 32);
+        if (sys_arg_is_help(asm_args) != 0) {
+            sys_puts("Usage: asm <source.asm> <output.prg>\r\n  Resident MicroRISC4 two-pass macro assembler.\r\n");
+            sys_exit(0);
+        }
         if (asm_parse_args() == 0) {
             asm_report_error();
             sys_exit(1);

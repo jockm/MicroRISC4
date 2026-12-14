@@ -81,7 +81,10 @@ MicroRISC4 branches and jumps are strictly **register-indirect**. Branch targets
 
 | Directive | Syntax | Description |
 | :--- | :--- | :--- |
-| `.org` | `.org <expr>` | Sets the active word address origin. |
+| `.org` | `.org <expr>` | Sets the active physical word address origin (and exits any `.phase`). |
+| `.phase` | `.phase <expr>` | Assembles labels for runtime `<expr>` while emitting words at the current physical address (used by self-relocating `BootOS` images). |
+| `.dephase` | `.dephase` | Restores label addresses to match the physical output address. |
+| `.resw` | `.resw <count>` | Reserves `<count>` words of uninitialized BSS without emitting words to the binary image. |
 | `.define` | `.define <NAME> <expr>` | Defines a symbolic constant. |
 | `.word` | `.word <v1>, <v2>...` | Emits 16-bit word values at current word boundaries. Aligns to Slot 0 if in Slot 1. |
 | `.byte` | `.byte <v1>, <v2>...` | Emits raw 8-bit bytes into sequential instruction slots. |

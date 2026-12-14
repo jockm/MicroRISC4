@@ -167,6 +167,14 @@ void main(void) {
     u16 ch       = 0;
     u16 idle_cnt = 0;
     u16 dirty    = 0;
+    u16 arg_buf[16];
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: ui_mand\r\n  Interactive IEEE-754 f16 Mandelbrot zoom/pan ThinServer viewer.\r\n");
+        sys_exit(0);
+    }
 
     if (ui_tab_set(TAB_MAND, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Mandelbrot f16") != 0) {
         sys_puts("UI_MAND: ThinServer not connected\r\n");

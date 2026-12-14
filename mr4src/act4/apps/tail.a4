@@ -142,6 +142,10 @@ void main(void) {
     arg_buf[0]  = 0;
     file_buf[0] = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: tail [-n N | -N] [file]\r\n  Print last N lines (default 10, max 32); reads stdin if no file.\r\n");
+        sys_exit(0);
+    }
     out_redir = sys_stdio_is_redir(DUP2_STDOUT);
 
     while (true) {

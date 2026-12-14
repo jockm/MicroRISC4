@@ -41,6 +41,13 @@ void fiber_c(void) {
 }
 
 void main(void) {
+    u16 arg_buf[16];
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: fibers\r\n  Demonstrate cooperative user-space fibers (lib/fiber.a4) on a worker core.\r\n");
+        sys_exit(0);
+    }
     fiber_init();
     if (fiber_spawn(fiber_a) == 0) {
         sys_puts("fibers: spawn A failed\r\n");

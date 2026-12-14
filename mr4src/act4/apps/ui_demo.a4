@@ -90,6 +90,14 @@ void main(void) {
     u16 step     = 1;
     u16 ch       = 0;
     u16 idle_cnt = 0;
+    u16 arg_buf[16];
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: ui_demo\r\n  Interactive ThinServer UI control panel demo (requires ThinServer).\r\n");
+        sys_exit(0);
+    }
 
     if (ui_tab_set(TAB_DEMO, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Control Panel") != 0) {
         sys_puts("UI_DEMO: ThinServer not connected\r\n");

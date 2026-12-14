@@ -1362,6 +1362,10 @@ void main(void) {
     xi_filename[0] = 0;
     xi_arg[0] = 0;
     sys_getargs(xi_arg, 32);
+    if (sys_arg_is_help(xi_arg) != 0) {
+        sys_puts("Usage: xi [file]\r\n  Full-screen ANSI text editor (i=insert, Esc=cmd, :w save, :q quit, u=undo).\r\n");
+        sys_exit(0);
+    }
     xi_copy_filename();
     xi_load();
     xi_cur_line = 0;

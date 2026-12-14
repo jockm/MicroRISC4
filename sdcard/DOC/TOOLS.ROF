@@ -8,6 +8,7 @@ TOOLS(1) - Classic Software Tools Suite (/BIN/)
 All utilities in /BIN/ are pipe-friendly standalone worker programs
 using 512-byte buffered I/O and Shell 2.0 stdin/stdout descriptors.
 Invoke with `! <TOOL> [args]` (foreground) or inside pipelines.
+Every tool responds to `--help` (and `-h`) with usage instructions.
 .sh UTILITIES
 .in 4
 .nf
@@ -38,4 +39,4 @@ ROGUE [seed]                  Procedural rogue-lite dungeon crawler
 .fi
 .sh SEE ALSO
 .in 4
-SHELL(1), MBUILD(1), ROFF(1)
+TUTORIAL(1), SHELL(1), MBUILD(1), ROFF(1)

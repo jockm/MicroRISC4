@@ -225,6 +225,10 @@ void main(void) {
     start_dir[0] = 0;
     name_pat[0]  = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: find [dir] [-name <glob>] [-type f|d]\r\n  Recursively search directories (default '.', case-insensitive * ? globs).\r\n");
+        sys_exit(0);
+    }
     out_redir = sys_stdio_is_redir(DUP2_STDOUT);
 
     while (true) {

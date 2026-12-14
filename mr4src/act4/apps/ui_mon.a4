@@ -128,6 +128,14 @@ void main(void) {
     UiEvent evt;
     u16 ch       = 0;
     u16 tick_cnt = 0;
+    u16 arg_buf[16];
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: ui_mon\r\n  Live multi-core CPU/process/uptime ThinServer monitor.\r\n");
+        sys_exit(0);
+    }
 
     if (ui_tab_set(TAB_MON, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "MR4 Monitor") != 0) {
         sys_puts("UI_MON: ThinServer not connected\r\n");

@@ -233,6 +233,10 @@ void main(void) {
     pat_buf[0] = 0;
     file_buf[0] = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: grep [-i] [-v] [-n] [-c] <pattern> [file]\r\n  -i ignore case  -v invert  -n line numbers  -c count (globs * ?)\r\n");
+        sys_exit(0);
+    }
     out_redir = sys_stdio_is_redir(DUP2_STDOUT);
 
     while (true) {

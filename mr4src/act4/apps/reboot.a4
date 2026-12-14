@@ -7,6 +7,13 @@
 import "sys.a4";
 
 void main(void) {
+    u16 arg_buf[16];
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: reboot\r\n  Stop all worker cores and reboot Mr OS (cold-reloads /MR.OS if BootOS resident).\r\n");
+        sys_exit(0);
+    }
     sys_puts("Dive! Dive! Dive! User requested reboot!\r\n");
     sys_reboot();
     sys_exit(0);

@@ -54,4 +54,4 @@ endwhile
 .fi
 .sh SEE ALSO
 .in 4
-TOOLS(1), MBUILD(1), ROFF(1), ACT4(1), SYS(2)
+TUTORIAL(1), TOOLS(1), MBUILD(1), ROFF(1), ACT4(1), SYS(2)

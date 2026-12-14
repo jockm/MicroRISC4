@@ -336,10 +336,21 @@ python3 tools/act4c.py [options] <input.a4>
 | :--- | :---: | :--- |
 | `-o`, `--output` | `<file.asm>` | Destination assembly output filename. Defaults to the input path with its extension replaced by `.asm`. |
 | `-I`, `-i`, `--include` | `<dir>` | Add directory to recursive `import` search path. Can be specified multiple times. |
+| `-D`, `--define` | `NAME[=VAL]` | Define a compile-time `u16` constant (default `1`) for `import[COND]` and constant expressions. |
 | `--org` | `<addr>` | Starting code origin for application code (default: `0x0200`). |
+| `--reloc-to` | `<addr>` | Emit a self-relocating copy stub at `--org` that copies code/rodata/data to runtime `<addr>` via `.phase` (with resident `"BOOT"` magic at `<addr>+3`). |
 | `--nopreamble` | *(none)* | Suppresses emission of the vector dispatch table at `0x0100` and `START_PROGRAM`. |
-| `--hw-math` | *(none)* | Lower supported multiplication, division, modulo, and shift operations to the optional hardware math accelerator, with a startup capability guard. |
-| `--hw-fpu` | *(none)* | Lower `f16` arithmetic, comparisons, and intrinsics to the optional hardware IEEE-754 binary16 FPU (`0x0030–0x0034`), with a startup `CPU_CAPS.b4` capability guard. |
+| `-O0`, `--no-opt` | *(none)* | Disable optimizing backend (register tracking, value numbering, adjacent-BSS `R0` deltas). |
+| `--hw-math` | *(none)* | Lower `*`, `/`, `%`, and shifts to the optional hardware math accelerator (`0x0010–0x0016`) with `CPU_CAPS.b3` guard. |
+| `--hw-fpu` | *(none)* | Lower `f16` arithmetic, comparisons, and intrinsics to the optional hardware IEEE-754 binary16 FPU (`0x0030–0x0034`) with `CPU_CAPS.b4` guard. |
+| `--hw-fp4` | *(none)* | Lower `fp4`/`fp4x4` arithmetic, fused dot products, and intrinsics to the optional OCP MXFP4 accelerator (`0x0038–0x003C`) with `CPU_CAPS.b11` guard. |
+| `--size-report` | *(none)* | Print whole-program DCE pruning statistics, `M4R_LIB` sections, per-function word counts, and `ASP = 0xFAFF` headroom to `stderr`. |
+
+### Phase 5 Language & Standard Library Additions (Host + Resident `ACT4C.PRG` Parity)
+- **Whole-Program DCE & Selective Library Linking:** Unreachable functions, globals, strings, and unused `M4R_LIB.asm` / `M4R_SYS.asm` sections are pruned automatically.
+- **Modular Standard Library (`/LIB/`):** `std_str.a4`, `std_fmt.a4` (including `OutBuf` and `fmt_f16`), `std_algo.a4` (`sort_u16`, `bsearch_u16`, `crc16`, `rng_*`), `std_mem.a4` (`Arena` bump/mark/restore allocator), plus `fp4.a4`/`fp4_soft.a4`, `vec.a4`/`vec_soft.a4`, `mat.a4`/`mat_soft.a4`, `ui.a4`, and `net.a4`.
+- **Ergonomics (Track V.3):** `for (init; cond; step) { ... }`, non-fallthrough `switch (expr) { case K1, K2: ... default: ... }` (explicit fallthrough via `continue;`, early exit via `break;`), `enum [Name] { A, B = 5, };`, `type Alias = Target;`, and zero-BSS ROM `const T LUT[N] = { ... };` arrays.
+- **Conditional Compilation (Track V.4):** `import[COND] "file.a4";` and `import[!COND] "file.a4";` evaluated against `-D NAME[=VAL]` definitions, earlier `const` declarations, or numeric literals.
 
 ### Build Pipeline Example
 ```bash
@@ -347,8 +358,8 @@ python3 tools/act4c.py [options] <input.a4>
 python3 tools/act4c.py -I lib mr4src/act4/monitor.a4 -o build/monitor.asm
 
 # 2. Assemble to Verilog Hex Image and Listing
-python3 tools/mr4asm.py lib/common.inc lib/M4R_LIB.asm build/monitor.asm --hex -o system_image.hex -l build/monitor.lst
+python3 tools/mr4asm.py -I lib build/monitor.asm --hex -o system_image.hex -l build/monitor.lst
 
 # 3. Simulate and Test
-python3 tools/mr4sim.py system_image.hex --trapbase 0x0100
+python3 tools/mr4sim.py system_image.hex --startaddr 0x0100
 ```

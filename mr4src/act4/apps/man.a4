@@ -125,6 +125,10 @@ void main(void) {
     arg_buf[0]   = 0;
     topic_buf[0] = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: man [-N] [topic]\r\n  Browse /DOC/*.ROF manuals (no args lists topics; -N rows/page; try: ! MAN TUTORIAL).\r\n");
+        sys_exit(0);
+    }
 
     while (true) {
         tlen = next_tok(arg_buf, &pos, tok_buf, 32);

@@ -28,8 +28,8 @@ both local FAT32 SD (/) and remote ThinServer v1 (/NET).
 .sh CLASS B/C - VFS, PROCESS, UI & NET SYSCALLS (0x10..0x28)
 .in 4
 .nf
-sys_puts, sys_spawn, sys_ps, sys_getargs, sys_getcwd
-sys_open, sys_read, sys_write, sys_opendir, sys_readdir
+sys_puts, sys_spawn, sys_ps, sys_getargs, sys_arg_is_help, sys_getcwd
+sys_open, sys_read, sys_write, sys_opendir, sys_readdir (19w, 31-char)
 sys_stat, sys_unlink, sys_mkdir, sys_rmdir, sys_chdir, sys_rename
 sys_time, sys_ui_send, sys_ui_recv (see lib/ui.a4)
 net_open, net_tcp_open, net_udp_open, net_read, net_write,
@@ -37,4 +37,4 @@ net_write_all, net_puts, net_read_wait (see lib/net.a4)
 .fi
 .sh SEE ALSO
 .in 4
-ACT4(1), SHELL(1), TOOLS(1)
+TUTORIAL(1), ACT4(1), SHELL(1), TOOLS(1)

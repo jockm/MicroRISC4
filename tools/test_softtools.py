@@ -598,6 +598,61 @@ def test_u3_games() -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test W.4: Universal --help/-h Usage Across All 26 /BIN Apps, Shell & TUTORIAL
+# ------------------------------------------------------------------------------
+def test_w4_help_and_tutorial(sd_img: Path) -> None:
+    kernel = OS_BUILD / "os_main.bin"
+    assert kernel.exists() and sd_img.exists()
+
+    all_apps = [
+        "LS", "PS", "CAT", "XI", "FIBERS", "MUL", "ASM", "ACT4C", "ACT4CSH",
+        "UI_DEMO", "UI_MON", "UI_MAND", "WC", "GREP", "TAIL", "MORE", "DIFF",
+        "FIND", "REBOOT", "MBUILD", "ROFF", "MAN", "G2048", "CHECKERS",
+        "ROGUE", "FETCH",
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        h = ThinServerSimHarness(kernel, Path(td), sd_image=sd_img, workers=3)
+        try:
+            h.step_until("mr4:/WORK> ", max_steps=16_000_000)
+
+            # 1. Shell built-in help and <builtin> --help / -h
+            out_h = h.run_cmd("help", expect_prompt="mr4:/WORK> ")
+            assert "Mr OS Shell:" in out_h and "! MAN TUTORIAL" in out_h, f"Unexpected help:\n{out_h}"
+            out_b = h.run_cmd("ls --help", expect_prompt="mr4:/WORK> ")
+            assert "Mr OS Shell:" in out_b, f"ls --help failed:\n{out_b}"
+            out_b2 = h.run_cmd("ps -h", expect_prompt="mr4:/WORK> ")
+            assert "Mr OS Shell:" in out_b2, f"ps -h failed:\n{out_b2}"
+
+            # 2. Every single /BIN/*.PRG responds cleanly to --help / -h with Usage:
+            for idx, app in enumerate(all_apps):
+                flag = "--help" if (idx % 2 == 0) else "-h"
+                steps = 30_000_000 if app in ("ACT4C", "ACT4CSH", "ASM", "MUL") else 12_000_000
+                out = h.run_cmd(f"! {app} {flag}", expect_prompt="mr4:/WORK> ", max_steps=steps)
+                assert "Usage:" in out, f"{app} {flag} missing Usage: output:\n{out}"
+                # Ensure REBOOT --help did not actually reboot the OS!
+                if app == "REBOOT":
+                    assert "Rebooting system" not in out, f"REBOOT {flag} triggered reboot!\n{out}"
+
+            # 3. ! MAN lists TUTORIAL and interactive ! MAN -12 TUTORIAL renders cleanly
+            out_idx = h.run_cmd("! MAN", expect_prompt="mr4:/WORK> ", max_steps=12_000_000)
+            assert "TUTORIAL" in out_idx, f"MAN index missing TUTORIAL:\n{out_idx}"
+            h.clear_output()
+            h.send_keys("! MAN -12 TUTORIAL\r")
+            tut_p1 = h.step_until("--More--", max_steps=16_000_000)
+            assert "TUTORIAL(1)" in tut_p1 and "WELCOME TO MR OS" in tut_p1, (
+                f"MAN TUTORIAL page 1 failed:\n{tut_p1}"
+            )
+            h.clear_output()
+            h.send_keys("q")
+            h.step_until("mr4:/WORK> ", max_steps=12_000_000)
+
+            assert_no_pipe_leaks(h)
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MR4OS Track U Software Tools regression suite")
     ap.add_argument(
@@ -621,6 +676,7 @@ def main() -> int:
         ("u2_roff_and_man", test_u2_roff_and_man),
         ("u2_mbuild_incremental", lambda: test_u2_mbuild_incremental(sd_img)),
         ("u3_games", test_u3_games),
+        ("w4_help_and_tutorial", lambda: test_w4_help_and_tutorial(sd_img)),
     ]
     if args.filter:
         tests = [(n, fn) for (n, fn) in tests if args.filter in n]

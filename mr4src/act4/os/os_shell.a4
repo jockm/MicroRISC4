@@ -1113,8 +1113,11 @@ void shell_exec_simple(void) {
         return;
     }
 
-    if (str_eq(sh_cmd, "help") == 1) {
-        uart_puts("Cmds: ps !/&/run do/@ fg bg kill pwd cd ls[-l] mkdir rmdir cat stat write/append cp/mv rm df date time console thinsrv set/unset expr [] if/else/endif while/endwhile echo clear\r\n");
+    if (str_eq(sh_cmd, "help") == 1 ||
+        ((str_eq(sh_arg, "--help") == 1 || str_eq(sh_arg, "-h") == 1) &&
+         str_eq(sh_cmd, "echo") == 0 && str_eq(sh_cmd, "[") == 0)) {
+        uart_puts("Mr OS Shell: ps !/&/run do/@ fg bg kill pwd cd ls[-l] mkdir rmdir cat stat write/append cp/mv rm df date time console thinsrv set/unset expr [] if/else/endif while/endwhile echo clear\r\n");
+        uart_puts("Pipes/Redir: < in > out >> app | ! cmd1 | cmd2   Docs: ! MAN TUTORIAL  (or ! APP --help)\r\n");
     } else if (str_eq(sh_cmd, "do") == 1) {
         shell_cmd_do(sh_arg, sh_rest_idx);
     } else if (str_eq(sh_cmd, "ps") == 1) {

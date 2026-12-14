@@ -809,3 +809,35 @@ void sys_reboot(void) {
         TRAP    R0, 0x0C
     }
 }
+
+// Returns 1 if command-line arg string begins with "-h" or "--help" (after optional spaces)
+u16 sys_arg_is_help(u16 *arg) {
+    u16 i  = 0;
+    u16 ch = 0;
+    while (getbyte(arg, i) == 32) {
+        i++;
+    }
+    if (getbyte(arg, i) != 45) {            // '-'
+        return 0;
+    }
+    ch = getbyte(arg, i + 1);
+    if (ch == 104 || ch == 72) {            // -h / -H
+        ch = getbyte(arg, i + 2);
+        if (ch == 0 || ch == 32) {
+            return 1;
+        }
+        return 0;
+    }
+    // Check "--help"
+    if (ch == 45 &&
+        getbyte(arg, i + 2) == 104 &&
+        getbyte(arg, i + 3) == 101 &&
+        getbyte(arg, i + 4) == 108 &&
+        getbyte(arg, i + 5) == 112) {
+        ch = getbyte(arg, i + 6);
+        if (ch == 0 || ch == 32) {
+            return 1;
+        }
+    }
+    return 0;
+}

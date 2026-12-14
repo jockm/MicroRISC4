@@ -1,0 +1,121 @@
+.\" Mr OS Manual: TUTORIAL
+.bo 1
+.ce 1
+TUTORIAL(1) - Mr OS Hands-On Getting Started Tutorial
+.sp 1
+.sh WELCOME TO MR OS
+.in 4
+Mr OS (MR4OS) is a multi-core operating system running on the
+MicroRISC4 16-bit architecture. Core 0 runs the kernel, filesystem,
+and Shell 2.0 while worker cores 1..N execute standalone /BIN/*.PRG
+applications concurrently over the hardware Ring/Mesh NoC.
+.sp 1
+Every utility in /BIN/ supports `--help` (and `-h`), and every shell
+built-in accepts `<cmd> --help` or `help`.
+.sh LESSON 1: SHELL BASICS & LONG FILENAMES
+.in 4
+At the `mr4:/WORK> ` prompt, explore the system and hardware cores:
+.sp 1
+.nf
+help                           List all shell built-ins
+ps                             Show Core 0 + available worker cores
+pwd                            Print current working directory
+ls -l                          Long directory listing with sizes
+! MAN                          List all manuals in /DOC/
+! LS --help                    Show usage for any /BIN/ tool
+.fi
+.sp 1
+Mr OS supports 31-character long filenames on both FAT32 SD cards and
+ThinServer mounts (with automatic 8.3 aliases on FAT32):
+.sp 1
+.nf
+write notes_project_v2.txt Hello Mr OS!
+cat notes_project_v2.txt
+stat notes_project_v2.txt
+rm notes_project_v2.txt
+.fi
+.sh LESSON 2: REDIRECTION, PIPELINES & SCRIPTS
+.in 4
+Redirect stdout (`>` / `>>`) or stdin (`<`) on both built-ins and
+worker apps, and stream live multi-core pipelines with `!` (foreground)
+or `&` (background):
+.sp 1
+.nf
+ls /BIN > bins.txt
+! CAT bins.txt | GREP .PRG | WC -l
+! FIND /DOC -name *.ROF | MORE
+.fi
+.sp 1
+Write reusable `.DO` scripts (or interactive blocks) with variables,
+`expr`, `[ ... ]`, `if/else/endif`, and `while/endwhile`:
+.sp 1
+.nf
+set N = 1
+while [ $N -le 3 ]
+  echo Step $N
+  set N = $N + 1
+endwhile
+.fi
+.sh LESSON 3: EDIT, COMPILE & BUILD WITH XI, ACT4C & MBUILD
+.in 4
+Mr OS is fully self-hosting! Create a program with the full-screen
+ANSI editor `! XI` (press `i` to insert, `Esc` then `:wq` to save):
+.sp 1
+.nf
+! XI HI.A4
+.fi
+.sp 1
+Enter a small ACT4 program using the zero-bloat standard library:
+.sp 1
+.nf
+import "sys.a4";
+import "std_fmt.a4";
+void main(void) {
+    sys_puts("Hello from native Mr OS!\r\n");
+    sys_exit(0);
+}
+.fi
+.sp 1
+Compile, assemble, and run it right on the board:
+.sp 1
+.nf
+! ACT4C HI.A4 HI.ASM
+! ASM HI.ASM HI.PRG
+! ./HI.PRG
+.fi
+.sp 1
+For multi-file projects, create an `MBUILD.MK` recipe and run
+`! MBUILD` (incremental content-hashed builds; `! MBUILD clean` to
+reset). See `! MAN MBUILD` and `! MAN ACT4` for `for`, `switch`
+(non-fallthrough, `continue;` to fall through), `enum`, ROM `const`
+arrays, and `import[COND]` conditional compilation (`-D NAME=VAL`).
+.sh LESSON 4: BOOTOS, THINSERVER, NETWORKING & GAMES
+.in 4
+Stage-1 `BootOS` loads `/MR.OS` from SD Card or ThinServer on power-up
+(press any key during countdown for the interactive boot menu). On
+Colorlight 5A-75B (`cl5-sdram-8core`), overwriting `/MR.OS` on
+ThinServer and running `! REBOOT` cold-reloads the new kernel live.
+.sp 1
+When connected to ThinServer (automatically on Colorlight, or via
+`thinsrv connect` on ULX3S at `/NET`):
+.sp 1
+.nf
+date                           Synced wall-clock time
+time ! WC /DOC/TUTORIAL.ROF    Time any command or worker app
+console remote                 Switch terminal to ThinServer console
+! UI_DEMO                      Interactive ThinServer GUI widgets
+! UI_MON                       Live multi-core CPU activity monitor
+! UI_MAND                      f16 Mandelbrot zoom/pan explorer
+! FETCH example.com 80 /       HTTP/TCP/UDP client via net proxy
+.fi
+.sp 1
+Take a break with three built-in ANSI terminal games:
+.sp 1
+.nf
+! G2048                        4x4 sliding tile puzzle
+! CHECKERS                     8x8 Checkers vs Alpha-Beta AI
+! ROGUE                        Procedural dungeon crawler
+.fi
+.sh SEE ALSO
+.in 4
+SHELL(1), TOOLS(1), MBUILD(1), ROFF(1), ACT4(1), SYS(2)

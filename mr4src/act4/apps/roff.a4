@@ -42,6 +42,10 @@ void main(void) {
     arg_buf[0]  = 0;
     file_buf[0] = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: roff [-w N] [-n] [file]\r\n  Format runoff markup (-w line width, -n plain text; reads stdin if no file).\r\n");
+        sys_exit(0);
+    }
     rf_init(0, 22);
 
     while (true) {

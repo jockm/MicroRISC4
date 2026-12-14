@@ -9,6 +9,14 @@ ProcEntry proc_ent;
 
 void main(void) {
     u16 pid = 0;
+    u16 arg_buf[16];
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: ps\r\n  List active processes and worker cores.\r\n");
+        sys_exit(0);
+    }
 
     sys_puts("PID  STATE  NAME\r\n");
     while (sys_ps(pid, &proc_ent) == 0) {

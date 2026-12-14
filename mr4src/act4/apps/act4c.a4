@@ -5981,6 +5981,10 @@ void main(void) {
     if (_sys_r2 >= ACT4C_ARG_WORDS) {
         act4c_fail("command arguments exceed the OS buffer");
     }
+    if (sys_arg_is_help(act4c_args) != 0) {
+        sys_puts("Usage: act4c [-D NAME[=VAL]] <source.a4> <output.asm>\r\n  Resident ACT4 compiler with DCE, stdlib imports, and import[COND].\r\n");
+        sys_exit(0);
+    }
     if (act4c_parse_args() == 0) {
         if (act4c_arg_error == ACT4C_ARG_ERR_PATH_LEN) {
             act4c_fail("path is too long (maximum 63 bytes)");

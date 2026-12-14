@@ -223,26 +223,34 @@ Fibers are **purely an in-process library** — there are no OS shell commands f
 
 ### 3.1 Building, Booting, and Simulating
 
+> **New to Mr OS?** See the step-by-step hands-on [Mr OS Getting Started Tutorial](MrOS_Tutorial.md) (also available in-OS via `! MAN TUTORIAL`).
+
 From the repository root:
 
 ```bash
-# Build Core 0 kernel, worker_stub, and userland apps (LS, PS, CAT, XI, FIBERS, MUL)
+# Build Core 0 kernels (os_main, os_main_thin), BootOS, worker_stub, and all 26 /BIN/*.PRG apps
 make os-build
 
-# Pack apps and README.TXT into a 16 MB FAT32 SD image (/tmp/mr4_sd.img)
+# Pack /MR.OS, /BIN/*.PRG, /LIB/*.A4, /DOC/*.ROF, and /WORK into a 16 MB FAT32 SD image (/tmp/mr4_sd.img)
 make sd-img
 
-# Boot Core 0 + 3 worker cores interactively in mr4sim.py
+# Boot Core 0 + 3 worker cores directly in mr4sim.py (or via Stage-1 BootOS loading /MR.OS)
 make sim-os
+make sim-bootos
 
-# Run the full 15-suite OS, compiler, FAT32, and multi-core regression suite
-make os-test
+# Build FPGA bitstreams:
+make ulx3s-mr4os              # ULX3S-85F 4-core direct boot (64K BRAM)
+make ulx3s-mr4os-bootos       # ULX3S-85F 4-core BootOS (8K BRAM, loads /MR.OS from SD or ThinServer)
+make cl5-sdram-8core          # Colorlight 5A-75B 8-core SDRAM + 2K BRAM BootOS-Thin (72 MHz)
+
+# Run OS & Phase 5/5b regression suites
+make test-os test-thinsrv test-shell2 test-softtools test-lfn test-bootos
 ```
 
-On boot, Core 0 initializes the process table, mounts the SD card, changes to `/WORK` when present, and displays the current directory in the prompt:
+On boot, Core 0 initializes the process table, mounts FAT32 (or ThinServer on Colorlight), changes to `/WORK` when present, executes `/BIN/BOOT.DO` if present, and displays the current directory in the prompt:
 
 ```text
-MicroRISC4 OS v0.1 (Core 0)
+MicroRISC4 OS v0.2 (Core 0)
 FAT32 mounted OK
 mr4:/WORK>
 ```
@@ -327,34 +335,33 @@ mr4:/WORK>
 - Pressing **`Ctrl-Z`** while a foreground app is active detaches it cleanly to the background without terminating it.
 - Pressing **`Ctrl-C`** while a foreground app is active terminates it immediately via Mailbox Trap 14 and reclaims its worker core and open file descriptors.
 
-### 3.7 Built-In Shell Commands
+### 3.7 Built-In Shell Commands (Shell 2.0)
+
+Every built-in (except `echo`/`[`) accepts `--help` / `-h`, and every `/BIN/*.PRG` utility accepts `--help` / `-h`. Filenames up to **31 characters** are supported across both FAT32 (VFAT LFN + `~N` 8.3 aliases) and ThinServer mounts.
 
 | Command | Syntax | Description |
 | :--- | :--- | :--- |
-| `help` | `help` | Print the built-in command summary |
+| `help` | `help` / `<cmd> --help` | Print the built-in command summary and redirection/pipeline hint |
 | `ps` | `ps` | List all core slots (`PID`, `STATE`, `NAME`, plus `[FG]` / `[OUT]` badges) |
-| `!` | `! <file> [args]` / `!<file> [args]` | Launch `.PRG` executable on a worker core in the **foreground** (PATH-resolved) |
-| `run` / `&` | `run <file> [args]` / `&<file> [args]` | Launch `.PRG` executable on a worker core in the **background** (muted output, PATH-resolved) |
-| `do` / `@` | `do <file>` / `@<file>` | Run sequential commands silently from a script file (full path or `/BIN/<name>.DO`) |
-| `fg` | `fg <pid>` | Attach running worker `pid` to foreground (exclusive output + keyboard input) |
-| `fg --fgoutput` | `fg --fgoutput <pid>` | Enable UART output for `pid` without taking shell keyboard input or muting other cores |
-| `bg` | `bg <pid>` | Mute UART output for `pid` (and release foreground input if attached) |
-| `kill` | `kill <pid>` | Terminate worker `pid` via Trap 14, close its FDs, and free its core |
-| `pwd` | `pwd` | Print Core 0's current working directory path |
-| `cd` | `cd [dir]` | Change Core 0's CWD (absolute, relative, `.`, `..`; no arg returns to `/`) |
-| `ls` | `ls [dir]` | List directory entries (`<DIR>` tag + 8.3 filenames) |
-| `mkdir` | `mkdir <dir>` | Create a new subdirectory (supports nested paths) |
-| `rmdir` | `rmdir <dir>` | Remove an empty subdirectory (fails if non-empty or in use as any core's CWD) |
-| `cat` | `cat <file>` | Stream file contents to UART (normalizing `\n` to `\r\n`) |
-| `stat` | `stat <path>` | Show entry name, byte size, FAT32 attribute hex, and starting cluster |
-| `write` | `write <file> <text>` | Create or overwrite `<file>` with `<text>` followed by `\n` (up to 62 chars) |
-| `append` | `append <file> <text>` | Append `<text>\n` to `<file>` (creating it if it does not exist) |
-| `cp` | `cp <src> <dst>` | Copy file `<src>` to `<dst>` across directories or cluster chains |
-| `mv` | `mv <src> <dst>` | Rename or move file/directory `<src>` to `<dst>` (updates `..` on dir move) |
-| `rm` | `rm <file>` | Delete a file and free its FAT32 cluster chain (rejects directories) |
-| `df` | `df` | Scan the FAT table and print used/free/total clusters and free KB |
-| `echo` | `echo <text>` | Print `<text>` to UART |
-| `clear` | `clear` | Clear terminal screen and home cursor (`ESC[2J ESC[H`) |
+| `!` | `! <cmd> [\| <cmd2> ...]` | Launch foreground `.PRG` or multi-stage pipeline (final stage prints to console) |
+| `run` / `&` | `& <cmd> [\| <cmd2> ...]` | Launch background `.PRG` or pipeline (console muted; `<`/`>`/`>>` supported) |
+| `do` / `@` | `do <file.do> [args]` / `@<file>` | Execute `.DO` script with `$1..$9`, variables, `if`/`else`/`endif`, `while`/`endwhile` |
+| `fg` / `bg` | `fg [--fgoutput] <pid>` / `bg <pid>` | Attach worker to foreground, enable background output, or mute output |
+| `kill` | `kill <pid>` | Terminate worker `pid` via Trap 14, close its FDs/pipes/sockets, and free its core |
+| `pwd` / `cd` | `pwd` / `cd [dir]` | Print or change Core 0's working directory (supports `/NET` when ThinServer connected) |
+| `ls` | `ls [-l] [dir]` | List directory entries (`-l` shows types, byte sizes, and ThinServer `mtime`) |
+| `mkdir` / `rmdir` | `mkdir <dir>` / `rmdir <dir>` | Create or remove empty subdirectories (up to 31-char names) |
+| `cat` / `stat` | `cat <file>` / `stat <path>` | Print file contents or show entry metadata |
+| `write` / `append` | `write\|append <file> <text>` | Create/overwrite or append `<text>\n` to `<file>` |
+| `cp` / `mv` / `rm` | `cp\|mv <src> <dst>` / `rm <file>` | Copy (including across `/` and `/NET`), rename/move, or delete files |
+| `df` | `df` | Print filesystem cluster/space usage |
+| `date` / `time` | `date` / `time <cmd>` | Display synced wall-clock time or time any built-in / foreground `!APP` |
+| `thinsrv` | `thinsrv [connect\|ping\|status]` | Connect, ping, or inspect single-UART ThinServer v1 mount (`/NET` or `/`) |
+| `console` | `console [local\|remote\|status]` | Switch shell I/O between local UART and ThinServer remote console (`Ctrl-\` detaches) |
+| `set` / `unset` | `set [K=V \| K = A OP B]` / `unset K` | Manage shell variables (`$K`, `${K}`, `$?`) and 16-bit integer arithmetic |
+| `expr` / `[ ... ]` | `expr <A OP B>` / `[ <cond> ]` | Evaluate signed 16-bit expressions and file/string/integer conditions (`-e/-f/-d/-z/-n`, `-eq..-ge`) |
+| `if` / `while` | `if ... else ... endif` / `while ... endwhile` | Structured control flow in `.DO` scripts and interactive blocks (`break`/`continue`) |
+| `echo` / `clear` | `echo <text>` / `clear` | Print expanded text or clear ANSI terminal screen |
 
 ### 3.8 Worker Crash & Fault Diagnostics
 
@@ -439,38 +446,52 @@ names limited to 23 bytes).
 Blocks may nest 16 levels; loops may nest 8 levels.
 User-defined procedures and nested command substitution are not implemented.
 
-### 4.2 Kernel Syscall Table (`0x01`–`0x25`)
+### 4.2 Kernel Syscall Table (`0x01`–`0x28`)
 
 | ID | Name | Class | Input Regs (`TRAP R0, id`) | Return Regs | Description |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| `0x01` | `SYS_EXIT` | A | `R1=exit_code` | *(does not return)* | Terminate process, reclaim FDs/core; `0xFF00..0xFF0F` reserved for faults |
-| `0x02` | `SYS_PUTC` | A | `R1=ch` | `R1=ERR_OK, R2=0` | Write single ASCII byte to UART (muted if `proc_con_out[pid] == 0`) |
-| `0x03` | `SYS_GETC` | A | — | `R1=ERR_OK/ERR_EMPTY, R2=ch` | Non-blocking UART key pop (only succeeds when `pid == fg_pid`) |
+| `0x01` | `SYS_EXIT` | A | `R1=exit_code` | *(does not return)* | Terminate process, reclaim FDs/pipes/sockets/core; `0xFF00..0xFF0F` reserved for faults |
+| `0x02` | `SYS_PUTC` | A | `R1=ch` | `R1=ERR_OK/ERR_BUSY, R2=0` | Write single byte to stdout (console, redirected file, or ring-buffer pipe) |
+| `0x03` | `SYS_GETC` | A | `R1=0(stdin)\|1(tty)` | `R1=ERR_OK/ERR_EMPTY/ERR_EOF, R2=ch` | Read from redirected stdin/pipe (`R1=0`) or direct `/dev/tty` keyboard (`R1=1`) |
 | `0x04` | `SYS_KILL` | A | `R1=target_pid` | `R1=0/1/2, R2=0` | Send Trap 14 kill to `target_pid` (`1`=invalid PID, `2`=not running) |
-| `0x05` | `SYS_CLOSE` | A | `R1=fd` | `R1=ERR_OK, R2=0` | Close open file or directory descriptor `fd` |
-| `0x10` | `SYS_WRITE_CON` | B | `R1=str, R2=wlen, R3=0` | `R1=ERR_OK, R2=wlen` | Write NUL-terminated packed string to UART (muted if background) |
-| `0x11` | `SYS_SPAWN` | B | `R1=cmd, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=child_pid` | Spawn `"PATH [ARGS]"` on a free worker; inherits CWD & `proc_con_out` |
+| `0x05` | `SYS_CLOSE` | A | `R1=fd` | `R1=ERR_OK, R2=0` | Close open file, directory, or pipe descriptor `fd` |
+| `0x06` | `SYS_UPTIME` | A | — | `R1=ERR_OK, R2=secs` | Return monotonic kernel uptime in seconds |
+| `0x07` | `SYS_SLEEP_MS` | A | `R1=ms` | `R1=ERR_OK, R2=0` | Cooperative sleep for `ms` milliseconds |
+| `0x08` | `SYS_CON_MODE` | A | `R1=0\|1\|0xFFFF` | `R1=ERR_OK/ERR_IO, R2=mode` | Query (`0xFFFF`) or switch local (`0`) / ThinServer remote (`1`) console |
+| `0x09` | `SYS_UI_POLL` | A | — | `R1=ERR_OK, R2=count` | Return number of queued async ThinServer UI events |
+| `0x0A` | `SYS_DUP2` | A | `R1=fd\|0xFFFE, R2=slot` | `R1=ERR_OK, R2=redir` | Redirect stdin/stdout/spawn-stdio (`0..3`) or query `isatty` (`R1=0xFFFE`) |
+| `0x0B` | `SYS_PIPE` | A | — | `R1=ERR_OK/ERR_IO, R2=(wr<<8)\|rd` | Allocate a bounded 64-byte kernel ring-buffer pipe |
+| `0x0C` | `SYS_REBOOT` | A | — | *(does not return)* | Kill all workers, close ThinServer session, and reboot (`0xEE00` BootOS if resident, else `0x0100`) |
+| `0x0D` | `SYS_NET_CLOSE` | A | `R1=sock` | `R1=ERR_OK/ERR_IO, R2=status` | Close ThinServer network proxy socket (`0..3`) |
+| `0x10` | `SYS_WRITE_CON` | B | `R1=str, R2=wlen, R3=0` | `R1=ERR_OK/ERR_BUSY, R2=wlen` | Write NUL-terminated packed string to stdout (honors pipes/redirection) |
+| `0x11` | `SYS_SPAWN` | B | `R1=cmd, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=child_pid` | Spawn `"PATH [ARGS]"` on a free worker; inherits CWD & stdio |
 | `0x12` | `SYS_OPEN` | B | `R1=path, R2=wlen, R3=mode` | `R1=ERR_OK/ERR_IO, R2=fd` | Open file (`mode`: `0=O_RDONLY`, `1=O_WRONLY`, `2=O_APPEND`) |
 | `0x13` | `SYS_WRITE` | B | `R1=buf, R2=wlen, R3=(blen<<4)\|fd` | `R1=ERR_OK/ERR_IO, R2=bytes_written` | Write up to 128 bytes (`64` words) per call to open writable `fd` |
 | `0x14` | `SYS_OPENDIR` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=dir_fd` | Open directory for iteration via `SYS_READDIR` |
-| `0x15` | `SYS_UNLINK` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Delete file and free its cluster chain |
+| `0x15` | `SYS_UNLINK` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Delete file and free its cluster chain (incl. VFAT LFN entries) |
 | `0x16` | `SYS_MKDIR` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Create subdirectory |
 | `0x17` | `SYS_RMDIR` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Remove empty subdirectory (not in use as any core's CWD) |
 | `0x18` | `SYS_CHDIR` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Change calling worker's private CWD |
 | `0x19` | `SYS_RENAME` | B | `R1="SRC DST", R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=detail` | Rename or move file/directory (`"SRC DST"` space-separated pair) |
 | `0x1A` | `SYS_STAT_PATH` | B | `R1=path, R2=wlen, R3=0` | `R1=ERR_OK/ERR_IO, R2=size_lo` | Populate caller's per-core `stat_cache[pid]` (step 1 of `sys_stat`) |
+| `0x1B` | `SYS_UI_SEND` | B | `R1=pkt, R2=wlen, R3=mtype` | `R1=ERR_OK/ERR_IO, R2=status` | Send ThinServer v1 UI display-list/tab/element packet (`lib/ui.a4`) |
+| `0x1C` | `SYS_NET_OPEN` | B | `R1=host, R2=wlen, R3=(proto<<12)\|port` | `R1=ERR_OK/ERR_IO, R2=sock` | Open ThinServer proxy TCP (`1`) or UDP (`2`) socket (`lib/net.a4`) |
+| `0x1D` | `SYS_NET_WRITE` | B | `R1=buf, R2=wlen, R3=(blen<<4)\|sock` | `R1=ERR_OK/ERR_IO, R2=bytes_written` | Write up to 128 bytes to open ThinServer proxy socket |
 | `0x20` | `SYS_READ` | C | `R1=dst, R2=max_w, R3=fd` | `R1=ERR_OK/ERR_EOF, R2=words_read` | Read up to `min(max_w, 64)` words (128 bytes) from `fd` |
-| `0x21` | `SYS_READDIR` | C | `R1=ent, R2=11, R3=dir_fd` | `R1=ERR_OK/ERR_EOF, R2=11` | Read next 11-word `DirEntry` from `dir_fd` |
+| `0x21` | `SYS_READDIR` | C | `R1=ent, R2=19, R3=dir_fd` | `R1=ERR_OK/ERR_EOF, R2=19` | Read next 19-word `DirEntry` (31-char LFN) from `dir_fd` |
 | `0x22` | `SYS_PS` | C | `R1=proc, R2=10, R3=pid_idx` | `R1=ERR_OK/ERR_EOF, R2=10` | Read 10-word `ProcEntry` for core slot `pid_idx` |
-| `0x23` | `SYS_GETARGS` | C | `R1=dst, R2=max_w, R3=0` | `R1=ERR_OK/ERR_IO, R2=words_read` | Copy calling process's NUL-terminated command-line args (max 32 words) |
-| `0x24` | `SYS_STAT_GET` | C | `R1=ent, R2=11, R3=0` | `R1=ERR_OK/ERR_IO, R2=11` | Fetch cached 11-word `DirEntry` from `SYS_STAT_PATH` (step 2 of `sys_stat`) |
+| `0x23` | `SYS_GETARGS` | C | `R1=dst, R2=max_w, R3=0` | `R1=ERR_OK/ERR_IO, R2=words_read` | Copy calling process's NUL-terminated command-line args (max 24 words) |
+| `0x24` | `SYS_STAT_GET` | C | `R1=ent, R2=19, R3=0` | `R1=ERR_OK/ERR_IO, R2=19` | Fetch cached 19-word `DirEntry` from `SYS_STAT_PATH` (step 2 of `sys_stat`) |
 | `0x25` | `SYS_GETCWD` | C | `R1=dst, R2=max_w, R3=0` | `R1=ERR_OK/ERR_IO, R2=words_read` | Reconstruct and copy caller's canonical absolute CWD string |
+| `0x26` | `SYS_TIME` | C | `R1=SysTime, R2=6, R3=0` | `R1=ERR_OK/ERR_IO, R2=6` | Fetch synced wall-clock `SysTime` (UTC seconds, TZ offset, DST) |
+| `0x27` | `SYS_UI_RECV` | C | `R1=UiEvent, R2=16, R3=0` | `R1=ERR_OK/ERR_EMPTY, R2=16` | Pop next queued ThinServer UI event (`lib/ui.a4`) |
+| `0x28` | `SYS_NET_READ` | C | `R1=dst, R2=max_b, R3=sock` | `R1=ERR_OK/ERR_EOF/ERR_IO, R2=nbytes` | Non-blocking read from ThinServer proxy socket (`0` bytes on `WouldBlock`) |
 
 ---
 
 ### 4.3 `lib/sys.a4` — System Call Client Library
 
-Include at the top of every userland application:
+Include at the top of every userland application (plus `lib/ui.a4` for ThinServer UI, `lib/net.a4` for networking, and `lib/std_*.a4` for strings/formatting/algorithms/arenas):
 
 ```c
 import "sys.a4";
@@ -483,11 +504,11 @@ const u16 O_RDONLY = 0;   // Open existing file for reading
 const u16 O_WRONLY = 1;   // Create or truncate file for writing
 const u16 O_APPEND = 2;   // Open for appending at EOF (creates if missing)
 
-type DirEntry {           // 11 words total
+type DirEntry {           // 19 words total (31-char Long Filenames)
     u16 attr;             // FAT32 attributes (0x0010 = directory, 0x0020 = archive)
     u16 size_lo;          // File size low 16 bits
     u16 size_hi;          // File size high 16 bits
-    u16 name[8];          // NUL-terminated 8.3 name ("FILENAME.EXT")
+    u16 name[16];         // NUL-terminated filename (up to 31 chars)
 };
 
 type ProcEntry {          // 10 words total

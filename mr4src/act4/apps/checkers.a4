@@ -669,6 +669,14 @@ void main(void) {
     u16 key = 0;
     u16 sq  = 0;
     u16 i   = 0;
+    u16 arg_buf[16];
+
+    arg_buf[0] = 0;
+    sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: checkers\r\n  8x8 Checkers vs Alpha-Beta AI (WASD/Arrows, Enter/Space, m=1P/2P, r=reset, q=quit).\r\n");
+        sys_exit(0);
+    }
 
     term_clear();
     term_cursor_hide();

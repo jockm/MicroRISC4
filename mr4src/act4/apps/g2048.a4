@@ -332,6 +332,10 @@ void main(void) {
 
     arg_buf[0] = 0;
     sys_getargs(arg_buf, 16);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: g2048 [seed]\r\n  4x4 sliding tile puzzle (WASD/Arrows=move, r=restart, q=quit).\r\n");
+        sys_exit(0);
+    }
     if (getbyte(arg_buf, 0) >= 48 && getbyte(arg_buf, 0) <= 57) {
         seed = parse_seed(arg_buf);
         if (seed != 0) {

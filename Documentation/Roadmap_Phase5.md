@@ -338,6 +338,33 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Implemented self-relocating stage-1 ThinServer bootloader `mr4src/asm/bootos_thin.asm` (**`1,919` words** = `3,838 B`, fitting with `+129w` margin inside Colorlight's `2,048`-word `2K` local BRAM `0x0100..0x07FF`), relocating to `0xEE00..0xF54C` in Core 0's SDRAM slice (leaving `0x0100..0xEDFF` = `60,672w` / `121 KB` free for `/MR.OS`) with a resident `"BOOT"` magic header (`0xEE03..0xEE04`) so `!REBOOT` (`SYS_REBOOT`) cleanly closes the ThinServer session and cold-reloads an updated `/MR.OS` live from ThinServer.
   - Bumped `os_main_thin.a4` to `MAX_CORES = 8` (`PIPE_MAX = 3`, `_act4_bss_end = 0xAE0B`, `+19,700w` below `ASP`) and switched `make cl5-sdram-8core` from `monitor.asm` to `mr4src/asm/bootos_thin.asm`.
   - Verified **`make test-bootos`** (`bootos_thin_8core_cold_reboot` on 8-core cluster + live `/MR.OS` V2 cold reload + `bootos_thin_menu_custom_path`) and real **ECP5-25F (`LFE5U-25F-6BG256C`) synthesis & `nextpnr-ecp5` P&R**: **`18,624 LUT4`** (`20,760/24,288 TRELLIS_COMB` = 85%), **`8,789 TRELLIS_FF`** (36%), **`192 DPR16X4`**, **`32/56 DP16KD`** (57%), **`2 IOLOGIC` + `15 SIOLOGIC`**, **`104.18 MHz`** post-route $F_{\max}$ (**PASS at `72.00 MHz`**).
+  - **Building, Programming & Network-Booting `cl5-sdram-8core` on Colorlight 5A-75B rev 8.0:**
+    ```bash
+    # 1. Build the 8-core ThinServer OS kernel, all /BIN/*.PRG apps, and stage a ThinServer root directory
+    make os-build sd-img
+    rm -rf build/thin_root && cp -R build/sd_root build/thin_root
+    cp build/os/os_main_thin.bin build/thin_root/MR.OS   # Colorlight boots ThinServer-root MR.OS (no SD card)
+
+    # 2. Build the 8-core SDRAM + BootOS-Thin bitstream (LFE5U-25F-6BG256C @ 72 MHz)
+    make cl5-sdram-8core
+
+    # 3. Verify JTAG probe and program the Colorlight 5A-75B (default cable: ft2232 / ESP-Prog)
+    make cl5-detect CL5_CABLE=ft2232
+    make cl5-prog   CL5_CABLE=ft2232     # Temporary SRAM load (lost on power-cycle)
+    # OR write persistently to onboard SPI flash:
+    # make cl5-flash CL5_CABLE=ft2232
+
+    # 4a. Boot over the network using a live Rust ThinServer (127.0.0.1:9000 or remote host:port):
+    #     Terminal 1 (on ThinServer host):
+    thinsrv --bind 0.0.0.0:9000 --fs-root build/thin_root
+    #     Terminal 2 (host connected to Colorlight J19 USB-UART: DATA_LED- = TX/T6, KEY+ = RX/R7):
+    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --server 127.0.0.1:9000
+
+    # 4b. OR quick standalone test with the built-in Python MockThinServer (no Rust binary needed):
+    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --mock-root build/thin_root
+    ```
+    - Start `thinsrv_bridge.py` **before** pressing `make cl5-prog` (or press `R` at `boot> ` if the board already timed out into the BootOS menu). `BootOS-Thin` will stream `/MR.OS` over the single J19 UART into Core 0's SDRAM slice and drop you straight into `mr4:/WORK> ` with all 8 cores online (`ps`).
+    - To update Mr OS without reflashing the FPGA: overwrite `build/thin_root/MR.OS` with a new `os_main_thin.bin` and run `! REBOOT` inside Mr OS — `SYS_REBOOT` re-enters resident `BootOS-Thin` at `0xEE00` and streams the new kernel automatically. Press `Ctrl-]` to exit `thinsrv_bridge.py`.
 - [x] **S.6 `ThinServer` Network Proxy API Support *(Phase 5b)***
   - Audited live `ThinServer` v1 network proxy protocol (`src/proto/constants.rs`, `src/net/proxy.rs`, `src/core/router.rs`: `THINS_CAP_NET_PROXY = 1 << 5`, opcodes `0x70..0x76` `NET_OPEN`/`OPEN_RESP`/`CLOSE`/`READ`/`READ_RESP`/`WRITE`/`WRITE_RESP`, non-blocking TCP `1` & connected UDP `2`, `THINS_FLAG_EOF` on peer close, empty `0`-byte `WouldBlock` replies).
   - Implemented `thins_net_open`/`close`/`read`/`write` + automatic process-exit socket leak cleanup (`thins_close_owner`) in `mr4src/act4/os/os_thinserver.a4` and Trap-1 syscalls (`SYS_NET_CLOSE 0x0D`, `SYS_NET_OPEN 0x1C`, `SYS_NET_WRITE 0x1D`, `SYS_NET_READ 0x28`) in `mr4src/act4/os/os_syscall.a4` (zero `worker_stub.asm` changes); converted `handle_syscall` to `switch (id)` and aligned `FileHandle` (`16w`) & `ThinsFile` (`32w`) to powers of two, eliminating ~223 `MULT` calls and reclaiming **`~2.5K` words** on Core 0 (`os_main.lst = 0xF5F5`, `+1,290w` below `ASP = 0xFAFF`; `os_main_thin.lst = 0xB349`).
@@ -447,10 +474,11 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Added `tools/test_lfn.py` + `make test-lfn` and verified **`test_lfn.py` (`3/3` PASS)** (host `mksdimage.py` VFAT LFNs + `~1`/`~2` aliases + `!LS -l`/`!CAT`/`!FIND`/`cd`/`pwd`, live in-OS FAT32 CRUD + sector-spanning growth, and `ThinServer` 31-char parity), **`test_os.py` (`25/25` PASS)**, **`test_shell2.py` (`9/9` PASS)**, **`test_thinsrv.py` (`10/10` PASS)**, **`test_stdlib.py` (`6/6` PASS)**, **`test_act4_v3.py` (`5/5` PASS)**, **`test-act4c` (`9/9` PASS)**, and **`test-act4c-opt` (`2/2` PASS)**.
 - [x] **W.3 Adopt "Mr OS" Alias Across Docs, Banners & Code**
   - Keep the official name **MR4OS** where technical/ABI-relevant while adopting the friendlier **"Mr OS"** alias consistently across boot banners, prompts/help text, `/DOC/*.ROF` manuals, `Documentation/`, and comments.
-- [ ] **W.4 Complete Documentation, Universal `--help` / Usage & Mr OS Tutorial**
-  - Audit every `/BIN/*.PRG` utility and shell built-in so every program prints crisp usage instructions and responds cleanly to `--help` (and `-h`), including filter tools like `cat`, `wc`, `grep`, `tail`, `more`, `diff`, `find`, `ls`, `ps`, `mbuild`, `roff`, `man`, `act4c`, `asm`, `xi`, and games.
-  - Bring all `Documentation/` guides and in-OS `/DOC/*.ROF` manuals completely up to date with Phase 5 / 5b features (Shell 2.0, ThinServer, Software Tools, ACT4 stdlib + V.3/V.4 syntax, BootOS, LFNs, network proxy).
-  - Write a hands-on **Mr OS Getting Started Tutorial** (covering shell basics, pipes/scripts, editing with `xi`, compiling/building with `act4c`/`mbuild`, ThinServer & UI apps) available both in `Documentation/` and in-OS via `! MAN TUTORIAL`.
+- [x] **W.4 Complete Documentation, Universal `--help` / Usage & Mr OS Tutorial**
+  - Added compact `sys_arg_is_help(u16 *arg)` helper to `lib/sys.a4` and wired clean `--help` and `-h` usage output into **all 26 `/BIN/*.PRG` utilities** (`LS`, `PS`, `CAT`, `XI`, `FIBERS`, `MUL`, `ASM`, `ACT4C`, `ACT4CSH`, `UI_DEMO`, `UI_MON`, `UI_MAND`, `WC`, `GREP`, `TAIL`, `MORE`, `DIFF`, `FIND`, `REBOOT`, `MBUILD`, `ROFF`, `MAN`, `G2048`, `CHECKERS`, `ROGUE`, `FETCH`) plus universal `<builtin> --help` / `-h` and updated `help` in `mr4src/act4/os/os_shell.a4` (`os_main.lst` `_act4_bss_end = 0xF7BB`, `+836w` below `ASP`; `os_main_thin.lst = 0xAE8C`; `act4c.lst = 0xF52E`).
+  - Wrote the hands-on **Mr OS Getting Started Tutorial** in both `Documentation/MrOS_Tutorial.md` (host + ULX3S + Colorlight `cl5-sdram-8core` network boot + 4 in-OS lessons + `/BIN/` cheat-sheet) and in-OS `sdcard/DOC/TUTORIAL.ROF` (packed into `/tmp/mr4_sd.img`, accessible via **`! MAN TUTORIAL`**).
+  - Refreshed `Documentation/mr4os_guide.md` (Shell 2.0, full syscall table `0x01–0x28`, 19-word 31-char `DirEntry`, BootOS & FPGA targets), `Documentation/act4_language_compiler_reference_manual.md` (`-D`, `--reloc-to`, `--hw-fp4`, `--size-report`, V.1–V.4 + stdlib), `Documentation/microrisc4_assembler_reference_manual.md` (`.phase`/`.dephase`/`.resw`), and `sdcard/DOC/{SHELL,TOOLS,SYS}.ROF`.
+  - Added `test_w4_help_and_tutorial` to `tools/test_softtools.py` verifying shell `help` / `ls --help` / `ps -h`, **all 26/26 `/BIN/*.PRG` tools** (`--help` / `-h` including non-rebooting `! REBOOT --help`), `! MAN` index listing `TUTORIAL`, and live interactive `! MAN -12 TUTORIAL` paging — **`[PASS] w4_help_and_tutorial`**.
 
 ---
 

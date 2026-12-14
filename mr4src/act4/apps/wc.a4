@@ -271,6 +271,10 @@ void main(void) {
 
     arg_buf[0] = 0;
     sys_getargs(arg_buf, 40);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: wc [-l] [-w] [-c] [file ...]\r\n  Count lines (-l), words (-w), and bytes (-c); reads stdin if no file.\r\n");
+        sys_exit(0);
+    }
     out_redir = sys_stdio_is_redir(DUP2_STDOUT);
 
     // First pass: parse flags (-l, -w, -c)

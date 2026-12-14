@@ -1651,6 +1651,10 @@ void main(void) {
     mul_args[0] = 0;
     mul_argv_raw[0] = 0;
     sys_getargs(mul_args, 32);
+    if (sys_arg_is_help(mul_args) != 0) {
+        sys_puts("Usage: mul [script.mul [args...]]\r\n  Run a MUL language script or interactive console session if no file given.\r\n");
+        sys_exit(0);
+    }
     while (i < 64) {
         ch = getbyte(mul_args, i);
         setbyte(mul_argv_raw, i, ch);

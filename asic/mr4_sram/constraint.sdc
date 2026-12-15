@@ -67,7 +67,13 @@ if {$sram_div > 1} {
     }
 }
 
+# Asynchronous reset input enters a 2-FF synchronizer (`rst_sync_0 -> rst_sync_1`)
+set rst_ports      [get_ports -quiet "rst_n"]
 set non_clk_inputs [lsearch -inline -all -not -exact [all_inputs] $clk_port]
+if {[llength $rst_ports] > 0} {
+    set non_clk_inputs [lsearch -inline -all -not -exact $non_clk_inputs $rst_ports]
+    set_false_path -from $rst_ports
+}
 set in_delay_max   [expr {$clk_period * 0.25}]
 set in_delay_min   [expr {$clk_period * 0.05}]
 

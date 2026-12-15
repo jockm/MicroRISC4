@@ -612,8 +612,24 @@ class CpuCore extends Module {
         'iqAddrWidth == 2 requires memReadLatency == 1');
     final iqAw = config.iqAddrWidth;
     final iqDepth = 1 << iqAw;
-    final iqWrPtrQ = Logic(name: 'iq_wr_ptr_q', width: iqAw);
-    final iqRdPtrQ = Logic(name: 'iq_rd_ptr_q', width: iqAw);
+    // Phase 5 Q.3a-revisit: Fanout-isolated one-hot prefetch queue for ASICs.
+    // Replaces 136-load binary read-pointer + 3-stage MUX2_X1 tree with rotated
+    // one-hot pointers (`KeepSyncReg` word/pred mirrors) + 2-level OR-AND read.
+    final useFastAsicIq = config.memoryTarget != MemoryTarget.fpgaEcp5;
+    final iqWrPtrQ =
+        useFastAsicIq ? null : Logic(name: 'iq_wr_ptr_q', width: iqAw);
+    final iqRdPtrQ =
+        useFastAsicIq ? null : Logic(name: 'iq_rd_ptr_q', width: iqAw);
+    final iqWrOhQ =
+        useFastAsicIq ? Logic(name: 'iq_wr_oh_q', width: iqDepth) : null;
+    final iqRdOhNextSig =
+        useFastAsicIq ? Logic(name: 'iq_rd_oh_next', width: iqDepth) : null;
+    final iqWordEntries = useFastAsicIq
+        ? List.generate(iqDepth, (i) => Logic(name: 'iq_w_e_$i', width: 17))
+        : const <Logic>[];
+    final iqPredEntries = (useFastAsicIq && useBtb)
+        ? List.generate(iqDepth, (i) => Logic(name: 'iq_p_e_$i', width: 18))
+        : const <Logic>[];
     // Thermometer shift-register count (Track I.2b): iqThermQ[k] == (count > k).
     // Eliminates 4-bit +/-1 adder & ==0 comparator on the late iqPop path!
     final iqThermQ = Logic(name: 'iq_therm_q', width: iqDepth);
@@ -1550,32 +1566,80 @@ class CpuCore extends Module {
         ? (useExtCache ? mux(icRespPush, extIfPredQ!, paRespPred!) : paRespPred!)
         : null;
 
-    // 8x16 1W1R Backing Prefetch Queue (DPR16X4 on ECP5, pure flop regfile on ASIC)
+    // 8x16 1W1R Backing Prefetch Queue (DPR16X4 on ECP5, one-hot KeepSyncReg FFs on ASIC)
     final iqPushSig = Logic(name: 'iq_push');
-    final iqRamRdata = MemoryFactory.createSmallRam(
-      target: config.memoryTarget,
-      clk: clk,
-      waddr: iqWrPtrQ,
-      wdata: ifPushData,
-      we: iqPushSig,
-      raddr: iqRdPtrQ,
-      addrWidth: iqAw,
-      dataWidth: 16,
-      name: '${name}_iq_ram',
-    );
-    final iqPredRdata = useBtb
-        ? MemoryFactory.createSmallRam(
-            target: config.memoryTarget,
-            clk: clk,
-            waddr: iqWrPtrQ,
-            wdata: ifPushPred!,
-            we: iqPushSig,
-            raddr: iqRdPtrQ,
-            addrWidth: iqAw,
-            dataWidth: 18,
-            name: '${name}_iq_pred_ram',
-          )
-        : null;
+    final ifPushIsPush8 = ifPushData.slice(7, 2).eq(Const(0x3E, width: 6));
+    KeepSyncReg? iqRdOhWordReg;
+    KeepSyncReg? iqRdOhPredReg;
+    final Logic iqRamRdata;
+    final Logic iqRamIsPush8;
+    final Logic? iqPredRdata;
+    if (useFastAsicIq) {
+      final iqOhInit = Const(1, width: iqDepth);
+      iqRdOhWordReg = KeepSyncReg(
+        clk: clk,
+        reset: resetActive,
+        d: iqRdOhNextSig!,
+        rstVal: iqOhInit,
+        width: iqDepth,
+        name: '${name}_iq_rd_oh_w',
+      );
+      if (useBtb) {
+        iqRdOhPredReg = KeepSyncReg(
+          clk: clk,
+          reset: resetActive,
+          d: iqRdOhNextSig,
+          rstVal: iqOhInit,
+          width: iqDepth,
+          name: '${name}_iq_rd_oh_p',
+        );
+      }
+      for (final e in iqWordEntries) {
+        e.put(0);
+      }
+      for (final e in iqPredEntries) {
+        e.put(0);
+      }
+      Sequential(clk, [
+        for (var k = 0; k < iqDepth; k++)
+          If(iqPushSig & iqWrOhQ![k], then: [
+            iqWordEntries[k] < [ifPushIsPush8, ifPushData].swizzle(),
+            if (useBtb) iqPredEntries[k] < ifPushPred!,
+          ]),
+      ]);
+      final iqWordOut = _oneHotRead(iqRdOhWordReg.q, iqWordEntries);
+      iqRamRdata = iqWordOut.slice(15, 0);
+      iqRamIsPush8 = iqWordOut[16];
+      iqPredRdata =
+          useBtb ? _oneHotRead(iqRdOhPredReg!.q, iqPredEntries) : null;
+    } else {
+      final rawIqRdata = MemoryFactory.createSmallRam(
+        target: config.memoryTarget,
+        clk: clk,
+        waddr: iqWrPtrQ!,
+        wdata: ifPushData,
+        we: iqPushSig,
+        raddr: iqRdPtrQ!,
+        addrWidth: iqAw,
+        dataWidth: 16,
+        name: '${name}_iq_ram',
+      );
+      iqRamRdata = rawIqRdata;
+      iqRamIsPush8 = rawIqRdata.slice(7, 2).eq(Const(0x3E, width: 6));
+      iqPredRdata = useBtb
+          ? MemoryFactory.createSmallRam(
+              target: config.memoryTarget,
+              clk: clk,
+              waddr: iqWrPtrQ,
+              wdata: ifPushPred!,
+              we: iqPushSig,
+              raddr: iqRdPtrQ,
+              addrWidth: iqAw,
+              dataWidth: 18,
+              name: '${name}_iq_pred_ram',
+            )
+          : null;
+    }
 
     // ID decodes strictly from pure flip-flop idWordQ (ZERO DPR16X4 on ID path!)
     // In 7-stage mode, ID only stalls when BOTH RF is occupied AND EX is stalled.
@@ -1668,12 +1732,27 @@ class CpuCore extends Module {
     final iqThermIfExHold = mux(iqPopAlways, iqThermIfPop, iqThermIfNoPop);
     final iqThermIfNoExHold =
         mux(iqPopAlways | iqPopIfNoExHold, iqThermIfPop, iqThermIfNoPop);
-    final iqRdPtrPlus1 = iqRdPtrQ + Const(1, width: iqAw);
-    final iqRdPtrIfExHold = mux(iqPopAlways, iqRdPtrPlus1, iqRdPtrQ);
-    final iqRdPtrIfNoExHold =
-        mux(iqPopAlways | iqPopIfNoExHold, iqRdPtrPlus1, iqRdPtrQ);
-    final iqRamIsPush8 = iqRamRdata.slice(7, 2).eq(Const(0x3E, width: 6));
-    final ifPushIsPush8 = ifPushData.slice(7, 2).eq(Const(0x3E, width: 6));
+    Logic? iqRdPtrIfExHold;
+    Logic? iqRdPtrIfNoExHold;
+    if (useFastAsicIq) {
+      final iqRdOhCur = iqRdOhWordReg!.q;
+      final iqRdOhRot =
+          [iqRdOhCur.slice(iqDepth - 2, 0), iqRdOhCur[iqDepth - 1]].swizzle();
+      final iqRdOhIfExHold = mux(iqPopAlways, iqRdOhRot, iqRdOhCur);
+      final iqRdOhIfNoExHold =
+          mux(iqPopAlways | iqPopIfNoExHold, iqRdOhRot, iqRdOhCur);
+      iqRdOhNextSig! <=
+          mux(
+            flush,
+            Const(1, width: iqDepth),
+            mux(exHold, iqRdOhIfExHold, iqRdOhIfNoExHold),
+          );
+    } else {
+      final iqRdPtrPlus1 = iqRdPtrQ! + Const(1, width: iqAw);
+      iqRdPtrIfExHold = mux(iqPopAlways, iqRdPtrPlus1, iqRdPtrQ);
+      iqRdPtrIfNoExHold =
+          mux(iqPopAlways | iqPopIfNoExHold, iqRdPtrPlus1, iqRdPtrQ);
+    }
 
     final idUseRegLAsAddA = idIsPop | idIsRotIncDec;
     final idUseOneAsAddB = idIsPop | idIsPush | idIsRotIncDec;
@@ -2026,6 +2105,44 @@ class CpuCore extends Module {
       ]);
     }
 
+    // Pure datapath IF2/ID/RF registers omit synchronous reset (qualified by
+    // paV2Q / idValidQ / idPredTakenQ / rfValidQ / rfPredTakenQ).
+    idWordQ.put(0);
+    if (useBtb) {
+      idPredSlotQ!.put(0);
+      idPredTargetQ!.put(0);
+    }
+    if (useBtb && config.memReadLatency == 2) {
+      paPred2Q!.put(0);
+    }
+    if (use7Stage) {
+      rfPcQ!.put(config.trapTableBase & 0xFFFF);
+      rfPcPlus1Q!.put((config.trapTableBase + 1) & 0xFFFF);
+      if (useBtb) rfPredTargetQ!.put(0);
+      rfImm4Q!.put(0);
+      rfImm8Q!.put(0);
+    }
+    Sequential(clk, [
+      if (useBtb && config.memReadLatency == 2)
+        paPred2Q! < (use7Stage ? if2BtbBundleQ! : paPred1Q!),
+      If(idNeedsRefill, then: [
+        idWordQ < mux(iqNotEmpty, iqRamRdata, ifPushData),
+        if (useBtb)
+          idPredSlotQ! < mux(iqNotEmpty, iqPredRdata![16], ifPushPred![16]),
+        if (useBtb)
+          idPredTargetQ! <
+              mux(iqNotEmpty, iqPredRdata!.slice(15, 0), ifPushPred!.slice(15, 0)),
+      ]),
+      if (use7Stage)
+        If(~idHold, then: [
+          rfPcQ! < idPcQ,
+          rfPcPlus1Q! < idPcPlus1,
+          if (useBtb) rfPredTargetQ! < idPredTargetQ!,
+          rfImm4Q! < idImm4,
+          rfImm8Q! < idImm8,
+        ]),
+    ]);
+
     // =========================================================================
     // Sequential Pipeline & Memory State Updates
     // =========================================================================
@@ -2041,21 +2158,18 @@ class CpuCore extends Module {
       if (config.memReadLatency == 2) paV2Q: Const(0, width: 1),
       if (use7Stage && useBtb) if2BtbHitQ!: Const(0, width: 1),
       if (useBtb && !use7Stage) paPred1Q!: Const(0, width: 18),
-      if (useBtb && config.memReadLatency == 2) paPred2Q!: Const(0, width: 18),
       if (useBtb && useExtCache) extIfPredQ!: Const(0, width: 18),
       if (useBtb) idPredTakenQ!: Const(0, width: 1),
-      if (useBtb) idPredSlotQ!: Const(0, width: 1),
-      if (useBtb) idPredTargetQ!: Const(0, width: 16),
       if (useBtb) suppressNextBtbQ!: Const(0, width: 1),
       if (useBtb)
         for (final v in btbValid) v: Const(0, width: 1),
       if (useBtb)
         for (final c in btbCnt) c: Const(0, width: 2),
-      iqWrPtrQ: Const(0, width: iqAw),
-      iqRdPtrQ: Const(0, width: iqAw),
+      if (useFastAsicIq) iqWrOhQ!: Const(1, width: iqDepth),
+      if (!useFastAsicIq) iqWrPtrQ!: Const(0, width: iqAw),
+      if (!useFastAsicIq) iqRdPtrQ!: Const(0, width: iqAw),
       iqThermQ: Const(0, width: iqDepth),
       idValidQ: Const(0, width: 1),
-      idWordQ: Const(0, width: 16),
       idWordIsPush8Q: Const(0, width: 1),
       idPcQ: trapTableBaseConst,
       idSlotQ: Const(MicroRISC4Constants.slotByte0, width: 1),
@@ -2064,17 +2178,11 @@ class CpuCore extends Module {
       if (useExtCache) extIfDropQ: Const(0, width: 1),
       // Optional ID -> RF/FWD pipeline registers (Track I.2, 7-stage mode)
       if (use7Stage) rfValidQ!: Const(0, width: 1),
-      if (use7Stage) rfPcQ!: trapTableBaseConst,
-      if (use7Stage)
-        rfPcPlus1Q!: Const((config.trapTableBase + 1) & 0xFFFF, width: 16),
       if (use7Stage) rfSlotQ!: Const(0, width: 1),
       if (use7Stage && useBtb) rfPredTakenQ!: Const(0, width: 1),
-      if (use7Stage && useBtb) rfPredTargetQ!: Const(0, width: 16),
       if (use7Stage) rfOpQ!: Const(0, width: 4),
       if (use7Stage) rfRrQ!: Const(0, width: 2),
       if (use7Stage) rfRlQ!: Const(0, width: 2),
-      if (use7Stage) rfImm4Q!: Const(0, width: 4),
-      if (use7Stage) rfImm8Q!: Const(0, width: 8),
       if (use7Stage) rfUseRegLAsAddAQ!: Const(0, width: 1),
       if (use7Stage) rfUseOneAsAddBQ!: Const(0, width: 1),
       if (use7Stage) rfArithSubQ!: Const(0, width: 1),
@@ -2658,16 +2766,11 @@ class CpuCore extends Module {
           ]),
         ]),
         If(~idHold, then: [
-          rfPcQ! < idPcQ,
-          rfPcPlus1Q! < idPcPlus1,
           rfSlotQ! < idSlotQ,
           if (useBtb) rfPredTakenQ! < idInstPredTaken,
-          if (useBtb) rfPredTargetQ! < idPredTargetQ!,
           rfOpQ! < idOp,
           rfRrQ! < idRr,
           rfRlQ! < idRl,
-          rfImm4Q! < idImm4,
-          rfImm8Q! < idImm8,
           rfUseRegLAsAddAQ! < idUseRegLAsAddA,
           rfUseOneAsAddBQ! < idUseOneAsAddB,
           rfArithSubQ! < idArithSub,
@@ -2773,8 +2876,12 @@ class CpuCore extends Module {
       // =======================================================================
       if (useFastFlatPortA) portAAddr < fastPortANext!,
       If(flush, then: [
-        iqWrPtrQ < Const(0, width: iqAw),
-        iqRdPtrQ < Const(0, width: iqAw),
+        if (useFastAsicIq)
+          iqWrOhQ! < Const(1, width: iqDepth)
+        else ...[
+          iqWrPtrQ! < Const(0, width: iqAw),
+          iqRdPtrQ! < Const(0, width: iqAw),
+        ],
         iqThermQ < Const(0, width: iqDepth),
         idValidQ < 0,
         idWordIsPush8Q < 0,
@@ -2823,7 +2930,6 @@ class CpuCore extends Module {
         if (config.memReadLatency == 2) paV2Q < paV1Valid,
         if (useBtb && use7Stage) ...[
           if2BtbHitQ! < (paLaunch & btbHit),
-          if (config.memReadLatency == 2) paPred2Q! < if2BtbBundleQ!,
         ] else if (useBtb) ...[
           If(
             paLaunch,
@@ -2831,33 +2937,31 @@ class CpuCore extends Module {
               paPred1Q! < btbFetchBundle!,
             ],
           ),
-          if (config.memReadLatency == 2) paPred2Q! < paPred1Q!,
         ],
 
         // Prefetch Queue pointers & thermometer count (1 MUX2 after late exHold!)
         If(iqPush, then: [
-          iqWrPtrQ < iqWrPtrQ + Const(1, width: iqAw),
+          if (useFastAsicIq)
+            iqWrOhQ! <
+                [iqWrOhQ.slice(iqDepth - 2, 0), iqWrOhQ[iqDepth - 1]].swizzle()
+          else
+            iqWrPtrQ! < iqWrPtrQ + Const(1, width: iqAw),
         ]),
-        iqRdPtrQ < mux(exHold, iqRdPtrIfExHold, iqRdPtrIfNoExHold),
+        if (!useFastAsicIq)
+          iqRdPtrQ! < mux(exHold, iqRdPtrIfExHold!, iqRdPtrIfNoExHold!),
         iqThermQ < mux(exHold, iqThermIfExHold, iqThermIfNoExHold),
 
-        // Pure-FF FWFT Head Register Refill (idWordQ / idValidQ / idPred*Q)
+        // Pure-FF FWFT Head Register Refill (control validity only; wide payloads above)
         If(idNeedsRefill, then: [
           If(iqNotEmpty, then: [
-            idWordQ < iqRamRdata,
             idWordIsPush8Q < iqRamIsPush8,
             idValidQ < 1,
             if (useBtb) idPredTakenQ! < iqPredRdata![17],
-            if (useBtb) idPredSlotQ! < iqPredRdata![16],
-            if (useBtb) idPredTargetQ! < iqPredRdata!.slice(15, 0),
           ], orElse: [
             If(bypassDirect, then: [
-              idWordQ < ifPushData,
               idWordIsPush8Q < ifPushIsPush8,
               idValidQ < 1,
               if (useBtb) idPredTakenQ! < ifPushPred![17],
-              if (useBtb) idPredSlotQ! < ifPushPred![16],
-              if (useBtb) idPredTargetQ! < ifPushPred!.slice(15, 0),
             ], orElse: [
               idValidQ < 0,
               idWordIsPush8Q < 0,
@@ -2993,6 +3097,23 @@ class CpuCore extends Module {
           ]),
       ]),
     ]);
+  }
+
+  /// Balanced binary OR-tree read over one-hot selected entries (`AOI22`/`NAND4`).
+  static Logic _oneHotRead(Logic oh, List<Logic> entries) {
+    final w = entries[0].width;
+    Logic maskW(Logic bit) => List<Logic>.filled(w, bit).swizzle();
+    var cur = <Logic>[
+      for (var i = 0; i < entries.length; i++) maskW(oh[i]) & entries[i],
+    ];
+    while (cur.length > 1) {
+      final next = <Logic>[];
+      for (var i = 0; i < cur.length; i += 2) {
+        next.add(i + 1 < cur.length ? (cur[i] | cur[i + 1]) : cur[i]);
+      }
+      cur = next;
+    }
+    return cur[0];
   }
 
   /// Balanced binary mux tree selecting one element from a power-of-2 list.

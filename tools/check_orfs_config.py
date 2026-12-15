@@ -387,6 +387,38 @@ def print_orfs_report(platform: str, design: str) -> int:
                         re.IGNORECASE,
                     ):
                         print("  " + line.strip())
+    if os.path.exists(fin_rpt):
+        with open(fin_rpt, "r", encoding="utf-8", errors="ignore") as f:
+            rpt_lines = f.read().splitlines()
+        i = 0
+        while i < len(rpt_lines):
+            if rpt_lines[i].startswith("Startpoint:"):
+                start = rpt_lines[i].strip()
+                end = ""
+                group = ""
+                ptype = ""
+                arrival = ""
+                slack = ""
+                j = i + 1
+                while j < len(rpt_lines) and not rpt_lines[j].startswith("Startpoint:"):
+                    s = rpt_lines[j].strip()
+                    if s.startswith("Endpoint:"):
+                        end = s
+                    elif s.startswith("Path Group:"):
+                        group = s
+                    elif s.startswith("Path Type:"):
+                        ptype = s
+                    elif "data arrival time" in s:
+                        arrival = s
+                    elif "slack (" in s:
+                        slack = s
+                        if ptype == "Path Type: max":
+                            print(f"  [Setup Critical Path] {group} | {start} -> {end}")
+                            print(f"    {arrival} | {slack}")
+                        break
+                    j += 1
+                i = j
+            i += 1
     if os.path.exists(rt_log):
         found_any = True
         last_v = None

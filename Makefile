@@ -1450,6 +1450,8 @@ asic-fakeram-flow: generate-asic-fakeram
 		"$(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \
@@ -1514,6 +1516,8 @@ asap7-tile-flow: generate-asap7-quad
 	@mkdir -p "$(ASIC_BLD)/orfs"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \
@@ -1540,6 +1544,8 @@ asap7-quad-flow:
 	@mkdir -p "$(ASIC_BLD)/orfs"
 	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
 		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
+		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
+		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		DOCKER_USER_FLAG=""; \

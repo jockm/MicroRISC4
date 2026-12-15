@@ -24,6 +24,7 @@ export SRAM_DIV       ?= 1
 
 export SYNTH_MEMORY_MAX_BITS  ?= 4096
 export PLACE_DENSITY_LB_ADDON ?= 0.15
+export TNS_END_PERCENT        ?= 100
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
 ifeq ($(PLATFORM),asap7)

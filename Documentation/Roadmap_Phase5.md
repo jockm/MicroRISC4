@@ -340,12 +340,12 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
   - Verified **`make test-bootos`** (`bootos_thin_8core_cold_reboot` on 8-core cluster + live `/MR.OS` V2 cold reload + `bootos_thin_menu_custom_path`) and real **ECP5-25F (`LFE5U-25F-6BG256C`) synthesis & `nextpnr-ecp5` P&R**: **`18,624 LUT4`** (`20,760/24,288 TRELLIS_COMB` = 85%), **`8,789 TRELLIS_FF`** (36%), **`192 DPR16X4`**, **`32/56 DP16KD`** (57%), **`2 IOLOGIC` + `15 SIOLOGIC`**, **`104.18 MHz`** post-route $F_{\max}$ (**PASS at `72.00 MHz`**).
   - **Building, Programming & Network-Booting `cl5-sdram-8core` on Colorlight 5A-75B rev 8.0:**
     ```bash
-    # 1. Build the 8-core ThinServer OS kernel, all /BIN/*.PRG apps, and stage a ThinServer root directory
-    make os-build sd-img
-    rm -rf build/thin_root && cp -R build/sd_root build/thin_root
-    cp build/os/os_main_thin.bin build/thin_root/MR.OS   # Colorlight boots ThinServer-root MR.OS (no SD card)
+    # 1. Build the 8-core ThinServer OS kernel, BootOS-Thin, /BIN/*.PRG apps, and stage build/thin_root
+    make thin-root
+    # (Optional: run 'make sd-img' if you also use the FAT32 simulator image)
 
-    # 2. Build the 8-core SDRAM + BootOS-Thin bitstream (LFE5U-25F-6BG256C @ 72 MHz)
+    # 2. Build the 8-core SDRAM + 4K BRAM BootOS-Thin + RGMII Ethernet bitstream (LFE5U-25F-6BG256C @ 72 MHz)
+    #    Use CL5_ETH_PORT=0 (default, RJ45 port U11) or CL5_ETH_PORT=1 (RJ45 port U13)
     make cl5-sdram-8core
 
     # 3. Verify JTAG probe and program the Colorlight 5A-75B (default cable: ft2232 / ESP-Prog)
@@ -353,24 +353,38 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     make cl5-prog   CL5_CABLE=ft2232     # Temporary SRAM load (lost on power-cycle)
     # OR write persistently to onboard SPI flash:
     # make cl5-flash CL5_CABLE=ft2232
-
-    # 4a. Boot over the network using a live Rust ThinServer (127.0.0.1:9000 or remote host:port):
-    #     Terminal 1 (on ThinServer host):
-    thinsrv --bind 0.0.0.0:9000 --fs-root build/thin_root
-    #     Terminal 2 (host connected to Colorlight J19 USB-UART: DATA_LED- = TX/T6, KEY+ = RX/R7):
-    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --server 127.0.0.1:9000
-
-    # 4b. OR quick standalone test with the built-in Python MockThinServer (no Rust binary needed):
-    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --mock-root build/thin_root
     ```
-    - Start `thinsrv_bridge.py` **before** pressing `make cl5-prog` (or press `R` at `boot> ` if the board already timed out into the BootOS menu). `BootOS-Thin` will stream `/MR.OS` over the single J19 UART into Core 0's SDRAM slice and drop you straight into `mr4:/WORK> ` with all 8 cores online (`ps`).
-    - To update Mr OS without reflashing the FPGA: overwrite `build/thin_root/MR.OS` with a new `os_main_thin.bin` and run `! REBOOT` inside Mr OS — `SYS_REBOOT` re-enters resident `BootOS-Thin` at `0xEE00` and streams the new kernel automatically. Press `Ctrl-]` to exit `thinsrv_bridge.py`.
+    Create a minimal `thinsrv.toml` on your ThinServer host (`thinsrv` takes `--config <path.toml>`):
+    ```toml
+    bind_addr = "0.0.0.0:9000"
+    enforce_allowlist = false            # Or true with [[clients]] entries for your LAN/127.0.0.1
+    default_root_dir = "./build/thin_root"
+    ```
+    Then boot over **Ethernet** (primary), **single-UART bridge** (fallback), or **simulator**:
+    ```bash
+    # 4a. Primary - Native 1000BASE-T/100BASE-TX RGMII Ethernet (plug RJ45 into U11, or U13 with CL5_ETH_PORT=1):
+    thinsrv --config thinsrv.toml        # Terminal 1 (UDP port 9000 on LAN or direct host NIC)
+    make cl5-term CL5_BAUD=115200        # Terminal 2: plain serial console on J19 (DATA_LED-=TX/T6, KEY+=RX/R7)
+    #     Auto-negotiates 1000M/100M via RTL8211FD MDIO, acquires DHCP (or 192.168.1.50/24 direct-cable
+    #     static fallback), broadcasts SERVER_HELLO on UDP/9000, and boots /MR.OS over UDP.
+
+    # 4b. Preserved Fallback - Single J19 UART bridge (when RJ45 link is unplugged or absent):
+    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --server 127.0.0.1:9000
+    #     Or standalone without the Rust ThinServer binary:
+    python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --mock-root build/thin_root
+
+    # 4c. Emulator-to-ThinServer (8-core virtual RGMII Ethernet in mr4sim.py):
+    make sim-eth-thinsrv                 # Live UDP forwarding -> ETH_THINSRV_UDP=127.0.0.1:9000
+    make sim-eth-mock                    # Standalone built-in MockThinServer serving build/thin_root
+    ```
+    - `BootOS-Thin` (`3,547` words in Core 0's `4K` BRAM) relocates to `0xE000..0xECC9` (installing `"BOOT"` trampoline at `0xEE00..0xEE04`), streams `/MR.OS` into Core 0's 64K-word SDRAM slice, and drops straight into `mr4:/WORK> ` with all 8 cores online (`ps`). Inside Mr OS, use `net [status|dhcp|static|ping]` and `thinsrv [connect|eth <ip> [port]|uart|ping|status]`.
+    - To update Mr OS without reflashing the FPGA: overwrite `build/thin_root/MR.OS` with a new `os_main_thin.bin` and run `! REBOOT` inside Mr OS — `SYS_REBOOT` re-enters resident `BootOS-Thin` at `0xEE00` and streams the new kernel automatically.
 - [x] **S.6 `ThinServer` Network Proxy API Support *(Phase 5b)***
   - Audited live `ThinServer` v1 network proxy protocol (`src/proto/constants.rs`, `src/net/proxy.rs`, `src/core/router.rs`: `THINS_CAP_NET_PROXY = 1 << 5`, opcodes `0x70..0x76` `NET_OPEN`/`OPEN_RESP`/`CLOSE`/`READ`/`READ_RESP`/`WRITE`/`WRITE_RESP`, non-blocking TCP `1` & connected UDP `2`, `THINS_FLAG_EOF` on peer close, empty `0`-byte `WouldBlock` replies).
   - Implemented `thins_net_open`/`close`/`read`/`write` + automatic process-exit socket leak cleanup (`thins_close_owner`) in `mr4src/act4/os/os_thinserver.a4` and Trap-1 syscalls (`SYS_NET_CLOSE 0x0D`, `SYS_NET_OPEN 0x1C`, `SYS_NET_WRITE 0x1D`, `SYS_NET_READ 0x28`) in `mr4src/act4/os/os_syscall.a4` (zero `worker_stub.asm` changes); converted `handle_syscall` to `switch (id)` and aligned `FileHandle` (`16w`) & `ThinsFile` (`32w`) to powers of two, eliminating ~223 `MULT` calls and reclaiming **`~2.5K` words** on Core 0 (`os_main.lst = 0xF5F5`, `+1,290w` below `ASP = 0xFAFF`; `os_main_thin.lst = 0xB349`).
   - Added modular zero-bloat user-space client library `lib/net.a4` (`/LIB/NET.A4`: `net_open`, `net_tcp_open`, `net_udp_open`, `net_close`, `net_read`, `net_read_wait`, `net_write`, `net_write_all`, `net_puts`, `net_last_error`) and `/BIN/FETCH.PRG` (`mr4src/act4/apps/fetch.a4`, `7.8 KB`: HTTP/1.0 GET, raw TCP `-t`, UDP `-u`, `--help`, pipe-friendly batched stdout).
   - Added exact wire-compatible mock network proxy handlers (`0x70..0x76`) to `tools/thinsrv_proto.py` and verified **`make test-thinsrv` (`10/10` PASS)** (multi-chunk HTTP GET + `WouldBlock` polling + live `!FETCH ... | GREP ...` pipeline + raw TCP + UDP + error status + dual SD/ThinServer + automatic exit leak cleanup), `make test-shell2` (`9/9` PASS), `make test-os` (`25/25` PASS including Gen-2 self-hosting bootstrap), and `make test-softtools` (plus fixed latent `sys_write` 3-arg arity bug in `mbuild.a4` caught by V.3).
-- [ ] **S.7 Colorlight 5A-75B rev 8.0 Native Gigabit/100M RGMII Ethernet for `ThinServer` & `BootOS`**
+- [x] **S.7 Colorlight 5A-75B rev 8.0 Native Gigabit/100M RGMII Ethernet for `ThinServer` & `BootOS`**
   - [x] **S.7a** Hardware RGMII 1000BASE-T/100BASE-TX MAC (`CPU_CAPS.b13 = 0x2000`, MMIO `0x0048–0x004F`), bit-banged Clause-22 MDIO, dual-clock `DP16KD` 2 KB RX/TX packet buffers, `Ecp5EthPll` (`25 -> 125 MHz`), Port 0 (`U11`) / Port 1 (`U13`) LPFs (`CL5_ETH_PORT=0|1`), ROHD tests, and real 8-core ECP5-25F P&R.
     - Verified `dart analyze` (0 issues) + **`dart test test/rgmii_eth_mac_test.dart test/cl5_top_test.dart` (`8/8` PASS)**: IEEE 802.3 CRC-32 (`0xD604ABDB`), 1000BASE-T DDR loopback (60B padding, unicast/broadcast MAC filter, promiscuous mode, corrupt FCS drop, multi-frame RX skip), 100BASE-TX 25 MHz nibble loopback, and live `Cl5Top(enableEth: true)` Core 0 CPU execution + loopback.
     - Verified **`make cl5-sdram-8core`** (LFE5U-25F-6BG256C + `M12L64322A` + `bootos_thin.asm` + `8/8 cl5_rst_core_*` repeaters): `18,649 LUT4` (`21,132/24,288 TRELLIS_COMB` = `87%`), `9,229 TRELLIS_FF` (`37%`), `192 DPR16X4`, `34/56 DP16KD` (`60%`), `13/128 IOLOGIC`, `15/69 SIOLOGIC`, `2/2 EHXPLLL`; Port 0 (`U11`): `clk_sys = 92.99 MHz` (72 MHz target), `clk_tx = 142.01 MHz` (125 MHz target), `eth_rx_clk = 133.49 MHz` (125 MHz target); Port 1 (`U13`, `cl5_v8_eth1.lpf`): `clk_sys = 96.27 MHz`, `clk_tx = 136.02 MHz`, `eth_rx_clk = 133.01 MHz`.
@@ -381,7 +395,11 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     - Upgraded `mr4src/asm/bootos_thin.asm` to dual-transport RGMII Ethernet UDP + preserved `0xFE 0xCA` UART bridge (`7,094 B` = **`3,547` words** `<= 4,096` words; relocated to `0xE000..0xECC9`, BSS `0xEE08..0xF072`, installing `tbl_reboot_hdr` `"BOOT"` trampoline at `0xEE00..0xEE04`) with `RTL8211FD` Clause-22 MDIO (`TXDLY`/`RXDLY` + 1000M/100M auto-adapt), ARP responder, DHCP client (`192.168.1.50` static fallback), and UDP `SERVER_HELLO` discovery; bumped `cl5-sdram-8core` Core 0 BRAM (`CL5_MEM_WORDS=4096`) in `Makefile` (`+4 DP16KD`, workers unchanged at `2048w`).
     - Added conditional `import[BOOT_ETH]` (`mr4src/act4/os/bootos_eth.a4` / `bootos_eth_stub.a4`) to `mr4src/act4/os/bootos.a4` (`boot_asp = 0xFE5F`): **`bootos.bin`** (`BOOT_SD=1 BOOT_ETH=0`, `12,034 B` = `6,017w`, `_act4_bss_end = 0xFB41`) and **`bootos_eth.bin`** (`BOOT_SD=0 BOOT_ETH=1 --reloc-to 0xD800`, `14,316 B` = `7,158w`, `_act4_bss_end = 0xF683`).
     - Verified **`make test-bootos` (`7/7` PASS)** (8-core `1000M`/`100M` DHCP + UDP `/MR.OS` boot + live V2 `! REBOOT` cold reload, static `192.168.1.50` + ARP reply, link-down UART fallback, and Act4 `bootos_eth.bin` UDP + UART fallback), **`make test-eth` (`6/6` PASS)**, **`make test-thinsrv` (`10/10` PASS)**, **`dart test test/rgmii_eth_mac_test.dart test/cl5_top_test.dart` (`8/8` PASS)**, and real ECP5-25F **`make cl5-sdram-8core`** P&R (`19,124 LUT4`, `21,597/24,288 TRELLIS_COMB` = `88%`, `9,229 TRELLIS_FF` = `37%`, `192 DPR16X4`, **`36/56 DP16KD` (`64%`)**, `13/128 IOLOGIC`, `15/69 SIOLOGIC`, `2/2 EHXPLLL`, `8/8 cl5_rst_core_*` repeaters preserved; `clk_sys = 91.91 MHz`, `clk_tx = 127.00 MHz`, `eth_rx_clk = 140.65 MHz`).
-  - [ ] **S.7d** End-to-end `tools/test_eth_thinsrv.py` (`make test-eth`), emulator-to-ThinServer target (`make sim-eth-thinsrv`), and updated hardware bring-up docs.
+  - [x] **S.7d** End-to-end `tools/test_eth_thinsrv.py` (`make test-eth`), emulator-to-ThinServer target (`make sim-eth-thinsrv`), and updated hardware bring-up docs.
+    - Hardened `VirtualEthLan` live UDP socket forwarding (`--eth-thinsrv-udp HOST:PORT`) in `tools/mr4sim.py` (supports both discovery port `9000` and custom advertised ThinServer ports, plus clean socket teardown).
+    - Added `make thin-root`, `make sim-eth-thinsrv` (live `ETH_THINSRV_UDP=127.0.0.1:9000` forwarding), and `make sim-eth-mock` (built-in `MockThinServer`) targets + `make help` documentation.
+    - Expanded `tools/test_eth_thinsrv.py` (**`make test-eth` `7/7` PASS**) with `live_udp_socket_forwarding` exercising 8-core `bootos_thin.bin` -> `/MR.OS` (`os_main_thin.bin`) cold boot, VFS read/write, and worker `!LS` over real host OS loopback `SOCK_DGRAM` sockets.
+    - Updated Colorlight rev 8.0 hardware bring-up & user docs (`Documentation/Roadmap_Phase5.md`, `Documentation/MrOS_Tutorial.md`, `Documentation/mr4os_guide.md`, `sdcard/DOC/SHELL.ROF`, `sdcard/DOC/TUTORIAL.ROF`) with accurate `thinsrv --config <file.toml>` configuration, native RJ45 Port 0 (`U11`) / Port 1 (`CL5_ETH_PORT=1`) RGMII bring-up, `net` / `thinsrv` commands, preserved J19 UART bridge fallback, and `make sim-eth-thinsrv`.
 
 ---
 

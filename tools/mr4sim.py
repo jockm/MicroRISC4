@@ -427,9 +427,11 @@ class VirtualEthLan:
         self.gw_ip_b = _eth_ip_bytes(gw_ip)
         self.offered_ip_b = _eth_ip_bytes(offered_ip)
         self.netmask_b = _eth_ip_bytes(netmask)
-        self.thinsrv_port = thinsrv_port
         self.mock_thinserver = mock_thinserver
         self.udp_forward_addr = udp_forward_addr
+        self.thinsrv_port = (
+            udp_forward_addr[1] if (udp_forward_addr is not None and thinsrv_port == 9000) else thinsrv_port
+        )
         self._udp_sock: socket.socket | None = None
         if self.udp_forward_addr is not None:
             self._udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -448,6 +450,14 @@ class VirtualEthLan:
 
     def attach(self, mac_sim: "EthMacSim") -> None:
         self.mac_sim = mac_sim
+
+    def close(self) -> None:
+        if self._udp_sock is not None:
+            try:
+                self._udp_sock.close()
+            except OSError:
+                pass
+            self._udp_sock = None
 
     def _emit_rx(self, frame: bytes) -> None:
         if self.mac_sim is not None:
@@ -475,12 +485,13 @@ class VirtualEthLan:
         udp_hdr = struct.pack("!HHHH", src_port & 0xFFFF, dst_port & 0xFFFF, 8 + len(udp_payload), 0)
         return self._build_eth_ipv4(dst_mac, self.gw_mac, 17, sip, dst_ip, udp_hdr + udp_payload)
 
-    def send_server_udp(self, raw_thins_pkt: bytes) -> None:
+    def send_server_udp(self, raw_thins_pkt: bytes, src_port: int | None = None) -> None:
         dst_mac = self.last_client_mac if self.last_client_mac is not None else (
             self.mac_sim.mac_bytes() if self.mac_sim is not None else b"\x02\x4D\x52\x34\x00\x01"
         )
+        sport = self.thinsrv_port if src_port is None else src_port
         frame = self._build_udp_frame(
-            dst_mac, self.last_client_ip_b, self.last_client_port, self.thinsrv_port, raw_thins_pkt
+            dst_mac, self.last_client_ip_b, self.last_client_port, sport, raw_thins_pkt
         )
         self._emit_rx(frame)
 
@@ -617,7 +628,10 @@ class VirtualEthLan:
             if dport == 67:
                 self._handle_dhcp(src_mac, udp_pay)
                 return
-            if dport == self.thinsrv_port:
+            is_thinsrv_port = (dport == self.thinsrv_port) or (
+                self.udp_forward_addr is not None and dport in (9000, self.udp_forward_addr[1])
+            )
+            if is_thinsrv_port:
                 if (not self.discovery_enabled) and len(udp_pay) >= 2 and udp_pay[1] == 0x01 and dst_ip == b"\xFF\xFF\xFF\xFF":
                     return
                 self.last_client_mac = src_mac
@@ -3035,6 +3049,7 @@ def main():
             speed_mbps=args.eth_speed,
             link_up=not args.eth_link_down,
             dhcp_enabled=not args.eth_no_dhcp,
+            thinsrv_port=udp_fwd[1] if udp_fwd is not None else 9000,
             mock_thinserver=mock_srv,
             udp_forward_addr=udp_fwd,
         )
@@ -3129,6 +3144,8 @@ def main():
                 sim.interactive_cli()
 
     finally:
+        if sim.eth_mac is not None:
+            sim.eth_mac.lan.close()
         if old_settings:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
         if args.profile and sim.profiler is not None:

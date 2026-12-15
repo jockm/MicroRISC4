@@ -274,8 +274,15 @@ help:
 	@echo "  make test-xi          - Run xi editor + /WORK + BOOT.DO + cwd prompt suite (Track H.1)"
 	@echo "  make test-asm         - Run on-board self-hosting xi + ASM.PRG workflow suite (Track H.3)"
 	@echo "  make os-test          - Run OS, compiler, FAT32, and multi-core regression tests (alias: test-os)"
+	@echo "  make test-thinsrv     - Run ThinServer UART protocol, UI, proxy & VFS suite"
+	@echo "  make test-eth         - Run native RGMII Ethernet ThinServer end-to-end suite (S.7b + S.7d)"
+	@echo "  make test-bootos      - Run BootOS stage-1 bootloader suite (SD + Ethernet + UART)"
+	@echo "  make thin-root        - Stage ThinServer root directory at $(THIN_ROOT_DIR) (MR.OS = os_main_thin.bin)"
 	@echo "  make sim              - Run a binary in mr4sim.py (SIM_PROGRAM=build/monitor.bin)"
 	@echo "  make sim-os           - Run the OS boot test in mr4sim.py"
+	@echo "  make sim-bootos       - Boot Mr OS through Stage-1 BootOS over virtual SD card"
+	@echo "  make sim-eth-thinsrv  - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> UDP $(ETH_THINSRV_UDP)"
+	@echo "  make sim-eth-mock     - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> built-in MockThinServer"
 	@echo "  make debug            - Run mr4sim.py in interactive m4db debugger mode"
 	@echo "  make generate         - Alias for generate-ulx3s"
 	@echo "  make generate-ulx3s   - Assemble ULX3S_PROGRAM and generate SV in $(ULX3S_BLD)"
@@ -298,7 +305,9 @@ help:
 	@echo "                          Options: CL5_CLOCK_MHZ=48|60|72|84|96 CL5_BAUD=115200"
 	@echo "                                   CL5_MEM_WORDS=32768 CL5_NOC_CORES=0|2|3|4..."
 	@echo "                                   CL5_WORKER_MEM_WORDS=2048 CL5_ENABLE_MATH=0|core0|all"
+	@echo "                                   CL5_ENABLE_ETH=0|1 CL5_ETH_PORT=0|1 (0=U11, 1=U13)"
 	@echo "  make cl5-bit          - Synthesize, place & route, and pack $(CL5_BIT) (ECP5-25F)"
+	@echo "  make cl5-sdram-8core  - Build 8-core SDRAM + BootOS-Thin + RGMII Ethernet bitstream (72 MHz)"
 	@echo "  make cl5-timing       - Show Fmax and critical path from $(CL5_BLD)/nextpnr.log"
 	@echo "  make cl5-prog         - Load $(CL5_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
 	@echo "  make cl5-flash        - Write $(CL5_BIT) to Colorlight 5A-75B SPI flash via $(CL5_CABLE)"
@@ -1974,7 +1983,10 @@ $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os sim-bootos os-test test-os test-thinsrv test-eth test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn test-bootos clean-os
+.PHONY: os-build sd-img thin-root sim-os sim-bootos sim-eth-thinsrv sim-eth-mock os-test test-os test-thinsrv test-eth test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn test-bootos clean-os
+
+THIN_ROOT_DIR   ?= $(BUILD_DIR)/thin_root
+ETH_THINSRV_UDP ?= 127.0.0.1:9000
 
 BOOTOS_DELAY    ?= 2
 BOOTOS_ASM      := $(OS_BUILD)/bootos.asm
@@ -2064,11 +2076,26 @@ $(SD_SRC_DIR): $(OS_MAIN_BIN) $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_D
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)
 
+thin-root: os-build $(SD_SRC_DIR)
+	rm -rf $(THIN_ROOT_DIR)
+	cp -R $(SD_SRC_DIR) $(THIN_ROOT_DIR)
+	cp $(OS_MAIN_THIN_BIN) $(THIN_ROOT_DIR)/MR.OS
+	@echo "==> ThinServer root staged at $(THIN_ROOT_DIR) (MR.OS = os_main_thin.bin)"
+
 sim-os: os-build sd-img
 	python3 $(SIM) $(OS_MAIN_BIN) --sym $(OS_MAIN_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
 
 sim-bootos: os-build sd-img
 	python3 $(SIM) $(BOOTOS_BIN) --sym $(BOOTOS_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
+
+sim-eth-thinsrv: os-build thin-root
+	@echo "==> Booting 8-core BootOS-Thin over virtual RGMII Ethernet -> UDP $(ETH_THINSRV_UDP)"
+	@echo "    (Ensure thinsrv is running with default_root_dir = \"$(CURDIR)/$(THIN_ROOT_DIR)\" and 127.0.0.1 allowed)"
+	$(PYTHON) $(SIM) $(BOOTOS_THIN_BIN) --sym $(BOOTOS_THIN_LST) --enable-eth --eth-thinsrv-udp $(ETH_THINSRV_UDP) --worker $(BUILD_DIR)/worker_stub.bin --workers 7 --startaddr 0x0100
+
+sim-eth-mock: os-build thin-root
+	@echo "==> Booting 8-core BootOS-Thin over virtual RGMII Ethernet -> built-in MockThinServer ($(THIN_ROOT_DIR))"
+	$(PYTHON) $(SIM) $(BOOTOS_THIN_BIN) --sym $(BOOTOS_THIN_LST) --enable-eth --eth-thinsrv-dir $(THIN_ROOT_DIR) --worker $(BUILD_DIR)/worker_stub.bin --workers 7 --startaddr 0x0100
 
 os-test: test-os
 
@@ -2103,4 +2130,4 @@ test-act4-v3: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_act4_v3.py
 
 clean-os:
-	rm -rf $(OS_BUILD) $(SD_SRC_DIR)
+	rm -rf $(OS_BUILD) $(SD_SRC_DIR) $(THIN_ROOT_DIR)

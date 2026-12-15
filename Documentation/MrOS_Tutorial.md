@@ -18,6 +18,10 @@ make sim-os
 
 # Or boot through Stage-1 BootOS (loads /MR.OS from SD Card or ThinServer)
 make sim-bootos
+
+# Or boot 8-core BootOS-Thin over virtual RGMII Ethernet (built-in mock or live thinsrv)
+make sim-eth-mock
+make sim-eth-thinsrv                   # connects to live thinsrv on ETH_THINSRV_UDP=127.0.0.1:9000
 ```
 
 ### Option B — ULX3S-85F FPGA (SD Card + Optional ThinServer at `/NET`)
@@ -34,25 +38,29 @@ make ulx3s-prog
 make ulx3s-term
 ```
 
-### Option C — Colorlight 5A-75B rev 8.0 (8 Full 64K-Word SDRAM Cores via ThinServer)
+### Option C — Colorlight 5A-75B rev 8.0 (8 Full 64K-Word SDRAM Cores via RGMII Ethernet / ThinServer)
 ```bash
-# 1. Stage ThinServer root with the 8-core ThinServer-root MR.OS image
-make os-build sd-img
-rm -rf build/thin_root && cp -R build/sd_root build/thin_root
-cp build/os/os_main_thin.bin build/thin_root/MR.OS
+# 1. Build Mr OS, all 26 /BIN/*.PRG apps, and stage build/thin_root (MR.OS = os_main_thin.bin)
+make thin-root
 
-# 2. Build & program the 8-core SDRAM + BootOS-Thin bitstream (LFE5U-25F @ 72 MHz)
+# 2. Build & program the 8-core SDRAM + 4K BRAM BootOS-Thin + RGMII Ethernet bitstream (72 MHz)
+#    Default RJ45 port is U11 (CL5_ETH_PORT=0); pass CL5_ETH_PORT=1 for U13
 make cl5-sdram-8core
 make cl5-prog CL5_CABLE=ft2232          # or: make cl5-flash CL5_CABLE=ft2232
 
-# 3a. Bridge J19 USB-UART to a running Rust ThinServer:
-thinsrv --bind 0.0.0.0:9000 --fs-root build/thin_root
-python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --server 127.0.0.1:9000
+# 3. Start Rust ThinServer with a config file (e.g. thinsrv.toml:
+#    bind_addr="0.0.0.0:9000", enforce_allowlist=false, default_root_dir="./build/thin_root"):
+thinsrv --config thinsrv.toml
 
-# 3b. Or use the built-in Python MockThinServer (no Rust binary needed):
+# 4a. Primary — Native Gigabit/100M RGMII Ethernet: plug RJ45 into U11 (or U13) and open UART console:
+make cl5-term CL5_BAUD=115200           # J19: DATA_LED-=TX/T6, KEY+=RX/R7 (DHCP or 192.168.1.50 fallback)
+
+# 4b. Preserved Fallback — Single-UART J19 bridge (if no RJ45 Ethernet link is present):
+python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --server 127.0.0.1:9000
+#     Or standalone built-in Python MockThinServer (no Rust binary needed):
 python3 tools/thinsrv_bridge.py --port /dev/cu.usbserial-XXXX --baud 115200 --mock-root build/thin_root
 ```
-BootOS-Thin (`1,919` words in Core 0's 2K local BRAM) relocates to `0xEE00`, streams `/MR.OS` into Core 0's 64K-word SDRAM slice, and drops straight into `mr4:/WORK> ` with 8 cores online. Updating `build/thin_root/MR.OS` and running `! REBOOT` cold-reloads the new kernel without reflashing the FPGA!
+`BootOS-Thin` (`3,547` words in Core 0's 4K local BRAM) configures the `RTL8211FD` PHY (`TXDLY`/`RXDLY` + 1000M/100M auto-adapt), relocates to `0xE000` (with `"BOOT"` trampoline at `0xEE00`), streams `/MR.OS` over UDP (or J19 UART if link is down) into Core 0's 64K-word SDRAM slice, and drops straight into `mr4:/WORK> ` with 8 cores online. Updating `build/thin_root/MR.OS` and running `! REBOOT` cold-reloads the new kernel without reflashing the FPGA!
 
 ---
 
@@ -155,10 +163,16 @@ Mr OS includes a complete resident toolchain:
 
 ## Lesson 4: ThinServer, Wall-Clock Time, GUI Apps, Networking & Games
 
-On Colorlight 5A-75B, ThinServer mounts directly at `/` on boot. On ULX3S, run `thinsrv connect` to mount ThinServer at `/NET` alongside your SD Card at `/` (you can freely `cp` between `/` and `/NET`!).
+On Colorlight 5A-75B, `BootOS-Thin` and Mr OS auto-connect over Gigabit/100M RGMII Ethernet (DHCP or `192.168.1.50` static fallback, falling back to J19 UART bridge if link is down) and mount ThinServer at `/`. On ULX3S, run `thinsrv connect` to mount ThinServer at `/NET` alongside your SD Card at `/` (you can freely `cp` between `/` and `/NET`!).
 
 ```text
-thinsrv status                     # Check session & server capabilities
+net status                         # Show RGMII link speed, MAC, IPv4, ARP & UDP ThinServer stats
+net dhcp                           # Acquire IPv4 lease via DHCP (falls back to 192.168.1.50/24)
+net static 192.168.1.50            # Configure static IPv4 [netmask] [gateway]
+net ping 192.168.1.1               # Send ICMP Echo Request (ARP-resolved automatically)
+thinsrv status                     # Check session, transport (eth vs uart) & server capabilities
+thinsrv eth 192.168.1.10 9000      # Connect to ThinServer directly over RGMII Ethernet UDP
+thinsrv uart                       # Switch ThinServer transport to single-UART 0xFE 0xCA bridge
 date                               # Synced wall-clock date/time
 time ! WC /DOC/TUTORIAL.ROF        # Measure execution time
 console remote                     # Multiplex shell over ThinServer console (Ctrl-\ local detach)

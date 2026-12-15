@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-tools/test_eth_thinsrv.py - Automated end-to-end regression suite for Track S.7b
+tools/test_eth_thinsrv.py - Automated end-to-end regression suite for Track S.7b + S.7d
 (Native 1000M/100M RGMII Ethernet + MDIO + ARP/ICMP/DHCP + Dual-Transport ThinServer).
 
 Tests:
@@ -25,14 +25,20 @@ Tests:
   6. cable_unplugged_uart_fallback:
      Boots with `enable_eth=True, link_up=False` plus UART ThinServer bridge attached;
      verifies instant link-down detection and seamless fallback to UART `0xFE 0xCA`.
+  7. live_udp_socket_forwarding:
+     Exercises VirtualEthLan(udp_forward_addr=("127.0.0.1", srv_port)) over real
+     OS loopback SOCK_DGRAM sockets with an 8-core BootOS-Thin -> /MR.OS boot,
+     VFS read/write, and worker `!LS`, matching `make sim-eth-thinsrv`.
 """
 
 from __future__ import annotations
 
 import argparse
 import shutil
+import socket
 import sys
 import tempfile
+import threading
 import traceback
 from collections import deque
 from pathlib import Path
@@ -48,7 +54,7 @@ import thinsrv_proto as tp  # noqa: E402
 
 
 class EthThinServerHarness:
-    """4-core simulator harness with VirtualEthLan + optional preserved UART bridge."""
+    """Multi-core simulator harness with VirtualEthLan + optional preserved UART bridge."""
 
     def __init__(
         self,
@@ -63,10 +69,13 @@ class EthThinServerHarness:
         workers: int = 3,
         fixed_time_secs: int = 1770000000,
         net_endpoints: dict | None = None,
+        udp_forward_addr: tuple[str, int] | None = None,
     ):
+        srv_port = udp_forward_addr[1] if udp_forward_addr is not None else tp.THINS_DEFAULT_PORT
         self.server = tp.MockThinServer(
             sandbox_root,
             server_name="EthTestThinServer",
+            port=srv_port,
             fixed_time_secs=fixed_time_secs,
             net_endpoints=net_endpoints,
         )
@@ -75,7 +84,9 @@ class EthThinServerHarness:
             link_up=link_up,
             dhcp_enabled=dhcp_enabled,
             discovery_enabled=discovery_enabled,
-            mock_thinserver=self.server,
+            thinsrv_port=srv_port,
+            mock_thinserver=None if udp_forward_addr is not None else self.server,
+            udp_forward_addr=udp_forward_addr,
         )
         self.eth_mac = mr4sim.EthMacSim(lan=self.lan)
 
@@ -223,6 +234,7 @@ class EthThinServerHarness:
         return b"\xFE\xCA" in raw
 
     def close(self) -> None:
+        self.lan.close()
         self.server.close_all()
 
 
@@ -455,8 +467,84 @@ def test_cable_unplugged_uart_fallback() -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test 7: Live Host Loopback UDP Socket Forwarding (make sim-eth-thinsrv path)
+# ------------------------------------------------------------------------------
+def test_live_udp_socket_forwarding() -> None:
+    bootos_thin = OS_BUILD / "bootos_thin.bin"
+    kernel_thin = OS_BUILD / "os_main_thin.bin"
+    ls_prg = OS_BUILD / "ls.prg"
+    assert bootos_thin.exists() and kernel_thin.exists() and ls_prg.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "WORK").mkdir()
+        (root / "BIN").mkdir()
+        shutil.copy(kernel_thin, root / "MR.OS")
+        shutil.copy(ls_prg, root / "BIN" / "LS.PRG")
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.settimeout(0.05)
+        srv_port = srv_sock.getsockname()[1]
+
+        stop_evt = threading.Event()
+        datagram_count = [0]
+
+        h = EthThinServerHarness(
+            bootos_thin,
+            root,
+            workers=7,
+            udp_forward_addr=("127.0.0.1", srv_port),
+        )
+
+        def udp_loop() -> None:
+            while not stop_evt.is_set():
+                try:
+                    data, addr = srv_sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if data:
+                    datagram_count[0] += 1
+                    for reply in h.server.handle_packet(data):
+                        srv_sock.sendto(reply, addr)
+
+        srv_thread = threading.Thread(target=udp_loop, daemon=True)
+        srv_thread.start()
+        try:
+            boot_out = h.step_until("mr4:/WORK> ", max_steps=60_000_000)
+            assert "Mr OS BootOS v0.2 (ThinServer)" in boot_out, f"Missing BootOS banner:\n{boot_out}"
+            assert "ETH: OK" in boot_out, f"BootOS-Thin did not use Ethernet:\n{boot_out}"
+            assert f"eth=10.0.2.2:{srv_port}" in boot_out, f"Expected live UDP server eth=10.0.2.2:{srv_port} in boot log:\n{boot_out}"
+            assert "MicroRISC4 OS" in boot_out, f"os_main_thin.bin did not boot:\n{boot_out}"
+
+            out_ps = h.run_cmd("ps", expect_prompt="mr4:/WORK> ")
+            assert "7" in out_ps, f"Expected all 8 cores (0..7) in ps:\n{out_ps}"
+
+            h.run_cmd("write liveudp.txt LIVE_UDP_OK", expect_prompt="mr4:/WORK> ")
+            out_cat = h.run_cmd("cat liveudp.txt", expect_prompt="mr4:/WORK> ")
+            assert "LIVE_UDP_OK" in out_cat, f"Expected LIVE_UDP_OK over loopback UDP:\n{out_cat}"
+
+            out_ls = h.run_cmd("!LS", expect_prompt="mr4:/WORK> ")
+            assert "liveudp.txt" in out_ls.lower(), f"Expected liveudp.txt from worker !LS:\n{out_ls}"
+
+            out_st = h.run_cmd("thinsrv status", expect_prompt="mr4:/WORK> ")
+            assert f"eth=10.0.2.2:{srv_port}" in out_st, f"Expected eth=10.0.2.2:{srv_port} in status:\n{out_st}"
+
+            assert datagram_count[0] > 10, f"Expected live OS UDP datagrams > 10, got {datagram_count[0]}"
+            assert not h.has_uart_bridge_frames(), "Expected 0 UART 0xFE 0xCA frames on Ethernet UDP path"
+            assert not h.bad_writes, f"Illegal low-memory writes: {h.bad_writes[:5]}"
+        finally:
+            stop_evt.set()
+            srv_thread.join(timeout=1.0)
+            srv_sock.close()
+            h.close()
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="MR4OS Track S.7b Ethernet ThinServer regression tests")
+    ap = argparse.ArgumentParser(description="MR4OS Track S.7 Ethernet ThinServer regression tests")
     ap.add_argument(
         "--sd-image",
         default=str(OS_BUILD / "sd.img"),
@@ -471,6 +559,7 @@ def main() -> int:
         ("full_vfs_workers_fetch_console_keepalive", test_full_vfs_workers_fetch_console_keepalive),
         ("static_ip_and_manual_server", test_static_ip_and_manual_server),
         ("cable_unplugged_uart_fallback", test_cable_unplugged_uart_fallback),
+        ("live_udp_socket_forwarding", test_live_udp_socket_forwarding),
     ]
 
     passed = 0

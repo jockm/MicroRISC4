@@ -27,7 +27,8 @@ pwd, cd, ls [-l], mkdir, rmdir Directory navigation & management
 cat, stat, cp, mv, rm, df      File operations (SD / & /NET)
 write, append, echo, clear     File & terminal helpers
 date, time <cmd>, console      ThinServer time & remote console
-thinsrv [connect|ping|status]  ThinServer v1 transport control
+net [status|dhcp|static|ping]  RGMII Ethernet config & ICMP ping
+thinsrv [connect|eth|uart|...] ThinServer UDP/UART transport
 set, unset, expr, [ ... ]      Variables, arithmetic & conditions
 do / @ <script.do> [args]      Run .DO shell script ($1..$9)
 .fi

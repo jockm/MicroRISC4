@@ -93,13 +93,18 @@ arrays, and `import[COND]` conditional compilation (`-D NAME=VAL`).
 .in 4
 Stage-1 `BootOS` loads `/MR.OS` from SD Card or ThinServer on power-up
 (press any key during countdown for the interactive boot menu). On
-Colorlight 5A-75B (`cl5-sdram-8core`), overwriting `/MR.OS` on
-ThinServer and running `! REBOOT` cold-reloads the new kernel live.
+Colorlight 5A-75B (`cl5-sdram-8core`), `BootOS-Thin` boots `/MR.OS`
+over Gigabit/100M RGMII Ethernet (DHCP or `192.168.1.50` fallback, or
+J19 UART bridge if link is down); overwriting `/MR.OS` on ThinServer
+and running `! REBOOT` cold-reloads the new kernel live.
 .sp 1
 When connected to ThinServer (automatically on Colorlight, or via
 `thinsrv connect` on ULX3S at `/NET`):
 .sp 1
 .nf
+net status                     Check RGMII link, IP & UDP status
+net ping 192.168.1.1           Send ICMP ping (ARP auto-resolved)
+thinsrv eth 192.168.1.10 9000  Connect manually via Ethernet UDP
 date                           Synced wall-clock time
 time ! WC /DOC/TUTORIAL.ROF    Time any command or worker app
 console remote                 Switch terminal to ThinServer console

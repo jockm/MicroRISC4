@@ -234,17 +234,22 @@ make os-build
 # Pack /MR.OS, /BIN/*.PRG, /LIB/*.A4, /DOC/*.ROF, and /WORK into a 16 MB FAT32 SD image (/tmp/mr4_sd.img)
 make sd-img
 
-# Boot Core 0 + 3 worker cores directly in mr4sim.py (or via Stage-1 BootOS loading /MR.OS)
+# Stage ThinServer root directory (build/thin_root with MR.OS = os_main_thin.bin)
+make thin-root
+
+# Boot Core 0 + worker cores in mr4sim.py (SD, Stage-1 BootOS, or 8-core RGMII Ethernet ThinServer)
 make sim-os
 make sim-bootos
+make sim-eth-mock             # 8-core BootOS-Thin -> virtual RGMII Ethernet -> MockThinServer
+make sim-eth-thinsrv          # 8-core BootOS-Thin -> virtual RGMII Ethernet -> UDP ETH_THINSRV_UDP=127.0.0.1:9000
 
 # Build FPGA bitstreams:
 make ulx3s-mr4os              # ULX3S-85F 4-core direct boot (64K BRAM)
 make ulx3s-mr4os-bootos       # ULX3S-85F 4-core BootOS (8K BRAM, loads /MR.OS from SD or ThinServer)
-make cl5-sdram-8core          # Colorlight 5A-75B 8-core SDRAM + 2K BRAM BootOS-Thin (72 MHz)
+make cl5-sdram-8core          # Colorlight 5A-75B 8-core SDRAM + 4K BRAM BootOS-Thin + RGMII Ethernet (72 MHz)
 
 # Run OS & Phase 5/5b regression suites
-make test-os test-thinsrv test-shell2 test-softtools test-lfn test-bootos
+make test-os test-thinsrv test-eth test-shell2 test-softtools test-lfn test-bootos
 ```
 
 On boot, Core 0 initializes the process table, mounts FAT32 (or ThinServer on Colorlight), changes to `/WORK` when present, executes `/BIN/BOOT.DO` if present, and displays the current directory in the prompt:
@@ -356,7 +361,8 @@ Every built-in (except `echo`/`[`) accepts `--help` / `-h`, and every `/BIN/*.PR
 | `cp` / `mv` / `rm` | `cp\|mv <src> <dst>` / `rm <file>` | Copy (including across `/` and `/NET`), rename/move, or delete files |
 | `df` | `df` | Print filesystem cluster/space usage |
 | `date` / `time` | `date` / `time <cmd>` | Display synced wall-clock time or time any built-in / foreground `!APP` |
-| `thinsrv` | `thinsrv [connect\|ping\|status]` | Connect, ping, or inspect single-UART ThinServer v1 mount (`/NET` or `/`) |
+| `net` | `net [status\|dhcp\|static\|ping]` | Configure/inspect Colorlight RGMII Ethernet, DHCP/`192.168.1.50`, ARP, and ICMP ping |
+| `thinsrv` | `thinsrv [connect\|eth\|uart\|ping\|status]` | Connect over RGMII UDP (`eth <ip> [port]`) or J19 UART (`uart`), ping, or inspect ThinServer mount |
 | `console` | `console [local\|remote\|status]` | Switch shell I/O between local UART and ThinServer remote console (`Ctrl-\` detaches) |
 | `set` / `unset` | `set [K=V \| K = A OP B]` / `unset K` | Manage shell variables (`$K`, `${K}`, `$?`) and 16-bit integer arithmetic |
 | `expr` / `[ ... ]` | `expr <A OP B>` / `[ <cond> ]` | Evaluate signed 16-bit expressions and file/string/integer conditions (`-e/-f/-d/-z/-n`, `-eq..-ge`) |

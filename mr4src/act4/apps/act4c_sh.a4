@@ -936,12 +936,6 @@ void main(void) {
           LD0 R0
           INC R0
           TRAP R0, 0x23 }
-    while (is_sp(getbyte(args, i)) != 0) { i++; }
-    if (getbyte(args, i) == 45 && (getbyte(args, i + 1) == 104 || getbyte(args, i + 1) == 45)) {
-        s_puts("Usage: ACT4CSH --compile <in.a4> <out.asm>\r\n  Compact self-hosting ACT4 bootstrap compiler.\r\n");
-        s_exit(0);
-    }
-    i = 0;
     while (j < 3) {
         while (is_sp(getbyte(args, i)) != 0) { i++; }
         if (j == 2) { d = opath; } else { d = ipath; }
@@ -956,6 +950,8 @@ void main(void) {
         setbyte(d, n, 0);
         if (j == 0) {
             if (n == 0) { usage(0); }
+            if (streq(ipath, "-h") != 0) { usage(0); }
+            if (streq(ipath, "--help") != 0) { usage(0); }
             if (streq(ipath, "--compile") == 0) { usage(1); }
         }
         j++;

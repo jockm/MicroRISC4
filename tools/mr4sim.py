@@ -23,6 +23,8 @@ from pathlib import Path
 import os
 import argparse
 import select
+import socket
+import struct
 from collections import deque
 
 try:
@@ -64,6 +66,15 @@ CAP_SDRAM_CACHE  = 1 << 9
 CAP_PIPELINED    = 1 << 10
 CAP_FP4          = 1 << 11
 CAP_VEC          = 1 << 12
+CAP_ETH          = 1 << 13
+ADDR_ETH_CTRL_STAT = 0x0048
+ADDR_ETH_RX_LEN    = 0x0049
+ADDR_ETH_DATA      = 0x004A
+ADDR_ETH_TX_LEN    = 0x004B
+ADDR_ETH_MAC0      = 0x004C
+ADDR_ETH_MAC1      = 0x004D
+ADDR_ETH_MAC2      = 0x004E
+ADDR_ETH_MDIO      = 0x004F
 TRAP_BASE       = 0x0100
 
 # MicroRISC4 Primary Opcodes (Bits [7:4] / [15:12])
@@ -214,6 +225,530 @@ class SpiSdCard:
             self.tx_queue = [0x00]
 
         return 0xFF
+
+# === RGMII 1000M/100M Ethernet MAC + RTL8211FD MDIO + Virtual LAN Simulator ===
+def _eth_ip_bytes(ip_str: str) -> bytes:
+    parts = [int(p) & 0xFF for p in ip_str.strip().split(".")]
+    assert len(parts) == 4
+    return bytes(parts)
+
+
+def _eth_bytes_ip(b: bytes) -> str:
+    return ".".join(str(x) for x in b[:4])
+
+
+def _eth_inet_checksum(data: bytes) -> int:
+    if len(data) & 1:
+        data = data + b"\x00"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += (data[i] << 8) | data[i + 1]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+class Rtl8211fdMdioSim:
+    """Bit-banged Clause-22 MDIO responder emulating Realtek RTL8211FD."""
+
+    def __init__(self, phy_addr: int = 1, link_up: bool = True, speed_mbps: int = 1000):
+        self.phy_addr = phy_addr & 0x1F
+        self.link_up = link_up
+        self.speed_mbps = 1000 if speed_mbps == 1000 else 100
+        self.cur_page = 0
+        self.pages: dict[int, dict[int, int]] = {
+            0x0D08: {17: 0x0000, 21: 0x0000},
+        }
+        self._last_mdc = 0
+        self._oe = 0
+        self._o = 0
+        self._mdio_in = 1
+        self._state = "IDLE"
+        self._ones = 0
+        self._hdr_bits: list[int] = []
+        self._bit_idx = 0
+        self._cur_op = 0
+        self._cur_phy = 0
+        self._cur_reg = 0
+        self._cur_val = 0
+        self._wr_data = 0
+
+    @property
+    def txdly_enabled(self) -> bool:
+        return (self.pages.get(0x0D08, {}).get(17, 0) & 0x0100) != 0
+
+    @property
+    def rxdly_enabled(self) -> bool:
+        return (self.pages.get(0x0D08, {}).get(21, 0) & 0x0008) != 0
+
+    def _read_reg(self, reg: int) -> int:
+        if reg == 31:
+            return self.cur_page & 0xFFFF
+        if self.cur_page == 0x0D08:
+            return self.pages[0x0D08].get(reg, 0x0000) & 0xFFFF
+        if self.cur_page == 0x0A43 and reg == 26:
+            if not self.link_up:
+                return 0x0000
+            spd = 0x0020 if self.speed_mbps == 1000 else 0x0010
+            return 0x0008 | 0x0004 | spd  # duplex=1, link=1, speed=1000/100
+        # Standard IEEE 802.3 Clause-22 registers (page 0)
+        if reg == 0:
+            return 0x1140
+        if reg == 1:
+            return 0x796D if self.link_up else 0x7949
+        if reg == 2:
+            return 0x001C
+        if reg == 3:
+            return 0xC916
+        if reg == 9:
+            return 0x0200
+        if reg == 10:
+            return 0x3800 if (self.link_up and self.speed_mbps == 1000) else 0x0000
+        return self.pages.get(self.cur_page, {}).get(reg, 0x0000) & 0xFFFF
+
+    def _write_reg(self, reg: int, val: int) -> None:
+        val &= 0xFFFF
+        if reg == 31:
+            self.cur_page = val
+            return
+        if self.cur_page == 0x0D08:
+            self.pages.setdefault(0x0D08, {})[reg] = val
+            return
+        if reg == 0 and (val & 0x8000):
+            self.cur_page = 0
+            return
+        self.pages.setdefault(self.cur_page, {})[reg] = val
+
+    def read_mmio(self) -> int:
+        return ((self._mdio_in & 1) << 15) | ((self._oe & 1) << 2) | ((self._o & 1) << 1) | (self._last_mdc & 1)
+
+    def write_mmio(self, val: int) -> None:
+        mdc = val & 1
+        o = (val >> 1) & 1
+        oe = (val >> 2) & 1
+        rising = (self._last_mdc == 0) and (mdc == 1)
+        self._last_mdc = mdc
+        self._o = o
+        self._oe = oe
+        if not rising:
+            return
+
+        if self._state == "IDLE":
+            self._mdio_in = 1
+            if oe and o == 1:
+                self._ones += 1
+            elif oe and o == 0 and self._ones >= 4:
+                self._state = "START1"
+                self._ones = 0
+            else:
+                self._ones = 0
+        elif self._state == "START1":
+            if oe and o == 1:
+                self._state = "HDR"
+                self._hdr_bits = []
+            else:
+                self._state = "IDLE"
+                self._ones = 0
+        elif self._state == "HDR":
+            if not oe:
+                self._state = "IDLE"
+                return
+            self._hdr_bits.append(o)
+            if len(self._hdr_bits) == 12:
+                bits = self._hdr_bits
+                self._cur_op = (bits[0] << 1) | bits[1]
+                phy = 0
+                for b in bits[2:7]:
+                    phy = (phy << 1) | b
+                reg = 0
+                for b in bits[7:12]:
+                    reg = (reg << 1) | b
+                self._cur_phy = phy
+                self._cur_reg = reg
+                if self._cur_op == 0b10:  # READ
+                    self._cur_val = self._read_reg(reg) if phy == self.phy_addr else 0xFFFF
+                    self._state = "RD_TA0"
+                elif self._cur_op == 0b01:  # WRITE
+                    self._state = "WR_TA0"
+                else:
+                    self._state = "IDLE"
+        elif self._state == "RD_TA0":
+            self._mdio_in = 1
+            self._state = "RD_TA1"
+        elif self._state == "RD_TA1":
+            self._mdio_in = 0 if self._cur_phy == self.phy_addr else 1
+            self._bit_idx = 0
+            self._state = "RD_DATA"
+        elif self._state == "RD_DATA":
+            shift = 15 - self._bit_idx
+            self._mdio_in = (self._cur_val >> shift) & 1
+            self._bit_idx += 1
+            if self._bit_idx >= 16:
+                self._state = "IDLE"
+                self._ones = 0
+        elif self._state == "WR_TA0":
+            self._state = "WR_TA1"
+        elif self._state == "WR_TA1":
+            self._wr_data = 0
+            self._bit_idx = 0
+            self._state = "WR_DATA"
+        elif self._state == "WR_DATA":
+            self._wr_data = ((self._wr_data << 1) | o) & 0xFFFF
+            self._bit_idx += 1
+            if self._bit_idx >= 16:
+                if self._cur_phy == self.phy_addr:
+                    self._write_reg(self._cur_reg, self._wr_data)
+                self._state = "IDLE"
+                self._ones = 0
+
+
+class VirtualEthLan:
+    """Virtual switched Ethernet LAN providing ARP, ICMP ping, DHCP & ThinServer UDP."""
+
+    def __init__(
+        self,
+        *,
+        speed_mbps: int = 1000,
+        link_up: bool = True,
+        dhcp_enabled: bool = True,
+        discovery_enabled: bool = True,
+        gw_ip: str = "10.0.2.2",
+        offered_ip: str = "10.0.2.15",
+        netmask: str = "255.255.255.0",
+        thinsrv_port: int = 9000,
+        mock_thinserver=None,
+        udp_forward_addr: tuple[str, int] | None = None,
+    ):
+        self.speed_mbps = speed_mbps
+        self.link_up = link_up
+        self.dhcp_enabled = dhcp_enabled
+        self.discovery_enabled = discovery_enabled
+        self.gw_mac = b"\x02\x54\x53\x00\x00\x01"  # 02:54:53:00:00:01
+        self.gw_ip_b = _eth_ip_bytes(gw_ip)
+        self.offered_ip_b = _eth_ip_bytes(offered_ip)
+        self.netmask_b = _eth_ip_bytes(netmask)
+        self.thinsrv_port = thinsrv_port
+        self.mock_thinserver = mock_thinserver
+        self.udp_forward_addr = udp_forward_addr
+        self._udp_sock: socket.socket | None = None
+        if self.udp_forward_addr is not None:
+            self._udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._udp_sock.setblocking(False)
+            self._udp_sock.bind(("0.0.0.0", 0))
+
+        self.mac_sim: "EthMacSim | None" = None
+        self.tx_frames: list[bytes] = []
+        self.rx_frames: list[bytes] = []
+        self.arp_table: dict[str, bytes] = {}
+        self.icmp_replies: list[tuple[str, int, int, bytes]] = []
+        self.last_client_mac: bytes | None = None
+        self.last_client_ip_b: bytes = self.offered_ip_b
+        self.last_client_port: int = 49152
+        self._ip_ident = 1
+
+    def attach(self, mac_sim: "EthMacSim") -> None:
+        self.mac_sim = mac_sim
+
+    def _emit_rx(self, frame: bytes) -> None:
+        if self.mac_sim is not None:
+            self.rx_frames.append(frame)
+            self.mac_sim.enqueue_rx(frame)
+
+    def _build_eth_ipv4(self, dst_mac: bytes, src_mac: bytes, proto: int, src_ip: bytes, dst_ip: bytes, payload: bytes) -> bytes:
+        tot_len = 20 + len(payload)
+        ident = self._ip_ident
+        self._ip_ident = (self._ip_ident + 1) & 0xFFFF
+        ip_hdr_no_chk = struct.pack(
+            "!BBHHHBBH4s4s",
+            0x45, 0x00, tot_len, ident, 0x4000, 64, proto, 0, src_ip, dst_ip,
+        )
+        ip_chk = _eth_inet_checksum(ip_hdr_no_chk)
+        ip_hdr = struct.pack(
+            "!BBHHHBBH4s4s",
+            0x45, 0x00, tot_len, ident, 0x4000, 64, proto, ip_chk, src_ip, dst_ip,
+        )
+        eth_hdr = dst_mac + src_mac + b"\x08\x00"
+        return eth_hdr + ip_hdr + payload
+
+    def _build_udp_frame(self, dst_mac: bytes, dst_ip: bytes, dst_port: int, src_port: int, udp_payload: bytes, src_ip: bytes | None = None) -> bytes:
+        sip = src_ip if src_ip is not None else self.gw_ip_b
+        udp_hdr = struct.pack("!HHHH", src_port & 0xFFFF, dst_port & 0xFFFF, 8 + len(udp_payload), 0)
+        return self._build_eth_ipv4(dst_mac, self.gw_mac, 17, sip, dst_ip, udp_hdr + udp_payload)
+
+    def send_server_udp(self, raw_thins_pkt: bytes) -> None:
+        dst_mac = self.last_client_mac if self.last_client_mac is not None else (
+            self.mac_sim.mac_bytes() if self.mac_sim is not None else b"\x02\x4D\x52\x34\x00\x01"
+        )
+        frame = self._build_udp_frame(
+            dst_mac, self.last_client_ip_b, self.last_client_port, self.thinsrv_port, raw_thins_pkt
+        )
+        self._emit_rx(frame)
+
+    def inject_arp_request(self, target_ip: str, sender_ip: str | None = None, sender_mac: bytes | None = None) -> None:
+        smac = sender_mac or self.gw_mac
+        sip = _eth_ip_bytes(sender_ip) if sender_ip else self.gw_ip_b
+        tip = _eth_ip_bytes(target_ip)
+        eth = b"\xFF\xFF\xFF\xFF\xFF\xFF" + smac + b"\x08\x06"
+        arp = struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 1, smac, sip, b"\x00" * 6, tip)
+        self._emit_rx(eth + arp)
+
+    def inject_icmp_ping(self, dst_ip: str, dst_mac: bytes, ident: int = 0x1234, seq: int = 1, data: bytes = b"mr4ping!") -> None:
+        icmp_no_chk = struct.pack("!BBHHH", 8, 0, 0, ident & 0xFFFF, seq & 0xFFFF) + data
+        chk = _eth_inet_checksum(icmp_no_chk)
+        icmp = struct.pack("!BBHHH", 8, 0, chk, ident & 0xFFFF, seq & 0xFFFF) + data
+        frame = self._build_eth_ipv4(dst_mac, self.gw_mac, 1, self.gw_ip_b, _eth_ip_bytes(dst_ip), icmp)
+        self._emit_rx(frame)
+
+    def poll_host_udp(self) -> None:
+        if self._udp_sock is None:
+            return
+        while True:
+            try:
+                data, _addr = self._udp_sock.recvfrom(4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            if data:
+                self.send_server_udp(data)
+
+    def _handle_dhcp(self, src_mac: bytes, bootp: bytes) -> None:
+        if not self.dhcp_enabled or len(bootp) < 240:
+            return
+        if bootp[236:240] != b"\x63\x82\x53\x63":
+            return
+        xid = bootp[4:8]
+        chaddr = bootp[28:34]
+        opts = bootp[240:]
+        msg_type = 0
+        pos = 0
+        while pos < len(opts):
+            code = opts[pos]
+            if code == 255:
+                break
+            if code == 0:
+                pos += 1
+                continue
+            if pos + 1 >= len(opts):
+                break
+            olen = opts[pos + 1]
+            oval = opts[pos + 2 : pos + 2 + olen]
+            if code == 53 and len(oval) >= 1:
+                msg_type = oval[0]
+            pos += 2 + olen
+        if msg_type == 1:
+            reply_type = 2  # DHCPOFFER
+        elif msg_type == 3:
+            reply_type = 5  # DHCPACK
+        else:
+            return
+
+        hdr = bytearray(236)
+        hdr[0] = 2  # BOOTREPLY
+        hdr[1] = 1  # Ethernet
+        hdr[2] = 6
+        hdr[4:8] = xid
+        hdr[16:20] = self.offered_ip_b   # yiaddr
+        hdr[20:24] = self.gw_ip_b        # siaddr
+        hdr[28:34] = chaddr
+        reply_opts = bytes([
+            53, 1, reply_type,
+            1, 4, *self.netmask_b,
+            3, 4, *self.gw_ip_b,
+            54, 4, *self.gw_ip_b,
+            51, 4, 0x00, 0x01, 0x51, 0x80,
+            255,
+        ])
+        dhcp_pkt = bytes(hdr) + b"\x63\x82\x53\x63" + reply_opts
+        frame = self._build_udp_frame(src_mac, b"\xFF\xFF\xFF\xFF", 68, 67, dhcp_pkt)
+        self._emit_rx(frame)
+
+    def on_client_tx(self, frame: bytes) -> None:
+        if len(frame) < 14:
+            return
+        self.tx_frames.append(frame)
+        src_mac = frame[6:12]
+        ethertype = struct.unpack_from("!H", frame, 12)[0]
+        if ethertype == 0x0806 and len(frame) >= 42:
+            htype, ptype, hlen, plen, oper = struct.unpack_from("!HHBBH", frame, 14)
+            if htype == 1 and ptype == 0x0800 and hlen == 6 and plen == 4:
+                sha = frame[22:28]
+                spa = frame[28:32]
+                tpa = frame[38:42]
+                self.arp_table[_eth_bytes_ip(spa)] = sha
+                if oper == 1 and tpa == self.gw_ip_b:
+                    eth = sha + self.gw_mac + b"\x08\x06"
+                    arp = struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 2, self.gw_mac, self.gw_ip_b, sha, spa)
+                    self._emit_rx(eth + arp)
+            return
+
+        if ethertype != 0x0800 or len(frame) < 34:
+            return
+        ip_pkt = frame[14:]
+        ver_ihl = ip_pkt[0]
+        if (ver_ihl >> 4) != 4:
+            return
+        ihl = (ver_ihl & 0x0F) * 4
+        ip_tot = struct.unpack_from("!H", ip_pkt, 2)[0]
+        if ihl < 20 or ip_tot < ihl or ip_tot > len(ip_pkt):
+            return
+        proto = ip_pkt[9]
+        src_ip = ip_pkt[12:16]
+        dst_ip = ip_pkt[16:20]
+        ip_body = ip_pkt[ihl:ip_tot]
+
+        if proto == 1 and len(ip_body) >= 8:  # ICMP
+            itype, icode, _ichk, ident, seq = struct.unpack_from("!BBHHH", ip_body, 0)
+            payload = ip_body[8:]
+            if itype == 8 and dst_ip == self.gw_ip_b:
+                r_nochk = struct.pack("!BBHHH", 0, 0, 0, ident, seq) + payload
+                rchk = _eth_inet_checksum(r_nochk)
+                r_icmp = struct.pack("!BBHHH", 0, 0, rchk, ident, seq) + payload
+                self._emit_rx(self._build_eth_ipv4(src_mac, self.gw_mac, 1, self.gw_ip_b, src_ip, r_icmp))
+            elif itype == 0:
+                self.icmp_replies.append((_eth_bytes_ip(src_ip), ident, seq, payload))
+            return
+
+        if proto == 17 and len(ip_body) >= 8:  # UDP
+            sport, dport, ulen, _uchk = struct.unpack_from("!HHHH", ip_body, 0)
+            if ulen < 8 or ulen > len(ip_body):
+                return
+            udp_pay = ip_body[8:ulen]
+            if dport == 67:
+                self._handle_dhcp(src_mac, udp_pay)
+                return
+            if dport == self.thinsrv_port:
+                if (not self.discovery_enabled) and len(udp_pay) >= 2 and udp_pay[1] == 0x01 and dst_ip == b"\xFF\xFF\xFF\xFF":
+                    return
+                self.last_client_mac = src_mac
+                self.last_client_ip_b = src_ip
+                self.last_client_port = sport
+                if self.mock_thinserver is not None:
+                    for reply in self.mock_thinserver.handle_packet(udp_pay):
+                        self._emit_rx(
+                            self._build_udp_frame(src_mac, src_ip, sport, self.thinsrv_port, reply)
+                        )
+                elif self._udp_sock is not None and self.udp_forward_addr is not None:
+                    self._udp_sock.sendto(udp_pay, self.udp_forward_addr)
+
+
+class EthMacSim:
+    """Simulated MicroRISC4 RGMII MAC MMIO peripheral (0x0048..0x004F)."""
+
+    def __init__(self, lan: VirtualEthLan | None = None, phy_addr: int = 1):
+        self.lan = lan if lan is not None else VirtualEthLan()
+        self.phy = Rtl8211fdMdioSim(
+            phy_addr=phy_addr, link_up=self.lan.link_up, speed_mbps=self.lan.speed_mbps
+        )
+        self.lan.attach(self)
+        self.mac_regs = [0x4D02, 0x3452, 0x0100]  # 02:4D:52:34:00:01
+        self.mac_en = 1
+        self.speed_1000 = 1
+        self.promisc = 0
+        self.tx_ovf = 0
+        self.rx_ovf = 0
+        self.tx_words: list[int] = []
+        self.rx_queue: deque[bytes] = deque()
+        self.rx_word_idx = 0
+
+    def mac_bytes(self) -> bytes:
+        return struct.pack("<HHH", self.mac_regs[0], self.mac_regs[1], self.mac_regs[2])
+
+    def enqueue_rx(self, frame: bytes) -> None:
+        if not self.mac_en or not self.phy.link_up:
+            return
+        if len(frame) < 14 or len(frame) > 1514:
+            return
+        dst = frame[:6]
+        if not self.promisc and dst != b"\xFF\xFF\xFF\xFF\xFF\xFF" and dst != self.mac_bytes():
+            return
+        if len(frame) < 60:
+            frame = frame + (b"\x00" * (60 - len(frame)))
+        if len(self.rx_queue) >= 16:
+            self.rx_ovf = 1
+            return
+        self.rx_queue.append(frame)
+
+    def read_reg(self, addr: int) -> int:
+        if addr == ADDR_ETH_CTRL_STAT:
+            self.lan.poll_host_udp()
+            spd_est = 1 if (self.phy.link_up and self.phy.speed_mbps == 1000) else 0
+            rx_avail = 1 if self.rx_queue else 0
+            return (
+                (spd_est << 15)
+                | (self.tx_ovf << 3)
+                | (self.rx_ovf << 2)
+                | (1 << 1)  # tx_rdy = 1
+                | rx_avail
+            )
+        if addr == ADDR_ETH_RX_LEN:
+            self.lan.poll_host_udp()
+            return len(self.rx_queue[0]) if self.rx_queue else 0
+        if addr == ADDR_ETH_DATA:
+            if not self.rx_queue:
+                return 0
+            frame = self.rx_queue[0]
+            off = self.rx_word_idx * 2
+            lo = frame[off] if off < len(frame) else 0
+            hi = frame[off + 1] if (off + 1) < len(frame) else 0
+            self.rx_word_idx += 1
+            if self.rx_word_idx >= ((len(frame) + 1) // 2):
+                self.rx_queue.popleft()
+                self.rx_word_idx = 0
+            return lo | (hi << 8)
+        if addr == ADDR_ETH_TX_LEN:
+            return 0
+        if addr == ADDR_ETH_MAC0:
+            return self.mac_regs[0] & 0xFFFF
+        if addr == ADDR_ETH_MAC1:
+            return self.mac_regs[1] & 0xFFFF
+        if addr == ADDR_ETH_MAC2:
+            return self.mac_regs[2] & 0xFFFF
+        if addr == ADDR_ETH_MDIO:
+            return self.phy.read_mmio() & 0xFFFF
+        return 0
+
+    def write_reg(self, addr: int, val: int) -> None:
+        val &= 0xFFFF
+        if addr == ADDR_ETH_CTRL_STAT:
+            self.mac_en = val & 1
+            self.speed_1000 = (val >> 1) & 1
+            self.promisc = (val >> 2) & 1
+            if val & 0x8000:
+                self.tx_words.clear()
+                self.rx_queue.clear()
+                self.rx_word_idx = 0
+                self.tx_ovf = 0
+                self.rx_ovf = 0
+        elif addr == ADDR_ETH_RX_LEN:
+            if self.rx_queue:
+                self.rx_queue.popleft()
+                self.rx_word_idx = 0
+        elif addr == ADDR_ETH_DATA:
+            if len(self.tx_words) < 768:
+                self.tx_words.append(val)
+            else:
+                self.tx_ovf = 1
+        elif addr == ADDR_ETH_TX_LEN:
+            raw = b"".join(struct.pack("<H", w) for w in self.tx_words)
+            self.tx_words.clear()
+            if 14 <= val <= 1514 and self.mac_en and self.phy.link_up:
+                speed_match = (self.speed_1000 == 1) == (self.phy.speed_mbps == 1000)
+                if speed_match:
+                    pkt = raw[:val]
+                    if len(pkt) < val:
+                        pkt = pkt + (b"\x00" * (val - len(pkt)))
+                    if len(pkt) < 60:
+                        pkt = pkt + (b"\x00" * (60 - len(pkt)))
+                    self.lan.on_client_tx(pkt)
+        elif addr == ADDR_ETH_MAC0:
+            self.mac_regs[0] = val
+        elif addr == ADDR_ETH_MAC1:
+            self.mac_regs[1] = val
+        elif addr == ADDR_ETH_MAC2:
+            self.mac_regs[2] = val
+        elif addr == ADDR_ETH_MDIO:
+            self.phy.write_mmio(val)
 
 # === Multi-Core NoC & Priority MBOX Simulator ===
 ADDR_NOC_TX_DATA    = 0x0020  # W: push payload word to selected local ch (NOC_SEL_CH)
@@ -997,6 +1532,8 @@ class MicroRISC4Sim:
         self.vec_acc = 0
         self.vec_stride = 0x0101
         self.vec_dst_stride = 0x0001
+        self.eth_mac = None
+        self.enable_eth = False
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -1819,6 +2356,8 @@ class MicroRISC4Sim:
                 return self.vec_stride & WORD_MASK
             if addr == 0x0047:
                 return self.vec_dst_stride & WORD_MASK
+        if self.enable_eth and 0x0048 <= addr <= 0x004F and self.eth_mac is not None:
+            return self.eth_mac.read_reg(addr) & WORD_MASK
         if addr == ADDR_CPU_VER:
             return CPU_VERSION_WORD
         if addr == ADDR_CPU_CAPS:
@@ -1835,6 +2374,8 @@ class MicroRISC4Sim:
                 caps |= CAP_FP4
             if getattr(self, "enable_vec", False):
                 caps |= CAP_VEC
+            if getattr(self, "enable_eth", False):
+                caps |= CAP_ETH
             if self.sd_card is not None:
                 caps |= CAP_SPI
             if self.sdram_cache is not None:
@@ -1940,6 +2481,9 @@ class MicroRISC4Sim:
                 self.vec_stride = val & WORD_MASK
             elif addr == 0x0047:
                 self.vec_dst_stride = val & WORD_MASK
+            return
+        elif self.enable_eth and 0x0048 <= addr <= 0x004F and self.eth_mac is not None:
+            self.eth_mac.write_reg(addr, val)
             return
         elif addr == 0x0018 and self.sd_card is not None:
             self.sd_card.set_ctrl(val)
@@ -2438,6 +2982,12 @@ def main():
     parser.add_argument("--enable-fpu", action="store_true", help="Enable IEEE-754 binary16 (fp16) FPU MMIO at 0x0030-0x0034 (sets CAP_FPU)")
     parser.add_argument("--enable-fp4", action="store_true", help="Enable OCP MXFP4 (E2M1) fp4x4 SIMD/dot MMIO at 0x0038-0x003C (sets CAP_FP4)")
     parser.add_argument("--enable-vec", action="store_true", help="Enable SRAM-streaming VectorEngine DMA MMIO at 0x0040-0x0047 (sets CAP_VEC)")
+    parser.add_argument("--enable-eth", action="store_true", help="Enable RGMII Ethernet MAC + MDIO MMIO at 0x0048-0x004F (sets CAP_ETH)")
+    parser.add_argument("--eth-speed", type=int, choices=(1000, 100), default=1000, help="Simulated RTL8211FD link speed in Mbps (default: 1000)")
+    parser.add_argument("--eth-link-down", action="store_true", help="Simulate unplugged Ethernet cable (PHY link down)")
+    parser.add_argument("--eth-no-dhcp", action="store_true", help="Disable virtual DHCP server on VirtualEthLan")
+    parser.add_argument("--eth-thinsrv-dir", default=None, help="Serve a MockThinServer sandbox directory over UDP port 9000 on the virtual LAN")
+    parser.add_argument("--eth-thinsrv-udp", default=None, help="Forward ThinServer UDP port 9000 packets to a live host UDP server (HOST:PORT)")
     parser.add_argument("--trapbase", type=lambda x: int(x, 0), default=0x0100, help="Vector table base address (default: 0x0010)")
     parser.add_argument("--startaddr", type=lambda x: int(x, 0), default=None,
                         help="Starting word address (hex e.g. 0x0100). Default: reset vector at mem[0xFFF0]")
@@ -2468,6 +3018,28 @@ def main():
     sim.enable_fpu = args.enable_fpu
     sim.enable_fp4 = args.enable_fp4
     sim.enable_vec = args.enable_vec
+    if args.enable_eth or args.eth_thinsrv_dir or args.eth_thinsrv_udp:
+        udp_fwd = None
+        if args.eth_thinsrv_udp:
+            if ":" in args.eth_thinsrv_udp:
+                h, p = args.eth_thinsrv_udp.rsplit(":", 1)
+                udp_fwd = (h, int(p, 0))
+            else:
+                udp_fwd = (args.eth_thinsrv_udp, 9000)
+        mock_srv = None
+        if args.eth_thinsrv_dir:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import thinsrv_proto as tp
+            mock_srv = tp.MockThinServer(Path(args.eth_thinsrv_dir), server_name="Mr4SimThinServer")
+        lan = VirtualEthLan(
+            speed_mbps=args.eth_speed,
+            link_up=not args.eth_link_down,
+            dhcp_enabled=not args.eth_no_dhcp,
+            mock_thinserver=mock_srv,
+            udp_forward_addr=udp_fwd,
+        )
+        sim.enable_eth = True
+        sim.eth_mac = EthMacSim(lan=lan)
     sim.trap_base = args.trapbase & ADDR_MASK
     if args.sd_image:
         sim.sd_card = SpiSdCard(Path(args.sd_image).read_bytes())

@@ -1,0 +1,1488 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_eth.a4
+// Phase 5 S.7b: Native 1000M/100M RGMII Ethernet Driver, MDIO (RTL8211FD),
+// ARP, ICMP Ping, DHCP Client (with static fallback) & ThinServer UDP Discovery
+// ==============================================================================
+
+const u16 CAP_ETH_BIT          = 0x2000;
+const u16 ETH_RX_BUF_WORDS     = 300;
+const u16 ETH_TX_BUF_WORDS     = 170;
+const u16 ETH_THINS_LOCAL_PORT = 49152;
+const u16 ETH_THINS_DEF_PORT   = 9000;
+const u16 ETH_ARP_CAP          = 4;
+
+u16 eth_caps_reg @ 0x001C;
+u16 eth_ctrl_stat @ 0x0048;
+u16 eth_rx_len    @ 0x0049;
+u16 eth_data      @ 0x004A;
+u16 eth_tx_len    @ 0x004B;
+u16 eth_mac0      @ 0x004C;
+u16 eth_mac1      @ 0x004D;
+u16 eth_mac2      @ 0x004E;
+u16 eth_mdio      @ 0x004F;
+
+u16 eth_inited       = 0;
+u16 eth_phy_addr     = 1;
+u16 eth_phy_is_rtl   = 0;
+u16 eth_link_up      = 0;
+u16 eth_speed_1000   = 1;
+u16 eth_ip_valid     = 0;
+u16 eth_using_dhcp   = 0;
+u16 eth_srv_valid    = 0;
+u16 eth_srv_port     = ETH_THINS_DEF_PORT;
+u16 eth_ip_id        = 1;
+u16 eth_tx_cnt       = 0;
+u16 eth_rx_cnt       = 0;
+
+// Wire-order IPv4 (2w: LE words holding 4 network bytes) & MAC (3w)
+u16 eth_mac[3];
+u16 eth_ip[2];
+u16 eth_mask[2];
+u16 eth_gw[2];
+u16 eth_dhcp_srv[2];
+u16 eth_srv_ip[2];
+u16 eth_srv_mac[3];
+u16 eth_tx_hdr[22];
+u16 eth_tx_pkt[ETH_TX_BUF_WORDS];
+u16 eth_rx_buf[ETH_RX_BUF_WORDS];
+
+// 4-entry ARP cache: [ip0, ip1, mac0, mac1, mac2, valid] (8w stride)
+u16 eth_arp_ip0[ETH_ARP_CAP];
+u16 eth_arp_ip1[ETH_ARP_CAP];
+u16 eth_arp_mac0[ETH_ARP_CAP];
+u16 eth_arp_mac1[ETH_ARP_CAP];
+u16 eth_arp_mac2[ETH_ARP_CAP];
+u16 eth_arp_valid[ETH_ARP_CAP];
+u16 eth_arp_next     = 0;
+
+// ICMP ping reply tracking
+u16 eth_icmp_got_reply = 0;
+u16 eth_icmp_reply_seq = 0;
+
+u16 eth_htons(u16 x) {
+    return ((x & 0x00FF) << 8) | ((x >> 8) & 0x00FF);
+}
+
+u16 eth_has_hw(void) {
+    if ((eth_caps_reg & CAP_ETH_BIT) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 eth_checksum16(u16 *buf, u16 start_w, u16 nwords) {
+    u16 sum = 0;
+    u16 i   = 0;
+    u16 w   = 0;
+    while (i < nwords) {
+        w = buf[start_w + i];
+        sum = sum + w;
+        if (sum < w) {
+            sum++;
+        }
+        i++;
+    }
+    return sum ^ 0xFFFF;
+}
+
+void eth_print_ip(u16 *ip) {
+    u16 b = 0;
+    b = 0;
+    while (b < 4) {
+        uart_put_dec16(getbyte(ip, b));
+        if (b < 3) {
+            uart_putc(46);                  // '.'
+        }
+        b++;
+    }
+}
+
+void eth_print_mac(u16 *mac) {
+    u16 b = 0;
+    u16 v = 0;
+    while (b < 6) {
+        v = getbyte(mac, b);
+        uart_put_hex_digit(v >> 4);
+        uart_put_hex_digit(v);
+        if (b < 5) {
+            uart_putc(58);                  // ':'
+        }
+        b++;
+    }
+}
+
+// Parse dotted-quad IPv4 starting at `str_buf[off]`; advances `out_end[0]` to char after IP.
+// Returns 0 on success, 1 on syntax error.
+u16 eth_parse_ip_at(u16 *str_buf, u16 off, u16 *out_ip, u16 *out_end) {
+    u16 oct = 0;
+    u16 ch  = 0;
+    u16 acc = 0;
+    u16 dig = 0;
+
+    out_ip[0] = 0;
+    out_ip[1] = 0;
+    while (oct < 4) {
+        acc = 0;
+        dig = 0;
+        while (true) {
+            ch = getbyte(str_buf, off);
+            if (ch < 48 || ch > 57) {
+                break;
+            }
+            acc = (acc * 10) + (ch - 48);
+            dig++;
+            off++;
+            if (acc > 255) {
+                return 1;
+            }
+        }
+        if (dig == 0) {
+            return 1;
+        }
+        setbyte(out_ip, oct, acc);
+        if (oct < 3) {
+            if (ch != 46) {                 // '.'
+                return 1;
+            }
+            off++;
+        }
+        oct++;
+    }
+    out_end[0] = off;
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// Bit-Banged Clause-22 MDIO + Realtek RTL8211FD Configuration
+// ------------------------------------------------------------------------------
+void eth_mdio_bit_out(u16 b) {
+    u16 base = 4 | ((b & 1) << 1);          // mdio_oe=1, mdio_o=b
+    eth_mdio = base;                        // mdc=0
+    eth_mdio = base | 1;                    // mdc=1 (rising clock)
+}
+
+u16 eth_mdio_bit_in(void) {
+    u16 v = 0;
+    eth_mdio = 0;                           // mdio_oe=0, mdc=0
+    eth_mdio = 1;                           // mdc=1
+    v = eth_mdio;
+    return (v >> 15) & 1;
+}
+
+void eth_mdio_preamble(void) {
+    u16 i = 0;
+    while (i < 16) {
+        eth_mdio_bit_out(1);
+        i++;
+    }
+}
+
+void eth_mdio_send_hdr(u16 op, u16 phy, u16 reg) {
+    u16 i = 0;
+    eth_mdio_bit_out(0);                    // ST = 01
+    eth_mdio_bit_out(1);
+    eth_mdio_bit_out((op >> 1) & 1);
+    eth_mdio_bit_out(op & 1);
+    i = 5;
+    while (i > 0) {
+        i--;
+        eth_mdio_bit_out((phy >> i) & 1);
+    }
+    i = 5;
+    while (i > 0) {
+        i--;
+        eth_mdio_bit_out((reg >> i) & 1);
+    }
+}
+
+u16 eth_mdio_read(u16 phy, u16 reg) {
+    u16 val = 0;
+    u16 i   = 0;
+    u16 bit = 0;
+
+    eth_mdio_preamble();
+    eth_mdio_send_hdr(2, phy, reg);         // OP = 10 (read)
+    eth_mdio_bit_in();                      // TA bit 0 (Z)
+    eth_mdio_bit_in();                      // TA bit 1 (PHY drives 0)
+    while (i < 16) {
+        bit = eth_mdio_bit_in();
+        val = (val << 1) | bit;
+        i++;
+    }
+    eth_mdio = 0;
+    return val;
+}
+
+void eth_mdio_write(u16 phy, u16 reg, u16 val) {
+    u16 i = 16;
+
+    eth_mdio_preamble();
+    eth_mdio_send_hdr(1, phy, reg);         // OP = 01 (write)
+    eth_mdio_bit_out(1);                    // TA = 10
+    eth_mdio_bit_out(0);
+    while (i > 0) {
+        i--;
+        eth_mdio_bit_out((val >> i) & 1);
+    }
+    eth_mdio = 0;
+}
+
+void eth_apply_mac_ctrl(void) {
+    u16 mode = 0x0001;                      // mac_en=1
+    if (eth_speed_1000 != 0) {
+        mode = mode | 0x0002;               // speed1000=1
+    }
+    eth_ctrl_stat = mode | 0x8000;          // soft reset TX/RX FIFOs cleanly
+    eth_ctrl_stat = mode;
+}
+
+u16 eth_phy_init(void) {
+    u16 p     = 1;
+    u16 id1   = 0xFFFF;
+    u16 physr = 0;
+    u16 bmsr  = 0;
+    u16 st1k  = 0;
+    u16 r17   = 0;
+    u16 r21   = 0;
+
+    eth_phy_is_rtl = 0;
+    eth_link_up    = 0;
+
+    if (eth_has_hw() == 0) {
+        return 1;
+    }
+
+    // Read FPGA default/configured MAC from MMIO
+    eth_mac[0] = eth_mac0;
+    eth_mac[1] = eth_mac1;
+    eth_mac[2] = eth_mac2;
+
+    // Probe Clause-22 PHY address 1..7 then 0
+    while (p < 8) {
+        id1 = eth_mdio_read(p, 2);
+        if (id1 != 0xFFFF && id1 != 0x0000) {
+            eth_phy_addr = p;
+            break;
+        }
+        p++;
+    }
+    if (id1 == 0xFFFF || id1 == 0x0000) {
+        id1 = eth_mdio_read(0, 2);
+        if (id1 != 0xFFFF && id1 != 0x0000) {
+            eth_phy_addr = 0;
+        }
+    }
+
+    if (id1 == 0x001C) {
+        // Realtek RTL8211FD: enable 2ns RGMII-ID TXDLY (p0x0d08.r17.b8) & RXDLY (p0x0d08.r21.b3)
+        eth_phy_is_rtl = 1;
+        eth_mdio_write(eth_phy_addr, 31, 0x0D08);
+        r17 = eth_mdio_read(eth_phy_addr, 17);
+        eth_mdio_write(eth_phy_addr, 17, r17 | 0x0100);
+        r21 = eth_mdio_read(eth_phy_addr, 21);
+        eth_mdio_write(eth_phy_addr, 21, r21 | 0x0008);
+
+        // Read PHYSR (Page 0x0A43 Reg 26): bit 2=Link, bits [5:4]=Speed (10=1000, 01=100)
+        eth_mdio_write(eth_phy_addr, 31, 0x0A43);
+        physr = eth_mdio_read(eth_phy_addr, 26);
+        eth_mdio_write(eth_phy_addr, 31, 0x0000);
+
+        if ((physr & 0x0004) != 0) {
+            eth_link_up = 1;
+        }
+        if ((physr & 0x0030) == 0x0020) {
+            eth_speed_1000 = 1;
+        } else if ((physr & 0x0030) == 0x0010) {
+            eth_speed_1000 = 0;
+        }
+    } else if (id1 != 0xFFFF && id1 != 0x0000) {
+        bmsr = eth_mdio_read(eth_phy_addr, 1);
+        bmsr = eth_mdio_read(eth_phy_addr, 1);
+        if ((bmsr & 0x0004) != 0) {
+            eth_link_up = 1;
+        }
+        st1k = eth_mdio_read(eth_phy_addr, 10);
+        if ((st1k & 0x0C00) != 0) {
+            eth_speed_1000 = 1;
+        } else {
+            eth_speed_1000 = 0;
+        }
+    } else {
+        // Fallback when MDIO has no PHY responder (assume raw MAC link up)
+        eth_link_up = 1;
+        if ((eth_ctrl_stat & 0x8000) != 0) {
+            eth_speed_1000 = 1;
+        } else {
+            eth_speed_1000 = 0;
+        }
+    }
+
+    eth_apply_mac_ctrl();
+    if (eth_link_up != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// ARP Cache & Low-Level Frame TX Helpers
+// ------------------------------------------------------------------------------
+void eth_arp_clear(void) {
+    u16 i = 0;
+    while (i < ETH_ARP_CAP) {
+        eth_arp_valid[i] = 0;
+        i++;
+    }
+    eth_arp_next = 0;
+}
+
+void eth_arp_learn(u16 *ip, u16 *mac) {
+    u16 i = 0;
+    if (ip[0] == 0 && ip[1] == 0) {
+        return;
+    }
+    while (i < ETH_ARP_CAP) {
+        if (eth_arp_valid[i] != 0 && eth_arp_ip0[i] == ip[0] && eth_arp_ip1[i] == ip[1]) {
+            eth_arp_mac0[i] = mac[0];
+            eth_arp_mac1[i] = mac[1];
+            eth_arp_mac2[i] = mac[2];
+            return;
+        }
+        i++;
+    }
+    i = eth_arp_next;
+    eth_arp_ip0[i]   = ip[0];
+    eth_arp_ip1[i]   = ip[1];
+    eth_arp_mac0[i]  = mac[0];
+    eth_arp_mac1[i]  = mac[1];
+    eth_arp_mac2[i]  = mac[2];
+    eth_arp_valid[i] = 1;
+    eth_arp_next = (eth_arp_next + 1) & (ETH_ARP_CAP - 1);
+}
+
+u16 eth_arp_lookup(u16 *ip, u16 *out_mac) {
+    u16 i = 0;
+    while (i < ETH_ARP_CAP) {
+        if (eth_arp_valid[i] != 0 && eth_arp_ip0[i] == ip[0] && eth_arp_ip1[i] == ip[1]) {
+            out_mac[0] = eth_arp_mac0[i];
+            out_mac[1] = eth_arp_mac1[i];
+            out_mac[2] = eth_arp_mac2[i];
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+void eth_send_raw(u16 *words, u16 nbytes) {
+    u16 nw = (nbytes + 1) >> 1;
+    u16 i  = 0;
+    if (eth_has_hw() == 0) {
+        return;
+    }
+    while ((eth_ctrl_stat & 0x0010) != 0) {
+    }
+    while (i < nw) {
+        eth_data = words[i];
+        i++;
+    }
+    eth_tx_len = nbytes;
+    eth_tx_cnt++;
+}
+
+void eth_send_arp(u16 oper, u16 *dst_mac, u16 *dst_ip, u16 *target_mac) {
+    eth_tx_pkt[0] = dst_mac[0];
+    eth_tx_pkt[1] = dst_mac[1];
+    eth_tx_pkt[2] = dst_mac[2];
+    eth_tx_pkt[3] = eth_mac[0];
+    eth_tx_pkt[4] = eth_mac[1];
+    eth_tx_pkt[5] = eth_mac[2];
+    eth_tx_pkt[6] = 0x0608;                 // ARP (0x0806) wire order
+    eth_tx_pkt[7] = 0x0100;                 // HTYPE Ethernet (1)
+    eth_tx_pkt[8] = 0x0008;                 // PTYPE IPv4 (0x0800)
+    eth_tx_pkt[9] = 0x0406;                 // HLEN=6, PLEN=4
+    eth_tx_pkt[10] = eth_htons(oper);       // 1=Req, 2=Reply
+    eth_tx_pkt[11] = eth_mac[0];
+    eth_tx_pkt[12] = eth_mac[1];
+    eth_tx_pkt[13] = eth_mac[2];
+    eth_tx_pkt[14] = eth_ip[0];
+    eth_tx_pkt[15] = eth_ip[1];
+    eth_tx_pkt[16] = target_mac[0];
+    eth_tx_pkt[17] = target_mac[1];
+    eth_tx_pkt[18] = target_mac[2];
+    eth_tx_pkt[19] = dst_ip[0];
+    eth_tx_pkt[20] = dst_ip[1];
+    eth_send_raw(eth_tx_pkt, 42);
+}
+
+void eth_init(void) {
+    u16 i = 0;
+    eth_inited       = 1;
+    eth_link_up      = 0;
+    eth_speed_1000   = 1;
+    eth_ip_valid     = 0;
+    eth_using_dhcp   = 0;
+    eth_srv_valid    = 0;
+    eth_srv_port     = ETH_THINS_DEF_PORT;
+    eth_ip_id        = 1;
+    eth_tx_cnt       = 0;
+    eth_rx_cnt       = 0;
+    eth_ip[0]        = 0;
+    eth_ip[1]        = 0;
+    eth_mask[0]      = 0xFFFF;              // 255.255.255.0
+    eth_mask[1]      = 0x00FF;
+    eth_gw[0]        = 0;
+    eth_gw[1]        = 0;
+    eth_dhcp_srv[0]  = 0;
+    eth_dhcp_srv[1]  = 0;
+    eth_srv_ip[0]    = 0;
+    eth_srv_ip[1]    = 0;
+    while (i < 3) {
+        eth_mac[i]     = 0;
+        eth_srv_mac[i] = 0xFFFF;
+        i++;
+    }
+    eth_arp_clear();
+    if (eth_has_hw() != 0) {
+        eth_phy_init();
+    }
+}
+
+// ------------------------------------------------------------------------------
+// Inbound Frame Poll & Background ARP / ICMP Responder
+// Returns: 0=none/handled internally (ARP/ICMP/dropped), 1=DHCP UDP in eth_rx_buf,
+//          2=ThinServer UDP in eth_rx_buf (eth_rx_udp_bytes holds payload length)
+// ------------------------------------------------------------------------------
+u16 eth_rx_udp_bytes = 0;
+u16 eth_rx_src_ip[2];
+u16 eth_rx_src_mac[3];
+u16 eth_rx_src_port  = 0;
+
+void eth_send_icmp_reply(u16 *dst_mac, u16 *dst_ip, u16 ip_tot) {
+    u16 icmp_bytes = ip_tot - 20;
+    u16 nw         = (icmp_bytes + 1) >> 1;
+    u16 i          = 0;
+
+    if ((14 + 20 + icmp_bytes) > (ETH_TX_BUF_WORDS << 1)) {
+        return;
+    }
+    eth_tx_pkt[0]  = dst_mac[0];
+    eth_tx_pkt[1]  = dst_mac[1];
+    eth_tx_pkt[2]  = dst_mac[2];
+    eth_tx_pkt[3]  = eth_mac[0];
+    eth_tx_pkt[4]  = eth_mac[1];
+    eth_tx_pkt[5]  = eth_mac[2];
+    eth_tx_pkt[6]  = 0x0008;                // IPv4
+    eth_tx_pkt[7]  = 0x0045;
+    eth_tx_pkt[8]  = eth_htons(ip_tot);
+    eth_tx_pkt[9]  = eth_htons(eth_ip_id);
+    eth_ip_id++;
+    eth_tx_pkt[10] = 0x0040;
+    eth_tx_pkt[11] = 0x0140;                // TTL=64, ICMP(1)
+    eth_tx_pkt[12] = 0x0000;
+    eth_tx_pkt[13] = eth_ip[0];
+    eth_tx_pkt[14] = eth_ip[1];
+    eth_tx_pkt[15] = dst_ip[0];
+    eth_tx_pkt[16] = dst_ip[1];
+    eth_tx_pkt[12] = eth_checksum16(eth_tx_pkt, 7, 10);
+
+    while (i < nw) {
+        eth_tx_pkt[17 + i] = eth_rx_buf[17 + i];
+        i++;
+    }
+    if ((icmp_bytes & 1) != 0 && nw > 0) {
+        eth_tx_pkt[17 + nw - 1] = eth_tx_pkt[17 + nw - 1] & 0x00FF;
+    }
+    setbyte(eth_tx_pkt, 34, 0);             // ICMP Type = 0 (Echo Reply)
+    eth_tx_pkt[18] = 0x0000;                // Checksum placeholder
+    eth_tx_pkt[18] = eth_checksum16(eth_tx_pkt, 17, nw);
+    eth_send_raw(eth_tx_pkt, 14 + ip_tot);
+}
+
+u16 eth_poll_frame(void) {
+    u16 flen   = 0;
+    u16 fnw    = 0;
+    u16 cpy    = 0;
+    u16 i      = 0;
+    u16 etype  = 0;
+    u16 oper   = 0;
+    u16 iptot  = 0;
+    u16 proto  = 0;
+    u16 dport  = 0;
+    u16 sport  = 0;
+    u16 ulen   = 0;
+    u16 itype  = 0;
+    u16 src_mac[3];
+    u16 src_ip[2];
+    u16 dst_ip[2];
+
+    if (eth_has_hw() == 0) {
+        return 0;
+    }
+    if ((eth_ctrl_stat & 0x0001) == 0) {
+        return 0;
+    }
+    flen = eth_rx_len;
+    if (flen < 14) {
+        eth_rx_len = 1;                     // Discard malformed frame
+        return 0;
+    }
+    fnw = (flen + 1) >> 1;
+    cpy = fnw;
+    if (cpy > ETH_RX_BUF_WORDS) {
+        cpy = ETH_RX_BUF_WORDS;
+    }
+    while (i < cpy) {
+        eth_rx_buf[i] = eth_data;
+        i++;
+    }
+    if (fnw > ETH_RX_BUF_WORDS) {
+        eth_rx_len = 1;                     // Flush truncated tail words cleanly
+    }
+    eth_rx_cnt++;
+
+    etype = eth_rx_buf[6];
+    if (etype == 0x0608 && flen >= 42) {    // ARP
+        if (eth_rx_buf[7] == 0x0100 && eth_rx_buf[8] == 0x0008 && eth_rx_buf[9] == 0x0406) {
+            oper = eth_htons(eth_rx_buf[10]);
+            src_mac[0] = eth_rx_buf[11];
+            src_mac[1] = eth_rx_buf[12];
+            src_mac[2] = eth_rx_buf[13];
+            src_ip[0]  = eth_rx_buf[14];
+            src_ip[1]  = eth_rx_buf[15];
+            eth_arp_learn(src_ip, src_mac);
+            if (oper == 1 && eth_ip_valid != 0 &&
+                eth_rx_buf[19] == eth_ip[0] && eth_rx_buf[20] == eth_ip[1]) {
+                eth_send_arp(2, src_mac, src_ip, src_mac);
+            }
+        }
+        return 0;
+    }
+
+    if (etype != 0x0008 || flen < 34) {     // Non-IPv4
+        return 0;
+    }
+    if (getbyte(eth_rx_buf, 14) != 0x45) {  // Only standard 20-byte IPv4 header
+        return 0;
+    }
+    iptot = eth_htons(eth_rx_buf[8]);
+    if (iptot < 20 || (14 + iptot) > flen) {
+        return 0;
+    }
+    src_mac[0] = eth_rx_buf[3];
+    src_mac[1] = eth_rx_buf[4];
+    src_mac[2] = eth_rx_buf[5];
+    src_ip[0]  = eth_rx_buf[13];
+    src_ip[1]  = eth_rx_buf[14];
+    dst_ip[0]  = eth_rx_buf[15];
+    dst_ip[1]  = eth_rx_buf[16];
+    proto = getbyte(eth_rx_buf, 23);
+
+    if (proto == 1 && iptot >= 28) {        // ICMP
+        itype = getbyte(eth_rx_buf, 34);
+        if (itype == 8 && eth_ip_valid != 0 &&
+            dst_ip[0] == eth_ip[0] && dst_ip[1] == eth_ip[1]) {
+            eth_arp_learn(src_ip, src_mac);
+            eth_send_icmp_reply(src_mac, src_ip, iptot);
+        } else if (itype == 0) {
+            eth_arp_learn(src_ip, src_mac);
+            eth_icmp_got_reply = 1;
+            eth_icmp_reply_seq = eth_htons(eth_rx_buf[20]);
+        }
+        return 0;
+    }
+
+    if (proto == 17 && iptot >= 28) {       // UDP
+        sport = eth_htons(eth_rx_buf[17]);
+        dport = eth_htons(eth_rx_buf[18]);
+        ulen  = eth_htons(eth_rx_buf[19]);
+        if (ulen < 8 || (20 + ulen) > iptot) {
+            return 0;
+        }
+        eth_rx_udp_bytes  = ulen - 8;
+        eth_rx_src_ip[0]  = src_ip[0];
+        eth_rx_src_ip[1]  = src_ip[1];
+        eth_rx_src_mac[0] = src_mac[0];
+        eth_rx_src_mac[1] = src_mac[1];
+        eth_rx_src_mac[2] = src_mac[2];
+        eth_rx_src_port   = sport;
+
+        if (eth_ip_valid != 0) {
+            if ((src_ip[0] & eth_mask[0]) == (eth_ip[0] & eth_mask[0]) &&
+                (src_ip[1] & eth_mask[1]) == (eth_ip[1] & eth_mask[1])) {
+                eth_arp_learn(src_ip, src_mac);
+            }
+        }
+        if (dport == 68) {
+            return 1;                       // DHCP reply
+        }
+        if (dport == ETH_THINS_LOCAL_PORT) {
+            return 2;                       // ThinServer UDP datagram
+        }
+    }
+    return 0;
+}
+
+// Resolve next-hop MAC address for `dst_ip`. Returns 0 on OK, 1 on ARP timeout.
+u16 eth_arp_resolve(u16 *dst_ip, u16 *out_mac) {
+    u16 next_hop[2];
+    u16 bcast[3];
+    u16 zero_mac[3];
+    u16 attempt = 0;
+    u16 wait    = 0;
+
+    if (dst_ip[0] == 0xFFFF && dst_ip[1] == 0xFFFF) {
+        out_mac[0] = 0xFFFF;
+        out_mac[1] = 0xFFFF;
+        out_mac[2] = 0xFFFF;
+        return 0;
+    }
+    if (eth_ip_valid != 0 &&
+        ((dst_ip[0] ^ eth_ip[0]) & eth_mask[0]) == 0 &&
+        ((dst_ip[1] ^ eth_ip[1]) & eth_mask[1]) == 0) {
+        // Subnet broadcast check
+        if ((dst_ip[0] & (eth_mask[0] ^ 0xFFFF)) == (eth_mask[0] ^ 0xFFFF) &&
+            (dst_ip[1] & (eth_mask[1] ^ 0xFFFF)) == (eth_mask[1] ^ 0xFFFF)) {
+            out_mac[0] = 0xFFFF;
+            out_mac[1] = 0xFFFF;
+            out_mac[2] = 0xFFFF;
+            return 0;
+        }
+        next_hop[0] = dst_ip[0];
+        next_hop[1] = dst_ip[1];
+    } else if (eth_gw[0] != 0 || eth_gw[1] != 0) {
+        next_hop[0] = eth_gw[0];
+        next_hop[1] = eth_gw[1];
+    } else {
+        next_hop[0] = dst_ip[0];
+        next_hop[1] = dst_ip[1];
+    }
+
+    if (eth_arp_lookup(next_hop, out_mac) != 0) {
+        return 0;
+    }
+
+    bcast[0] = 0xFFFF;
+    bcast[1] = 0xFFFF;
+    bcast[2] = 0xFFFF;
+    zero_mac[0] = 0;
+    zero_mac[1] = 0;
+    zero_mac[2] = 0;
+
+    while (attempt < 3) {
+        eth_send_arp(1, bcast, next_hop, zero_mac);
+        wait = 0;
+        while (wait < 8000) {
+            eth_poll_frame();
+            if (eth_arp_lookup(next_hop, out_mac) != 0) {
+                return 0;
+            }
+            wait++;
+        }
+        attempt++;
+    }
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// DHCP Client (UDP 68 -> 67) with Static IP Fallback
+// ------------------------------------------------------------------------------
+void eth_build_tx_udp_hdr(u16 *dst_mac, u16 *dst_ip, u16 sport, u16 dport, u16 pay_bytes) {
+    eth_tx_hdr[0]  = dst_mac[0];
+    eth_tx_hdr[1]  = dst_mac[1];
+    eth_tx_hdr[2]  = dst_mac[2];
+    eth_tx_hdr[3]  = eth_mac[0];
+    eth_tx_hdr[4]  = eth_mac[1];
+    eth_tx_hdr[5]  = eth_mac[2];
+    eth_tx_hdr[6]  = 0x0008;                // IPv4
+    eth_tx_hdr[7]  = 0x0045;
+    eth_tx_hdr[8]  = eth_htons(28 + pay_bytes);
+    eth_tx_hdr[9]  = eth_htons(eth_ip_id);
+    eth_ip_id++;
+    eth_tx_hdr[10] = 0x0040;
+    eth_tx_hdr[11] = 0x1140;                // TTL=64, UDP(17)
+    eth_tx_hdr[12] = 0x0000;
+    eth_tx_hdr[13] = eth_ip[0];
+    eth_tx_hdr[14] = eth_ip[1];
+    eth_tx_hdr[15] = dst_ip[0];
+    eth_tx_hdr[16] = dst_ip[1];
+    eth_tx_hdr[12] = eth_checksum16(eth_tx_hdr, 7, 10);
+    eth_tx_hdr[17] = eth_htons(sport);
+    eth_tx_hdr[18] = eth_htons(dport);
+    eth_tx_hdr[19] = eth_htons(8 + pay_bytes);
+    eth_tx_hdr[20] = 0x0000;                // UDP checksum disabled (valid on IPv4)
+}
+
+void eth_send_dhcp_msg(u16 msg_type, u16 *req_ip, u16 *srv_ip) {
+    u16 bcast[3];
+    u16 bcast_ip[2];
+    u16 i    = 0;
+    u16 w    = 0;
+    u16 pos  = 0;
+    u16 pay_bytes = 260;                    // 236 BOOTP + 4 cookie + up to 20 opts
+
+    bcast[0] = 0xFFFF;
+    bcast[1] = 0xFFFF;
+    bcast[2] = 0xFFFF;
+    bcast_ip[0] = 0xFFFF;
+    bcast_ip[1] = 0xFFFF;
+    eth_build_tx_udp_hdr(bcast, bcast_ip, 68, 67, pay_bytes);
+
+    while (i < 130) {
+        eth_tx_pkt[i] = 0;
+        i++;
+    }
+    setbyte(eth_tx_pkt, 0, 1);              // BOOTREQUEST
+    setbyte(eth_tx_pkt, 1, 1);              // Ethernet
+    setbyte(eth_tx_pkt, 2, 6);
+    eth_tx_pkt[2] = 0x524D;                 // xid "MR4\x01"
+    eth_tx_pkt[3] = 0x0134;
+    eth_tx_pkt[5] = 0x0080;                 // flags = broadcast (0x8000 BE)
+    eth_tx_pkt[14] = eth_mac[0];            // chaddr[0..5]
+    eth_tx_pkt[15] = eth_mac[1];
+    eth_tx_pkt[16] = eth_mac[2];
+    eth_tx_pkt[118] = 0x8263;               // Magic cookie 63.82.53.63 wire order
+    eth_tx_pkt[119] = 0x6353;
+
+    pos = 240;
+    setbyte(eth_tx_pkt, pos, 53);           // Option 53: DHCP Message Type
+    setbyte(eth_tx_pkt, pos + 1, 1);
+    setbyte(eth_tx_pkt, pos + 2, msg_type);
+    pos = pos + 3;
+
+    if (msg_type == 3) {
+        setbyte(eth_tx_pkt, pos, 50);       // Option 50: Requested IP
+        setbyte(eth_tx_pkt, pos + 1, 4);
+        setbyte(eth_tx_pkt, pos + 2, getbyte(req_ip, 0));
+        setbyte(eth_tx_pkt, pos + 3, getbyte(req_ip, 1));
+        setbyte(eth_tx_pkt, pos + 4, getbyte(req_ip, 2));
+        setbyte(eth_tx_pkt, pos + 5, getbyte(req_ip, 3));
+        setbyte(eth_tx_pkt, pos + 6, 54);   // Option 54: Server Identifier
+        setbyte(eth_tx_pkt, pos + 7, 4);
+        setbyte(eth_tx_pkt, pos + 8, getbyte(srv_ip, 0));
+        setbyte(eth_tx_pkt, pos + 9, getbyte(srv_ip, 1));
+        setbyte(eth_tx_pkt, pos + 10, getbyte(srv_ip, 2));
+        setbyte(eth_tx_pkt, pos + 11, getbyte(srv_ip, 3));
+        pos = pos + 12;
+    }
+    setbyte(eth_tx_pkt, pos, 255);          // End option
+
+    while ((eth_ctrl_stat & 0x0010) != 0) {
+    }
+    i = 0;
+    while (i < 21) {
+        eth_data = eth_tx_hdr[i];
+        i++;
+    }
+    w = 0;
+    while (w < 130) {
+        eth_data = eth_tx_pkt[w];
+        w++;
+    }
+    eth_tx_len = 42 + pay_bytes;
+    eth_tx_cnt++;
+}
+
+// Parse incoming DHCP packet in eth_rx_buf[21..] (UDP length eth_rx_udp_bytes).
+// Returns DHCP msg type (2=OFFER, 5=ACK, etc.) or 0 if invalid.
+u16 eth_parse_dhcp_reply(u16 *out_yi, u16 *out_mask, u16 *out_gw, u16 *out_srv) {
+    u16 udp_off = 42;
+    u16 end_off = 0;
+    u16 pos     = 0;
+    u16 code    = 0;
+    u16 olen    = 0;
+    u16 mtype   = 0;
+
+    if (eth_rx_udp_bytes < 240) {
+        return 0;
+    }
+    if (eth_rx_buf[21] != 0x0102) {         // op=2 (BOOTREPLY), htype=1
+        return 0;
+    }
+    if (eth_rx_buf[23] != 0x524D || eth_rx_buf[24] != 0x0134) {
+        return 0;                           // xid mismatch
+    }
+    if (eth_rx_buf[139] != 0x8263 || eth_rx_buf[140] != 0x6353) {
+        return 0;
+    }
+
+    out_yi[0]  = eth_rx_buf[29];            // yiaddr at UDP+16..19 -> buf[21+8..21+9] = 29..30
+    out_yi[1]  = eth_rx_buf[30];
+    out_srv[0] = eth_rx_buf[31];            // siaddr fallback
+    out_srv[1] = eth_rx_buf[32];
+    out_mask[0] = 0xFFFF;
+    out_mask[1] = 0x00FF;
+    out_gw[0]   = out_srv[0];
+    out_gw[1]   = out_srv[1];
+
+    end_off = udp_off + eth_rx_udp_bytes;
+    pos = udp_off + 240;
+    while (pos < end_off) {
+        code = getbyte(eth_rx_buf, pos);
+        if (code == 255) {
+            break;
+        }
+        if (code == 0) {
+            pos++;
+            continue;
+        }
+        if ((pos + 1) >= end_off) {
+            break;
+        }
+        olen = getbyte(eth_rx_buf, pos + 1);
+        if ((pos + 2 + olen) > end_off) {
+            break;
+        }
+        if (code == 53 && olen >= 1) {
+            mtype = getbyte(eth_rx_buf, pos + 2);
+        } else if (code == 1 && olen >= 4) {
+            setbyte(out_mask, 0, getbyte(eth_rx_buf, pos + 2));
+            setbyte(out_mask, 1, getbyte(eth_rx_buf, pos + 3));
+            setbyte(out_mask, 2, getbyte(eth_rx_buf, pos + 4));
+            setbyte(out_mask, 3, getbyte(eth_rx_buf, pos + 5));
+        } else if (code == 3 && olen >= 4) {
+            setbyte(out_gw, 0, getbyte(eth_rx_buf, pos + 2));
+            setbyte(out_gw, 1, getbyte(eth_rx_buf, pos + 3));
+            setbyte(out_gw, 2, getbyte(eth_rx_buf, pos + 4));
+            setbyte(out_gw, 3, getbyte(eth_rx_buf, pos + 5));
+        } else if (code == 54 && olen >= 4) {
+            setbyte(out_srv, 0, getbyte(eth_rx_buf, pos + 2));
+            setbyte(out_srv, 1, getbyte(eth_rx_buf, pos + 3));
+            setbyte(out_srv, 2, getbyte(eth_rx_buf, pos + 4));
+            setbyte(out_srv, 3, getbyte(eth_rx_buf, pos + 5));
+        }
+        pos = pos + 2 + olen;
+    }
+    return mtype;
+}
+
+void eth_set_static_fallback(void) {
+    // 192.168.1.50 / 255.255.255.0 gw 192.168.1.1
+    setbyte(eth_ip, 0, 192);
+    setbyte(eth_ip, 1, 168);
+    setbyte(eth_ip, 2, 1);
+    setbyte(eth_ip, 3, 50);
+    setbyte(eth_mask, 0, 255);
+    setbyte(eth_mask, 1, 255);
+    setbyte(eth_mask, 2, 255);
+    setbyte(eth_mask, 3, 0);
+    setbyte(eth_gw, 0, 192);
+    setbyte(eth_gw, 1, 168);
+    setbyte(eth_gw, 2, 1);
+    setbyte(eth_gw, 3, 1);
+    eth_ip_valid   = 1;
+    eth_using_dhcp = 0;
+}
+
+u16 eth_dhcp_or_static(void) {
+    u16 off_ip[2];
+    u16 off_mask[2];
+    u16 off_gw[2];
+    u16 off_srv[2];
+    u16 ack_ip[2];
+    u16 ack_mask[2];
+    u16 ack_gw[2];
+    u16 ack_srv[2];
+    u16 attempt  = 0;
+    u16 wait     = 0;
+    u16 got_offer = 0;
+    u16 mtype    = 0;
+
+    eth_ip[0] = 0;
+    eth_ip[1] = 0;
+    eth_ip_valid = 0;
+    eth_using_dhcp = 0;
+
+    while (attempt < 2) {
+        eth_send_dhcp_msg(1, eth_ip, eth_ip); // DHCPDISCOVER
+        wait = 0;
+        got_offer = 0;
+        while (wait < 8000) {
+            if (eth_poll_frame() == 1) {
+                mtype = eth_parse_dhcp_reply(off_ip, off_mask, off_gw, off_srv);
+                if (mtype == 2) {
+                    got_offer = 1;
+                    break;
+                }
+            }
+            wait++;
+        }
+        if (got_offer != 0) {
+            eth_send_dhcp_msg(3, off_ip, off_srv); // DHCPREQUEST
+            wait = 0;
+            while (wait < 8000) {
+                if (eth_poll_frame() == 1) {
+                    mtype = eth_parse_dhcp_reply(ack_ip, ack_mask, ack_gw, ack_srv);
+                    if (mtype == 5) {
+                        eth_ip[0]       = ack_ip[0];
+                        eth_ip[1]       = ack_ip[1];
+                        eth_mask[0]     = ack_mask[0];
+                        eth_mask[1]     = ack_mask[1];
+                        eth_gw[0]       = ack_gw[0];
+                        eth_gw[1]       = ack_gw[1];
+                        eth_dhcp_srv[0] = ack_srv[0];
+                        eth_dhcp_srv[1] = ack_srv[1];
+                        eth_ip_valid    = 1;
+                        eth_using_dhcp  = 1;
+                        return 0;
+                    }
+                }
+                wait++;
+            }
+        }
+        attempt++;
+    }
+
+    eth_set_static_fallback();
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// ThinServer Discovery & UDP Transport
+// ------------------------------------------------------------------------------
+u16 eth_discover_thinserver(void) {
+    u16 bcast_mac[3];
+    u16 bcast_ip[2];
+    u16 hello[6];
+    u16 seq     = 0;
+    u16 attempt = 0;
+    u16 wait    = 0;
+    u16 i       = 0;
+    u16 port    = 0;
+
+    if (eth_link_up == 0 || eth_ip_valid == 0) {
+        return 1;
+    }
+
+    bcast_mac[0] = 0xFFFF;
+    bcast_mac[1] = 0xFFFF;
+    bcast_mac[2] = 0xFFFF;
+    bcast_ip[0]  = 0xFFFF;
+    bcast_ip[1]  = 0xFFFF;
+
+    while (attempt < 2) {
+        seq = thins_next_seq();
+        hello[0] = 0x0101;                  // msg_type=SERVER_HELLO(1), ver=1
+        hello[1] = 0;
+        hello[2] = 0;
+        hello[3] = seq;
+        hello[4] = 0;
+        hello[5] = 0;
+
+        eth_build_tx_udp_hdr(bcast_mac, bcast_ip, ETH_THINS_LOCAL_PORT, ETH_THINS_DEF_PORT, 12);
+        while ((eth_ctrl_stat & 0x0010) != 0) {
+        }
+        i = 0;
+        while (i < 21) {
+            eth_data = eth_tx_hdr[i];
+            i++;
+        }
+        i = 0;
+        while (i < 6) {
+            eth_data = hello[i];
+            i++;
+        }
+        eth_tx_len = 54;                    // 42 + 12
+        eth_tx_cnt++;
+
+        wait = 0;
+        while (wait < 8000) {
+            if (eth_poll_frame() == 2) {
+                if ((eth_rx_buf[21] >> 8) == 0x02 && eth_rx_buf[24] == seq && eth_rx_buf[26] == 0) {
+                    eth_srv_ip[0]  = eth_rx_src_ip[0];
+                    eth_srv_ip[1]  = eth_rx_src_ip[1];
+                    eth_srv_mac[0] = eth_rx_src_mac[0];
+                    eth_srv_mac[1] = eth_rx_src_mac[1];
+                    eth_srv_mac[2] = eth_rx_src_mac[2];
+                    port = eth_rx_buf[29];  // ServerHelloResp.port (payload offset 4 = word 21+6+2)
+                    if (port == 0) {
+                        port = ETH_THINS_DEF_PORT;
+                    }
+                    eth_srv_port  = port;
+                    eth_srv_valid = 1;
+                    eth_arp_learn(eth_srv_ip, eth_srv_mac);
+                    return 0;
+                }
+            }
+            wait++;
+        }
+        attempt++;
+    }
+    return 1;
+}
+
+u16 eth_bringup(void) {
+    if (eth_has_hw() == 0) {
+        return 1;
+    }
+    if (eth_inited == 0) {
+        eth_init();
+    } else if (eth_phy_init() != 0) {
+        return 1;
+    }
+    if (eth_link_up == 0) {
+        return 1;
+    }
+    if (eth_ip_valid == 0) {
+        eth_dhcp_or_static();
+    }
+    if (eth_srv_valid == 0) {
+        if (eth_discover_thinserver() != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void eth_send_thins_udp(u16 *pkt, u16 nwords) {
+    u16 dst_mac[3];
+    u16 pay_bytes = nwords << 1;
+    u16 i = 0;
+
+    if (eth_has_hw() == 0 || eth_srv_valid == 0) {
+        return;
+    }
+    if (eth_arp_resolve(eth_srv_ip, dst_mac) != 0) {
+        dst_mac[0] = eth_srv_mac[0];
+        dst_mac[1] = eth_srv_mac[1];
+        dst_mac[2] = eth_srv_mac[2];
+    }
+    eth_build_tx_udp_hdr(dst_mac, eth_srv_ip, ETH_THINS_LOCAL_PORT, eth_srv_port, pay_bytes);
+    while ((eth_ctrl_stat & 0x0010) != 0) {
+    }
+    while (i < 21) {
+        eth_data = eth_tx_hdr[i];
+        i++;
+    }
+    i = 0;
+    while (i < nwords) {
+        eth_data = pkt[i];
+        i++;
+    }
+    eth_tx_len = 42 + pay_bytes;
+    eth_tx_cnt++;
+}
+
+u16 eth_poll_thins_udp(u16 *dst_pkt) {
+    u16 tries = 0;
+    u16 kind  = 0;
+    u16 nw    = 0;
+    u16 i     = 0;
+
+    if (eth_has_hw() == 0) {
+        return 0;
+    }
+    while (tries < 4) {
+        kind = eth_poll_frame();
+        if (kind == 2) {
+            if (eth_srv_valid == 0 ||
+                (eth_rx_src_ip[0] == eth_srv_ip[0] && eth_rx_src_ip[1] == eth_srv_ip[1])) {
+                nw = (eth_rx_udp_bytes + 1) >> 1;
+                if (nw > THINS_PKT_WORDS) {
+                    nw = THINS_PKT_WORDS;
+                }
+                while (i < nw) {
+                    dst_pkt[i] = eth_rx_buf[21 + i];
+                    i++;
+                }
+                return nw;
+            }
+        }
+        if ((eth_ctrl_stat & 0x0001) == 0) {
+            break;
+        }
+        tries++;
+    }
+    return 0;
+}
+
+u16 eth_set_server_at(u16 *s, u16 pos) {
+    u16 ip[2];
+    u16 end_arr[1];
+    u16 ch   = 0;
+    u16 port = ETH_THINS_DEF_PORT;
+    u16 p    = 0;
+
+    pos = eth_skip_spaces(s, pos);
+    if (eth_parse_ip_at(s, pos, ip, end_arr) != 0) {
+        return 1;
+    }
+    p = end_arr[0];
+    ch = getbyte(s, p);
+    if (ch == 58) {                         // optional ":port"
+        port = 0;
+        p++;
+        while (true) {
+            ch = getbyte(s, p);
+            if (ch < 48 || ch > 57) {
+                break;
+            }
+            port = (port * 10) + (ch - 48);
+            p++;
+        }
+        if (port == 0) {
+            port = ETH_THINS_DEF_PORT;
+        }
+    }
+    eth_srv_ip[0] = ip[0];
+    eth_srv_ip[1] = ip[1];
+    eth_srv_port  = port;
+    eth_srv_valid = 1;
+    return 0;
+}
+
+u16 eth_set_server_str(u16 *s) {
+    return eth_set_server_at(s, 0);
+}
+
+void eth_print_thins_endpoint(void) {
+    if (eth_srv_valid != 0) {
+        eth_print_ip(eth_srv_ip);
+        uart_putc(58);
+        uart_put_dec16(eth_srv_port);
+    } else {
+        uart_puts("unset");
+    }
+}
+
+// ------------------------------------------------------------------------------
+// ICMP Ping & Shell `net` Subcommand Handler
+// ------------------------------------------------------------------------------
+u16 eth_send_ping(u16 *dst_ip, u16 seq) {
+    u16 dst_mac[3];
+    u16 wait = 0;
+
+    if (eth_link_up == 0 || eth_ip_valid == 0) {
+        return 1;
+    }
+    if (eth_arp_resolve(dst_ip, dst_mac) != 0) {
+        return 2;
+    }
+    eth_tx_pkt[0]  = dst_mac[0];
+    eth_tx_pkt[1]  = dst_mac[1];
+    eth_tx_pkt[2]  = dst_mac[2];
+    eth_tx_pkt[3]  = eth_mac[0];
+    eth_tx_pkt[4]  = eth_mac[1];
+    eth_tx_pkt[5]  = eth_mac[2];
+    eth_tx_pkt[6]  = 0x0008;
+    eth_tx_pkt[7]  = 0x0045;
+    eth_tx_pkt[8]  = eth_htons(36);         // 20B IP + 16B ICMP
+    eth_tx_pkt[9]  = eth_htons(eth_ip_id);
+    eth_ip_id++;
+    eth_tx_pkt[10] = 0x0040;
+    eth_tx_pkt[11] = 0x0140;                // TTL=64, ICMP(1)
+    eth_tx_pkt[12] = 0x0000;
+    eth_tx_pkt[13] = eth_ip[0];
+    eth_tx_pkt[14] = eth_ip[1];
+    eth_tx_pkt[15] = dst_ip[0];
+    eth_tx_pkt[16] = dst_ip[1];
+    eth_tx_pkt[12] = eth_checksum16(eth_tx_pkt, 7, 10);
+
+    eth_tx_pkt[17] = 0x0008;                // Echo Request (type=8, code=0)
+    eth_tx_pkt[18] = 0x0000;                // Checksum placeholder
+    eth_tx_pkt[19] = 0x3412;                // Identifier
+    eth_tx_pkt[20] = eth_htons(seq);
+    eth_tx_pkt[21] = 0x524D;                // "MR4!"
+    eth_tx_pkt[22] = 0x2134;
+    eth_tx_pkt[23] = 0x0000;
+    eth_tx_pkt[24] = 0x0000;
+    eth_tx_pkt[18] = eth_checksum16(eth_tx_pkt, 17, 8);
+
+    eth_icmp_got_reply = 0;
+    eth_send_raw(eth_tx_pkt, 50);
+
+    while (wait < 8000) {
+        eth_poll_frame();
+        if (eth_icmp_got_reply != 0 && eth_icmp_reply_seq == seq) {
+            return 0;
+        }
+        wait++;
+    }
+    return 3;
+}
+
+void eth_print_status(void) {
+    uart_puts("eth0: link=");
+    if (eth_link_up != 0) {
+        if (eth_speed_1000 != 0) {
+            uart_puts("UP 1000M");
+        } else {
+            uart_puts("UP 100M");
+        }
+    } else {
+        uart_puts("DOWN");
+    }
+    uart_puts(" mac=");
+    eth_print_mac(eth_mac);
+    uart_nl();
+
+    uart_puts("  ip=");
+    eth_print_ip(eth_ip);
+    uart_puts(" mask=");
+    eth_print_ip(eth_mask);
+    uart_puts(" gw=");
+    eth_print_ip(eth_gw);
+    if (eth_using_dhcp != 0) {
+        uart_puts(" (DHCP)");
+    } else if (eth_ip_valid != 0) {
+        uart_puts(" (STATIC)");
+    } else {
+        uart_puts(" (UNSET)");
+    }
+    uart_nl();
+
+    uart_puts("  thinsrv=");
+    eth_print_thins_endpoint();
+    uart_puts(" tx=");
+    uart_put_dec16(eth_tx_cnt);
+    uart_puts(" rx=");
+    uart_put_dec16(eth_rx_cnt);
+    uart_nl();
+}
+
+u16 eth_skip_spaces(u16 *buf, u16 pos) {
+    while (getbyte(buf, pos) == 32) {
+        pos++;
+    }
+    return pos;
+}
+
+void eth_shell_cmd(u16 *arg, u16 *line, u16 rest_idx) {
+    u16 ip[2];
+    u16 mask[2];
+    u16 gw[2];
+    u16 end_arr[1];
+    u16 pos  = rest_idx;
+    u16 seq  = 1;
+    u16 ok   = 0;
+    u16 port = ETH_THINS_DEF_PORT;
+    u16 ch   = 0;
+
+    if (eth_has_hw() == 0) {
+        uart_puts("No Ethernet MAC hardware\r\n");
+        return;
+    }
+    if (eth_inited == 0) {
+        eth_init();
+    }
+
+    if (getbyte(arg, 0) == 0 || str_eq(arg, "status") == 1) {
+        eth_phy_init();
+        eth_print_status();
+        return;
+    }
+    if (str_eq(arg, "dhcp") == 1) {
+        eth_phy_init();
+        if (eth_link_up == 0) {
+            uart_puts("eth0: link down\r\n");
+            return;
+        }
+        eth_dhcp_or_static();
+        eth_discover_thinserver();
+        eth_print_status();
+        return;
+    }
+    if (str_eq(arg, "discover") == 1) {
+        if (eth_discover_thinserver() == 0) {
+            uart_puts("ThinServer discovered at ");
+            eth_print_thins_endpoint();
+            uart_nl();
+        } else {
+            uart_puts("ThinServer discovery timeout\r\n");
+        }
+        return;
+    }
+    if (str_eq(arg, "static") == 1) {
+        // Parse `net static <ip> [mask] [gw]` from `line` after "static"
+        pos = eth_skip_spaces(line, pos);
+        if (eth_parse_ip_at(line, pos, ip, end_arr) != 0) {
+            uart_puts("Usage: net static <ip> [mask] [gw]\r\n");
+            return;
+        }
+        eth_ip[0] = ip[0];
+        eth_ip[1] = ip[1];
+        pos = eth_skip_spaces(line, end_arr[0]);
+        if (eth_parse_ip_at(line, pos, mask, end_arr) == 0) {
+            eth_mask[0] = mask[0];
+            eth_mask[1] = mask[1];
+            pos = eth_skip_spaces(line, end_arr[0]);
+            if (eth_parse_ip_at(line, pos, gw, end_arr) == 0) {
+                eth_gw[0] = gw[0];
+                eth_gw[1] = gw[1];
+            }
+        }
+        eth_ip_valid   = 1;
+        eth_using_dhcp = 0;
+        eth_print_status();
+        return;
+    }
+    if (str_eq(arg, "server") == 1) {
+        pos = eth_skip_spaces(line, pos);
+        if (eth_parse_ip_at(line, pos, ip, end_arr) != 0) {
+            uart_puts("Usage: net server <ip> [port]\r\n");
+            return;
+        }
+        pos = eth_skip_spaces(line, end_arr[0]);
+        ch = getbyte(line, pos);
+        if (ch >= 48 && ch <= 57) {
+            port = 0;
+            while (true) {
+                ch = getbyte(line, pos);
+                if (ch < 48 || ch > 57) {
+                    break;
+                }
+                port = (port * 10) + (ch - 48);
+                pos++;
+            }
+            if (port == 0) {
+                port = ETH_THINS_DEF_PORT;
+            }
+        }
+        eth_srv_ip[0] = ip[0];
+        eth_srv_ip[1] = ip[1];
+        eth_srv_port  = port;
+        eth_srv_valid = 1;
+        uart_puts("ThinServer target: ");
+        eth_print_thins_endpoint();
+        uart_nl();
+        return;
+    }
+    if (str_eq(arg, "ping") == 1) {
+        pos = eth_skip_spaces(line, pos);
+        if (eth_parse_ip_at(line, pos, ip, end_arr) != 0) {
+            uart_puts("Usage: net ping <ip>\r\n");
+            return;
+        }
+        while (seq <= 3) {
+            if (eth_send_ping(ip, seq) == 0) {
+                uart_puts("Reply from ");
+                eth_print_ip(ip);
+                uart_puts(" seq=");
+                uart_put_dec16(seq);
+                uart_nl();
+                ok++;
+            } else {
+                uart_puts("Timeout seq=");
+                uart_put_dec16(seq);
+                uart_nl();
+            }
+            seq++;
+        }
+        uart_puts("Ping ");
+        uart_put_dec16(ok);
+        uart_puts("/3 OK\r\n");
+        return;
+    }
+    uart_puts("Usage: net [status|dhcp|discover|static <ip> [mask] [gw]|server <ip> [port]|ping <ip>]\r\n");
+}
+
+// ------------------------------------------------------------------------------
+// Dual-Transport ThinServer Hooks (called by os_thinserver.a4 & os_shell.a4)
+// ------------------------------------------------------------------------------
+void eth_thins_poll_rx(void) {
+    u16 ch   = 0;
+    u16 lim  = 0;
+    u16 next = 0;
+    u16 nw   = 0;
+
+    while (lim < 32) {
+        next = (local_rx_head + 1) & LOCAL_RX_MASK;
+        if (next == local_rx_tail) {
+            break;
+        }
+        ch = uart_raw_poll_getc();
+        if (ch == 0xFFFF) {
+            break;
+        }
+        local_rx_push(ch);
+        if (con_remote_mode == 0) {
+            break;
+        }
+        lim++;
+    }
+    lim = 0;
+    while (lim < 4) {
+        nw = eth_poll_thins_udp(thins_rx_pkt);
+        if (nw < 6) {
+            break;
+        }
+        thins_rx_words = nw;
+        thins_dispatch_async();
+        lim++;
+    }
+}
+
+u16 eth_thins_rpc_wait(u16 seq, u16 nwords, u16 timeout_outer) {
+    u16 outer = 0;
+    u16 inner = 0;
+    u16 ch    = 0;
+    u16 nw    = 0;
+
+    while (outer < timeout_outer) {
+        if (outer == 6 || outer == 14) {
+            eth_send_thins_udp(thins_tx_pkt, nwords);
+        }
+        inner = 0;
+        while (inner < 4000) {
+            ch = uart_raw_poll_getc();
+            if (ch != 0xFFFF) {
+                local_rx_push(ch);
+            }
+            nw = eth_poll_thins_udp(thins_rx_pkt);
+            if (nw >= 6) {
+                thins_rx_words = nw;
+                if (thins_dispatch_async() == 0) {
+                    if (thins_rx_pkt[3] == seq) {
+                        thins_last_status = thins_rx_pkt[5];
+                        return 0;
+                    }
+                }
+            }
+            inner++;
+        }
+        outer++;
+    }
+    thins_last_status = 0xFFFF;
+    return 1;
+}
+
+u16 eth_thins_connect(u16 timeout_outer) {
+    if (eth_has_hw() == 0) {
+        return 1;
+    }
+    if (eth_bringup() != 0) {
+        return 1;
+    }
+    thins_transport = THINS_TRANSPORT_ETH;
+    if (thins_open_session_rpc(timeout_outer) == 0) {
+        return 0;
+    }
+    thins_transport = THINS_TRANSPORT_UART;
+    return 1;
+}
+
+void eth_print_transport_tag(void) {
+    if (thins_transport == THINS_TRANSPORT_ETH) {
+        uart_puts(", eth=");
+        eth_print_thins_endpoint();
+    } else {
+        uart_puts(", uart");
+    }
+}
+
+void eth_thinsrv_prepare(u16 *arg, u16 *line, u16 rest_idx) {
+    if (str_eq(arg, "uart") == 1) {
+        thins_disconnect();
+        thins_force_mode = 1;
+    } else if (str_eq(arg, "eth") == 1) {
+        thins_disconnect();
+        thins_force_mode = 2;
+        if (getbyte(line, rest_idx) != 0) {
+            eth_set_server_at(line, rest_idx);
+        }
+    } else if (getbyte(line, rest_idx) != 0) {
+        if (eth_set_server_at(line, rest_idx) == 0) {
+            thins_force_mode = 2;
+        }
+    }
+}

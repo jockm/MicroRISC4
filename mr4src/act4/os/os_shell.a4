@@ -924,16 +924,19 @@ void shell_cmd_thinsrv(void) {
             uart_put_hex16(thins_caps);
             uart_puts(", pings=");
             uart_put_dec16(thins_keepalive_pings);
+            eth_print_transport_tag();
             uart_puts(")\r\n");
         } else {
             uart_puts("ThinServer disconnected\r\n");
         }
         return;
     }
-    // Default / "connect"
+    eth_thinsrv_prepare(sh_arg, sh_line, sh_rest_idx);
+    // Default / "connect" / "eth" / "uart"
     if (thins_connect(25) == 0) {
         uart_puts("ThinServer connected (caps=0x");
         uart_put_hex16(thins_caps);
+        eth_print_transport_tag();
         uart_puts(")\r\n");
     } else {
         uart_puts("ThinServer connect failed\r\n");
@@ -1116,7 +1119,7 @@ void shell_exec_simple(void) {
     if (str_eq(sh_cmd, "help") == 1 ||
         ((str_eq(sh_arg, "--help") == 1 || str_eq(sh_arg, "-h") == 1) &&
          str_eq(sh_cmd, "echo") == 0 && str_eq(sh_cmd, "[") == 0)) {
-        uart_puts("Mr OS Shell: ps !/&/run do/@ fg bg kill pwd cd ls[-l] mkdir rmdir cat stat write/append cp/mv rm df date time console thinsrv set/unset expr [] if/else/endif while/endwhile echo clear\r\n");
+        uart_puts("Mr OS Shell: ps !/&/run do/@ fg bg kill pwd cd ls[-l] mkdir rmdir cat stat write/append cp/mv rm df date time console thinsrv net set/unset expr [] if/else/endif while/endwhile echo clear\r\n");
         uart_puts("Pipes/Redir: < in > out >> app | ! cmd1 | cmd2   Docs: ! MAN TUTORIAL  (or ! APP --help)\r\n");
     } else if (str_eq(sh_cmd, "do") == 1) {
         shell_cmd_do(sh_arg, sh_rest_idx);
@@ -1168,6 +1171,8 @@ void shell_exec_simple(void) {
         shell_cmd_stat();
     } else if (str_eq(sh_cmd, "thinsrv") == 1) {
         shell_cmd_thinsrv();
+    } else if (str_eq(sh_cmd, "net") == 1) {
+        eth_shell_cmd(sh_arg, sh_line, sh_rest_idx);
     } else if (str_eq(sh_cmd, "date") == 1) {
         shell_cmd_date();
     } else if (str_eq(sh_cmd, "time") == 1) {
@@ -1199,7 +1204,7 @@ void shell_exec_simple(void) {
 
 // Return 1 if command token `cmd` is a Core 0 shell built-in eligible for redirection/stage 0.
 u16 shell_is_builtin(u16 *cmd) {
-    u16 *lst = "ls ps cat echo pwd stat df date help thinsrv console set expr";
+    u16 *lst = "ls ps cat echo pwd stat df date help thinsrv net console set expr";
     u16 i    = 0;
     u16 j    = 0;
     u16 c    = 0;

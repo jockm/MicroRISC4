@@ -1974,7 +1974,7 @@ $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)
 
-.PHONY: os-build sd-img sim-os sim-bootos os-test test-os test-thinsrv test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn test-bootos clean-os
+.PHONY: os-build sd-img sim-os sim-bootos os-test test-os test-thinsrv test-eth test-shell2 test-softtools test-stdlib test-act4-v3 test-lfn test-bootos clean-os
 
 BOOTOS_DELAY    ?= 2
 BOOTOS_ASM      := $(OS_BUILD)/bootos.asm
@@ -2070,6 +2070,9 @@ test-os: os-build sd-img test-act4c
 
 test-thinsrv: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_thinsrv.py --sd-image $(SD_IMG)
+
+test-eth: os-build sd-img
+	$(PYTHON) $(TOOLS_DIR)/test_eth_thinsrv.py --sd-image $(SD_IMG)
 
 test-lfn: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_lfn.py

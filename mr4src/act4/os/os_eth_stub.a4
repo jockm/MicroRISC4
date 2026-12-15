@@ -1,0 +1,58 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/os_eth_stub.a4
+// Minimal stub for non-Ethernet targets (ULX3S SD+UART os_main.bin)
+// ==============================================================================
+
+u16 eth_link_up   = 0;
+u16 eth_ip_valid  = 0;
+u16 eth_srv_valid = 0;
+
+u16 eth_has_hw(void) {
+    return 0;
+}
+
+void eth_init(void) {
+}
+
+u16 eth_bringup(void) {
+    return 1;
+}
+
+u16 eth_set_server_at(u16 *s, u16 pos) {
+    return 1;
+}
+
+u16 eth_set_server_str(u16 *s) {
+    return 1;
+}
+
+void eth_send_thins_udp(u16 *pkt, u16 nwords) {
+}
+
+u16 eth_poll_thins_udp(u16 *dst_pkt) {
+    return 0;
+}
+
+void eth_print_thins_endpoint(void) {
+}
+
+void eth_thins_poll_rx(void) {
+}
+
+u16 eth_thins_rpc_wait(u16 seq, u16 nwords, u16 timeout_outer) {
+    return 1;
+}
+
+u16 eth_thins_connect(u16 timeout_outer) {
+    return 1;
+}
+
+void eth_print_transport_tag(void) {
+}
+
+void eth_thinsrv_prepare(u16 *arg, u16 *line, u16 rest_idx) {
+}
+
+void eth_shell_cmd(u16 *arg, u16 *line, u16 rest_idx) {
+    uart_nl();
+}

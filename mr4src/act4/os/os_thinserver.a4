@@ -107,6 +107,10 @@ u16 thins_rx_pkt[THINS_PKT_WORDS];
 u16 thins_rx_words     = 0;
 
 u16 thins_connected    = 0;
+const u16 THINS_TRANSPORT_UART = 0;
+const u16 THINS_TRANSPORT_ETH  = 1;
+u16 thins_transport    = 0;                 // 0 = UART 0xFE 0xCA bridge, 1 = Ethernet UDP
+u16 thins_force_mode   = 0;                 // 0 = auto (ETH then UART), 1 = force UART, 2 = force ETH
 u16 thins_session_id   = 1;
 u16 thins_seq          = 1;
 u16 thins_caps         = 0;
@@ -250,13 +254,19 @@ u16 thins_write_padded_str(u16 *pkt, u16 w_off, u16 *s, u16 slen) {
     return (slen + 1) >> 1;
 }
 
-// Transmit a complete ThinServer packet wrapped in 0xFE 0xCA UART framing.
+// Transmit a complete ThinServer packet over the active transport (Ethernet UDP or 0xFE 0xCA UART).
 void thins_send_frame(u16 *pkt, u16 nwords) {
     u16 nbytes = nwords << 1;
-    u16 chk    = thins_frame_checksum(pkt, nwords);
+    u16 chk    = 0;
     u16 i      = 0;
     u16 w      = 0;
 
+    if (thins_transport != 0) {
+        eth_send_thins_udp(pkt, nwords);
+        return;
+    }
+
+    chk = thins_frame_checksum(pkt, nwords);
     uart_raw_putc(THINS_FRAME_MAGIC_0);
     uart_raw_putc(THINS_FRAME_MAGIC_1);
     uart_raw_putc(nbytes & 0x00FF);
@@ -448,6 +458,10 @@ u16 thins_rpc(u16 msg_type, u16 flags, u16 sid, u16 payload_bytes, u16 timeout_o
     thins_rx_ready = 0;
     thins_send_frame(thins_tx_pkt, nwords);
 
+    if (thins_transport != 0) {
+        return eth_thins_rpc_wait(seq, nwords, timeout_outer);
+    }
+
     while (outer < timeout_outer) {
         inner = 0;
         while (inner < 20000) {
@@ -480,6 +494,8 @@ u16 thins_rpc(u16 msg_type, u16 flags, u16 sid, u16 payload_bytes, u16 timeout_o
 void thins_init(void) {
     u16 i = 0;
     thins_connected = 0;
+    thins_transport = THINS_TRANSPORT_UART;
+    thins_force_mode = 0;
     thins_caps = 0;
     thins_seq = 1;
     thins_rx_state = 0;
@@ -507,6 +523,9 @@ void thins_init(void) {
         i++;
     }
     thins_net_last_eof = 0;
+    if (ENABLE_ETH != 0) {
+        eth_init();
+    }
 }
 
 // Resolve `raw_path` relative to `base_rel` into clean ThinServer relative path `out_rel`.
@@ -599,7 +618,7 @@ void thins_normalize_path(u16 *base_rel, u16 *raw_path, u16 *out_rel, u16 max_by
 // ------------------------------------------------------------------------------
 // Session Lifecycle
 // ------------------------------------------------------------------------------
-u16 thins_connect(u16 timeout_outer) {
+u16 thins_open_session_rpc(u16 timeout_outer) {
     u16 *title = "MicroRISC4 OS";
     u16 tlen   = 13;
     u16 sw     = 0;
@@ -622,6 +641,17 @@ u16 thins_connect(u16 timeout_outer) {
         thins_time_get(thins_path_a);
     }
     return 0;
+}
+
+u16 thins_connect(u16 timeout_outer) {
+    if (thins_force_mode != 1 && eth_thins_connect(timeout_outer) == 0) {
+        return 0;
+    }
+    if (thins_force_mode == 2) {
+        return 1;
+    }
+    thins_transport = THINS_TRANSPORT_UART;
+    return thins_open_session_rpc(timeout_outer);
 }
 
 u16 thins_ping(void) {
@@ -1439,12 +1469,17 @@ void os_print_epoch(u16 hi, u16 lo, u16 show_secs) {
 // ------------------------------------------------------------------------------
 // ThinServer UI Messaging Transport (Track S.3: SYS_UI_SEND / RECV / POLL)
 // ------------------------------------------------------------------------------
-// Drain any pending UART bytes into frame demuxer (preserving local console keys).
+// Drain any pending UART bytes / Ethernet UDP frames into demuxer (preserving local keys).
 void thins_poll_rx(void) {
     u16 ch   = 0;
     u16 res  = 0;
     u16 lim  = 0;
     u16 next = 0;
+
+    if (thins_transport != 0) {
+        eth_thins_poll_rx();
+        return;
+    }
 
     while (lim < 128) {
         if (thins_rx_state == 0) {

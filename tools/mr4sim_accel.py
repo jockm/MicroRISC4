@@ -246,6 +246,7 @@ def _can_accelerate(sims) -> bool:
             or s.breakpoints
             or s.watchpoints
             or s.enable_fpu
+            or getattr(s, "enable_eth", False)
             or s.fifo_in_queue is not None
             or s.fifo_out_queue is not None
             or s.mailbox_handler is not None

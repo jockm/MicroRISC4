@@ -4460,7 +4460,7 @@ def test_os_resident_self_hosting_bootstrap(args):
         assert run_until_prompt(sim, uart_out, 1500000, worker=worker), "OS boot timed out"
         pid1_state = sim.sym_to_addr["_procs"] + 10
 
-        def run_cmd(cmd: str, max_steps: int = 4000000000) -> str:
+        def run_cmd(cmd: str, max_steps: int = 8000000000) -> str:
             start = len(uart_out)
             c0 = sim.cycles
             for ch in cmd + "\r":

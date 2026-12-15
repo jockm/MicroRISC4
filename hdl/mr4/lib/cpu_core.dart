@@ -636,6 +636,7 @@ class CpuCore extends Module {
     final idValidQ = Logic(name: 'id_valid_q');
     final idWordQ = Logic(name: 'id_word_q', width: 16);
     final idWordIsPush8Q = Logic(name: 'id_word_is_push8_q');
+    final idConsumesWordQ = Logic(name: 'id_consumes_word_q');
     final paV1Q = Logic(name: 'pa_v1_q');
     final paV2Q = Logic(name: 'pa_v2_q');
     final idPcQ = Logic(name: 'id_pc_q', width: 16);
@@ -1434,31 +1435,31 @@ class CpuCore extends Module {
               ((~btbUpdPredTaken) | btbUpdTargetMismatch));
       btbRamWaddrSig! <= btbUpdIdx;
       if (useFastAsicBtb) {
-        // Fanout-isolated 4-bit mirror registers (KeepSyncReg) so portAAddr[3:0]
+        // Fanout-isolated 4-bit mirror registers (KeepConstSyncReg) so portAAddr[3:0]
         // never drives both giant SRAM macros and the 464-bit BTB read mux tree!
-        final idxRst = trapTableBaseConst.slice(btbAw - 1, 0);
-        final btbIdxTagReg = KeepSyncReg(
+        final idxRstVal = config.trapTableBase & ((1 << btbAw) - 1);
+        final btbIdxTagReg = KeepConstSyncReg(
           clk: clk,
           reset: resetActive,
           d: nextPortAIdx!,
-          rstVal: idxRst,
           width: btbAw,
+          resetValue: idxRstVal,
           name: '${name}_btb_idx_tag',
         );
-        final btbIdxTgtLoReg = KeepSyncReg(
+        final btbIdxTgtLoReg = KeepConstSyncReg(
           clk: clk,
           reset: resetActive,
           d: nextPortAIdx,
-          rstVal: idxRst,
           width: btbAw,
+          resetValue: idxRstVal,
           name: '${name}_btb_idx_tgt_lo',
         );
-        final btbIdxTgtHiReg = KeepSyncReg(
+        final btbIdxTgtHiReg = KeepConstSyncReg(
           clk: clk,
           reset: resetActive,
           d: nextPortAIdx,
-          rstVal: idxRst,
           width: btbAw,
+          resetValue: idxRstVal,
           name: '${name}_btb_idx_tgt_hi',
         );
         final btbTgtLoRdata = MemoryFactory.createSmallRam(
@@ -1566,31 +1567,30 @@ class CpuCore extends Module {
         ? (useExtCache ? mux(icRespPush, extIfPredQ!, paRespPred!) : paRespPred!)
         : null;
 
-    // 8x16 1W1R Backing Prefetch Queue (DPR16X4 on ECP5, one-hot KeepSyncReg FFs on ASIC)
+    // 8x16 1W1R Backing Prefetch Queue (DPR16X4 on ECP5, one-hot KeepConstSyncReg FFs on ASIC)
     final iqPushSig = Logic(name: 'iq_push');
     final ifPushIsPush8 = ifPushData.slice(7, 2).eq(Const(0x3E, width: 6));
-    KeepSyncReg? iqRdOhWordReg;
-    KeepSyncReg? iqRdOhPredReg;
+    KeepConstSyncReg? iqRdOhWordReg;
+    KeepConstSyncReg? iqRdOhPredReg;
     final Logic iqRamRdata;
     final Logic iqRamIsPush8;
     final Logic? iqPredRdata;
     if (useFastAsicIq) {
-      final iqOhInit = Const(1, width: iqDepth);
-      iqRdOhWordReg = KeepSyncReg(
+      iqRdOhWordReg = KeepConstSyncReg(
         clk: clk,
-        reset: resetActive,
+        reset: resetActive | flush,
         d: iqRdOhNextSig!,
-        rstVal: iqOhInit,
         width: iqDepth,
+        resetValue: 1,
         name: '${name}_iq_rd_oh_w',
       );
       if (useBtb) {
-        iqRdOhPredReg = KeepSyncReg(
+        iqRdOhPredReg = KeepConstSyncReg(
           clk: clk,
-          reset: resetActive,
+          reset: resetActive | flush,
           d: iqRdOhNextSig,
-          rstVal: iqOhInit,
           width: iqDepth,
+          resetValue: 1,
           name: '${name}_iq_rd_oh_p',
         );
       }
@@ -1700,59 +1700,60 @@ class CpuCore extends Module {
     final idInstPredTaken = useBtb
         ? (idPredTakenQ! & (idSlotQ.eq(idPredSlotQ!) | idIsPush8))
         : Const(0);
-    // Algebraically equivalent to (idSlotQ | idIsPush8 | idInstPredTaken),
-    // reduced to 2 gates from pure FFs (idSlotQ, idWordIsPush8Q, idPredTakenQ, idPredSlotQ).
-    final idConsumesWord = useBtb
-        ? (idSlotQ | idWordIsPush8Q | (idPredTakenQ! & (~idPredSlotQ!)))
-        : (idSlotQ | idWordIsPush8Q);
-    // Phase 5 Q.1f: Factor exHold directly out of idNeedsRefill / iqPop so
-    // late exHold sits on ONE single 2:1 MUX right before iqThermQ & iqRdPtrQ
-    // (cuts m_is_mem_op_q -> iq_therm_q from 14 serial gates down to 4 gates!).
-    final idCanConsume = idValidQ & idConsumesWord;
-    final idRefillAlways = use7Stage
-        ? ((~idValidQ) | (idCanConsume & (~rfValidQ!)))
+    final idConsumesWord = idConsumesWordQ;
+    // Phase 5 Q.1f / Q.3a: Registered 1-bit idConsumesWordQ allows iqPop & idNeedsRefill
+    // to collapse into a single OAI21 gate pair directly before the late exHold MUX2!
+    final idRefillIfGo = (~idValidQ) | idConsumesWordQ;
+    final idRefillIfHold = use7Stage
+        ? ((~idValidQ) | (idConsumesWordQ & (~rfValidQ!)))
         : (~idValidQ);
-    final idRefillIfNoExHold =
-        use7Stage ? (idCanConsume & rfValidQ!) : idCanConsume;
-    final idNeedsRefill = idRefillAlways | (idRefillIfNoExHold & (~exHold));
+    final idNeedsRefill = mux(exHold, idRefillIfHold, idRefillIfGo);
     final bypassDirect = (~idValidQ) & iqEmpty & ifPushValid;
-    final iqPopAlways = iqNotEmpty & idRefillAlways;
-    final iqPopIfNoExHold = iqNotEmpty & idRefillIfNoExHold;
+    final iqPopIfGo = iqNotEmpty & idRefillIfGo;
+    final iqPopIfHold = iqNotEmpty & idRefillIfHold;
     final iqPush = ifPushValid & (~bypassDirect);
     iqPushSig <= iqPush;
 
-    // Pre-select thermometer & rdPtr next values for exHold=1 vs exHold=0 from
-    // 100% pure FFs so late exHold passes through strictly ONE 2:1 MUX!
+    // Pre-select thermometer, rdPtr, idPcQ, and idSlotQ for exHold=1 vs exHold=0
+    // from 100% pure FFs so late exHold passes through strictly ONE 2:1 MUX!
     final iqThermUp =
         [iqThermQ.slice(iqDepth - 2, 0), Const(1, width: 1)].swizzle();
     final iqThermDn =
         [Const(0, width: 1), iqThermQ.slice(iqDepth - 1, 1)].swizzle();
     final iqThermIfNoPop = mux(iqPush, iqThermUp, iqThermQ);
     final iqThermIfPop = mux(iqPush, iqThermQ, iqThermDn);
-    final iqThermIfExHold = mux(iqPopAlways, iqThermIfPop, iqThermIfNoPop);
-    final iqThermIfNoExHold =
-        mux(iqPopAlways | iqPopIfNoExHold, iqThermIfPop, iqThermIfNoPop);
+    final iqThermIfExHold = mux(iqPopIfHold, iqThermIfPop, iqThermIfNoPop);
+    final iqThermIfNoExHold = mux(iqPopIfGo, iqThermIfPop, iqThermIfNoPop);
     Logic? iqRdPtrIfExHold;
     Logic? iqRdPtrIfNoExHold;
     if (useFastAsicIq) {
       final iqRdOhCur = iqRdOhWordReg!.q;
       final iqRdOhRot =
           [iqRdOhCur.slice(iqDepth - 2, 0), iqRdOhCur[iqDepth - 1]].swizzle();
-      final iqRdOhIfExHold = mux(iqPopAlways, iqRdOhRot, iqRdOhCur);
-      final iqRdOhIfNoExHold =
-          mux(iqPopAlways | iqPopIfNoExHold, iqRdOhRot, iqRdOhCur);
-      iqRdOhNextSig! <=
-          mux(
-            flush,
-            Const(1, width: iqDepth),
-            mux(exHold, iqRdOhIfExHold, iqRdOhIfNoExHold),
-          );
+      final iqRdOhIfExHold = mux(iqPopIfHold, iqRdOhRot, iqRdOhCur);
+      final iqRdOhIfNoExHold = mux(iqPopIfGo, iqRdOhRot, iqRdOhCur);
+      iqRdOhNextSig! <= mux(exHold, iqRdOhIfExHold, iqRdOhIfNoExHold);
     } else {
       final iqRdPtrPlus1 = iqRdPtrQ! + Const(1, width: iqAw);
-      iqRdPtrIfExHold = mux(iqPopAlways, iqRdPtrPlus1, iqRdPtrQ);
-      iqRdPtrIfNoExHold =
-          mux(iqPopAlways | iqPopIfNoExHold, iqRdPtrPlus1, iqRdPtrQ);
+      iqRdPtrIfExHold = mux(iqPopIfHold, iqRdPtrPlus1, iqRdPtrQ);
+      iqRdPtrIfNoExHold = mux(iqPopIfGo, iqRdPtrPlus1, iqRdPtrQ);
     }
+    final idNextPc =
+        useBtb ? mux(idInstPredTaken, idPredTargetQ!, idPcPlus1) : idPcPlus1;
+    final idPcStep = idValidQ & idConsumesWordQ;
+    final idPcIfGo = mux(idPcStep, idNextPc, idPcQ);
+    final idPcIfHold =
+        use7Stage ? mux(idPcStep & (~rfValidQ!), idNextPc, idPcQ) : idPcQ;
+    final idSlotIfGo = mux(idValidQ, ~idConsumesWordQ, idSlotQ);
+    final idSlotIfHold =
+        use7Stage ? mux(idValidQ & (~rfValidQ!), ~idConsumesWordQ, idSlotQ) : idSlotQ;
+    final nextSlotOnRefill = (~idValidQ) & idSlotQ;
+    final iqConsumesNext = nextSlotOnRefill |
+        iqRamIsPush8 |
+        (useBtb ? (iqPredRdata![17] & (~iqPredRdata[16])) : Const(0));
+    final bypassConsumesNext = nextSlotOnRefill |
+        ifPushIsPush8 |
+        (useBtb ? (ifPushPred![17] & (~ifPushPred[16])) : Const(0));
 
     final idUseRegLAsAddA = idIsPop | idIsRotIncDec;
     final idUseOneAsAddB = idIsPop | idIsPush | idIsRotIncDec;
@@ -2171,6 +2172,7 @@ class CpuCore extends Module {
       iqThermQ: Const(0, width: iqDepth),
       idValidQ: Const(0, width: 1),
       idWordIsPush8Q: Const(0, width: 1),
+      idConsumesWordQ: Const(0, width: 1),
       idPcQ: trapTableBaseConst,
       idSlotQ: Const(MicroRISC4Constants.slotByte0, width: 1),
       if (useExtCache) extIfStQ: Const(_extIfIdle, width: 2),
@@ -2885,6 +2887,10 @@ class CpuCore extends Module {
         iqThermQ < Const(0, width: iqDepth),
         idValidQ < 0,
         idWordIsPush8Q < 0,
+        idConsumesWordQ <
+            (useBtb
+                ? redirectSlot
+                : Const(0, width: 1)),
         if (useBtb) idPredTakenQ! < 0,
         if (useBtb) suppressNextBtbQ! < redirectSlot,
         idPcQ < redirectTarget,
@@ -2956,32 +2962,30 @@ class CpuCore extends Module {
           If(iqNotEmpty, then: [
             idWordIsPush8Q < iqRamIsPush8,
             idValidQ < 1,
+            idConsumesWordQ < iqConsumesNext,
             if (useBtb) idPredTakenQ! < iqPredRdata![17],
           ], orElse: [
             If(bypassDirect, then: [
               idWordIsPush8Q < ifPushIsPush8,
               idValidQ < 1,
+              idConsumesWordQ < bypassConsumesNext,
               if (useBtb) idPredTakenQ! < ifPushPred![17],
             ], orElse: [
               idValidQ < 0,
               idWordIsPush8Q < 0,
+              idConsumesWordQ < nextSlotOnRefill,
               if (useBtb) idPredTakenQ! < 0,
             ]),
           ]),
-        ]),
-
-        // ID PC & Slot progression
-        If(idAdvance, then: [
-          If(idConsumesWord, then: [
-            idSlotQ < Const(MicroRISC4Constants.slotByte0, width: 1),
-            idPcQ <
-                (useBtb
-                    ? mux(idInstPredTaken, idPredTargetQ!, idPcPlus1)
-                    : idPcPlus1),
-          ], orElse: [
-            idSlotQ < Const(MicroRISC4Constants.slotByte1, width: 1),
+        ], orElse: [
+          If(idAdvance, then: [
+            idConsumesWordQ < 1,
           ]),
         ]),
+
+        // ID PC & Slot progression (1 MUX2 after late exHold!)
+        idPcQ < mux(exHold, idPcIfHold, idPcIfGo),
+        idSlotQ < mux(exHold, idSlotIfHold, idSlotIfGo),
 
         // External I-Cache fetch FSM progression
         if (useExtCache)

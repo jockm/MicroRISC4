@@ -169,3 +169,57 @@ module $definitionType (
 endmodule
 ''';
 }
+
+/// Keep-preserved N-bit synchronous-reset register with compile-time constant
+/// reset value (`${width}'d$resetValue`), avoiding an external runtime `rst_val`
+/// MUX2 on critical read-pointer / BTB index paths in ASIC synthesis.
+class KeepConstSyncReg extends Module with SystemVerilog {
+  final int width;
+  final int resetValue;
+
+  KeepConstSyncReg({
+    required Logic clk,
+    required Logic reset,
+    required Logic d,
+    required this.width,
+    required this.resetValue,
+    super.name = 'keep_const_reg',
+  }) {
+    clk = addInput('clk', clk);
+    reset = addInput('reset', reset);
+    d = addInput('d', d, width: width);
+    final qOut = addOutput('q', width: width);
+
+    final qReg = Logic(name: 'q_reg', width: width);
+    final rstConst = Const(resetValue, width: width);
+    Sequential(clk, [
+      If(reset, then: [
+        qReg < rstConst,
+      ], orElse: [
+        qReg < d,
+      ]),
+    ]);
+    qOut <= qReg;
+  }
+
+  Logic get q => output('q');
+
+  @override
+  String get definitionName => 'mr4_keep_const_reg_w${width}_r$resetValue';
+
+  @override
+  String definitionVerilog(String definitionType) => '''
+(* keep_hierarchy = "true" *)
+module $definitionType (
+  input  logic clk,
+  input  logic reset,
+  input  logic [${width - 1}:0] d,
+  output logic [${width - 1}:0] q
+);
+  always_ff @(posedge clk) begin
+    if (reset) q <= ${width}'d$resetValue;
+    else       q <= d;
+  end
+endmodule
+''';
+}

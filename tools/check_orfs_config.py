@@ -390,6 +390,7 @@ def print_orfs_report(platform: str, design: str) -> int:
     if os.path.exists(fin_rpt):
         with open(fin_rpt, "r", encoding="utf-8", errors="ignore") as f:
             rpt_lines = f.read().splitlines()
+        seen_setup = set()
         i = 0
         while i < len(rpt_lines):
             if rpt_lines[i].startswith("Startpoint:"):
@@ -412,7 +413,9 @@ def print_orfs_report(platform: str, design: str) -> int:
                         arrival = s
                     elif "slack (" in s:
                         slack = s
-                        if ptype == "Path Type: max":
+                        key = (group, start, end)
+                        if ptype == "Path Type: max" and key not in seen_setup:
+                            seen_setup.add(key)
                             print(f"  [Setup Critical Path] {group} | {start} -> {end}")
                             print(f"    {arrival} | {slack}")
                         break

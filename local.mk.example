@@ -22,6 +22,7 @@
 # ECPPACK        = ecppack
 # OPENFPGALOADER = openFPGALoader
 # SIM_PROGRAM    = build/monitor.bin
+# THINSRV        = ../ThinServer/target/release/thinsrv
 
 # --- Boards & Serial Ports ----------------------------------------------------
 
@@ -52,4 +53,5 @@
 # SD_SIZE_MB       = 16
 # SD_SPC           = 1
 # THIN_ROOT_DIR    = build/thin_root
+# THIN_CONFIG      = thinsrv.toml
 # ETH_THINSRV_UDP  = 127.0.0.1:9000

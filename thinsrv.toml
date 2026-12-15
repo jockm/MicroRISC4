@@ -1,0 +1,5 @@
+# Thin Server configuration file for Mr OS
+# This is generally sufficient for almost all use cases
+bind_addr = "0.0.0.0:9000"
+enforce_allowlist = false            # Or true with [[clients]] entries for your LAN/127.0.0.1
+default_root_dir = "./build/thin_root"

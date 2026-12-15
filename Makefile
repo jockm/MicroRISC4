@@ -11,6 +11,13 @@ SHELL          := /bin/bash
 DART           ?= dart
 PYTHON         ?= $(if $(shell command -v python3 2>/dev/null),python3,python)
 
+# The most likely loction for the ThinServer binary is in the build directory of
+# the ThinServer project in a sibling directory.  This should be addressed in a 
+# better way.
+THINSRV        ?= ../ThinServer/target/release/thinsrv
+THIN_CONFIG    ?= thinsrv.toml
+
+
 ROHD_DIR       := hdl/mr4
 BUILD_DIR      := build
 LIB_DIR        := lib
@@ -349,6 +356,7 @@ help:
 	@echo "  make dot-clean        - Remove macOS ._ metadata files (where dot_clean exists)"
 	@echo "  make clean            - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts"
 	@echo "  make install-hooks    - Install the project's git hooks (tools/git-hooks) into this clone"
+	@echo "  make run-thinsrv      - Starts a Thin Server serssion via '$(THINSRV) --config $(THIN_CONFIG)'"
 
 setup:
 	@echo "==> Fetching Dart dependencies for MicroRISC4 ROHD..."
@@ -2142,3 +2150,7 @@ test-act4-v3: os-build sd-img
 
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR) $(THIN_ROOT_DIR)
+	
+	
+run-thinsrv:
+	$(THINSRV) --config $(THIN_CONFIG)

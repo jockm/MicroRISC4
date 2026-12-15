@@ -771,7 +771,7 @@ cl5-sdram-8core:
 		CL5_NOC_CORES=8 \
 		CL5_SDRAM_CACHE=1 \
 		CL5_ENABLE_ETH=1 \
-		CL5_MEM_WORDS=2048 \
+		CL5_MEM_WORDS=4096 \
 		CL5_WORKER_MEM_WORDS=2048 \
 		CL5_CLOCK_MHZ=72
 
@@ -1980,6 +1980,9 @@ BOOTOS_DELAY    ?= 2
 BOOTOS_ASM      := $(OS_BUILD)/bootos.asm
 BOOTOS_BIN      := $(OS_BUILD)/bootos.bin
 BOOTOS_LST      := $(OS_BUILD)/bootos.lst
+BOOTOS_ETH_ASM  := $(OS_BUILD)/bootos_eth.asm
+BOOTOS_ETH_BIN  := $(OS_BUILD)/bootos_eth.bin
+BOOTOS_ETH_LST  := $(OS_BUILD)/bootos_eth.lst
 BOOTOS_THIN_BIN := $(OS_BUILD)/bootos_thin.bin
 BOOTOS_THIN_LST := $(OS_BUILD)/bootos_thin.lst
 
@@ -1998,12 +2001,19 @@ $(OS_MAIN_THIN_ASM): $(OS_MAIN_THIN_A4) $(wildcard $(OS_SRC_DIR)/os/*.a4) | $(OS
 $(OS_MAIN_THIN_BIN) $(OS_MAIN_THIN_LST): $(OS_MAIN_THIN_ASM)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(OS_MAIN_THIN_BIN)" -l "$(OS_MAIN_THIN_LST)"
 
-$(BOOTOS_ASM): $(OS_SRC_DIR)/os/bootos.a4 $(OS_SRC_DIR)/os/bootos_sd.a4 $(OS_SRC_DIR)/os/bootos_sd_stub.a4 $(OS_SRC_DIR)/os/os_sd.a4 | $(OS_BUILD)
+$(BOOTOS_ASM): $(OS_SRC_DIR)/os/bootos.a4 $(OS_SRC_DIR)/os/bootos_sd.a4 $(OS_SRC_DIR)/os/bootos_sd_stub.a4 $(OS_SRC_DIR)/os/bootos_eth.a4 $(OS_SRC_DIR)/os/bootos_eth_stub.a4 $(OS_SRC_DIR)/os/os_sd.a4 | $(OS_BUILD)
 	$(COMPILE) $(OS_SRC_DIR)/os/bootos.a4 -o $(BOOTOS_ASM) -I $(OS_SRC_DIR)/os -I lib \
-		-D BOOT_SD=1 -D BOOT_DELAY=$(BOOTOS_DELAY) -D BOOT_LOAD_LIMIT=0xE300 --reloc-to 0xE300
+		-D BOOT_SD=1 -D BOOT_ETH=0 -D BOOT_DELAY=$(BOOTOS_DELAY) -D BOOT_LOAD_LIMIT=0xE300 --reloc-to 0xE300
 
 $(BOOTOS_BIN) $(BOOTOS_LST): $(BOOTOS_ASM)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(BOOTOS_BIN)" -l "$(BOOTOS_LST)"
+
+$(BOOTOS_ETH_ASM): $(OS_SRC_DIR)/os/bootos.a4 $(OS_SRC_DIR)/os/bootos_sd.a4 $(OS_SRC_DIR)/os/bootos_sd_stub.a4 $(OS_SRC_DIR)/os/bootos_eth.a4 $(OS_SRC_DIR)/os/bootos_eth_stub.a4 | $(OS_BUILD)
+	$(COMPILE) $(OS_SRC_DIR)/os/bootos.a4 -o $(BOOTOS_ETH_ASM) -I $(OS_SRC_DIR)/os -I lib \
+		-D BOOT_SD=0 -D BOOT_ETH=1 -D BOOT_DELAY=$(BOOTOS_DELAY) -D BOOT_LOAD_LIMIT=0xD800 --reloc-to 0xD800
+
+$(BOOTOS_ETH_BIN) $(BOOTOS_ETH_LST): $(BOOTOS_ETH_ASM)
+	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(BOOTOS_ETH_BIN)" -l "$(BOOTOS_ETH_LST)"
 
 $(BOOTOS_THIN_BIN) $(BOOTOS_THIN_LST): mr4src/asm/bootos_thin.asm | $(OS_BUILD)
 	$(MR4ASM) -I $(LIB_DIR) "$<" -o "$(BOOTOS_THIN_BIN)" -l "$(BOOTOS_THIN_LST)"
@@ -2014,7 +2024,7 @@ $(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 $(OS_SRC_DIR)/apps/roff_inc.a4 lib/sy
 $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 	$(MR4ASM) -I $(LIB_DIR) --sparsebin "$<" -o "$@" -l "$(@:.prg=.lst)"
 
-os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(BOOTOS_BIN) $(BOOTOS_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
+os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(BOOTOS_BIN) $(BOOTOS_ETH_BIN) $(BOOTOS_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
 $(SD_SRC_DIR): $(OS_MAIN_BIN) $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
 	rm -rf $(SD_SRC_DIR)

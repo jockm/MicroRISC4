@@ -1,0 +1,643 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/bootos_eth.a4
+// Track S.7c: RGMII 1000M/100M Ethernet, RTL8211FD MDIO, ARP, DHCP, and
+// ThinServer UDP discovery/RPC transport for BootOS (BOOT_ETH=1).
+// ==============================================================================
+
+const u16 BETH_CAP_BIT         = 0x2000;
+const u16 BETH_RX_BUF_WORDS    = 280;
+const u16 BETH_TX_BUF_WORDS    = 156;
+const u16 BETH_LOCAL_PORT      = 49152;
+const u16 BETH_DEF_SRV_PORT    = 9000;
+
+u16 beth_ctrl_stat @ 0x0048;
+u16 beth_rx_len    @ 0x0049;
+u16 beth_data      @ 0x004A;
+u16 beth_tx_len    @ 0x004B;
+u16 beth_mac0      @ 0x004C;
+u16 beth_mac1      @ 0x004D;
+u16 beth_mac2      @ 0x004E;
+u16 beth_mdio      @ 0x004F;
+
+u16 ts_use_eth       = 0;
+u16 beth_inited      = 0;
+u16 beth_phy_addr    = 1;
+u16 beth_link_up     = 0;
+u16 beth_speed_1000  = 1;
+u16 beth_ip_valid    = 0;
+u16 beth_srv_port    = BETH_DEF_SRV_PORT;
+u16 beth_ip_id       = 1;
+u16 beth_rx_udp_bytes = 0;
+
+u16 beth_mac[3];
+u16 beth_ip[2];
+u16 beth_srv_ip[2];
+u16 beth_srv_mac[3];
+u16 beth_rx_src_ip[2];
+u16 beth_rx_src_mac[3];
+u16 beth_rx[BETH_RX_BUF_WORDS];
+u16 beth_tx[BETH_TX_BUF_WORDS];
+
+u16 beth_htons(u16 x) {
+    return ((x & 0x00FF) << 8) | ((x >> 8) & 0x00FF);
+}
+
+u16 beth_has_hw(void) {
+    if ((boot_cpu_caps & BETH_CAP_BIT) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 beth_checksum16(u16 *buf, u16 start_w, u16 nwords) {
+    u16 sum = 0;
+    u16 i   = 0;
+    u16 w   = 0;
+    while (i < nwords) {
+        w = buf[start_w + i];
+        sum = sum + w;
+        if (sum < w) {
+            sum++;
+        }
+        i++;
+    }
+    return sum ^ 0xFFFF;
+}
+
+// ------------------------------------------------------------------------------
+// Bit-Banged Clause-22 MDIO + Realtek RTL8211FD Configuration
+// ------------------------------------------------------------------------------
+void beth_mdio_bit_out(u16 b) {
+    u16 base = 4 | ((b & 1) << 1);
+    beth_mdio = base;
+    beth_mdio = base | 1;
+}
+
+u16 beth_mdio_bit_in(void) {
+    u16 v = 0;
+    beth_mdio = 0;
+    beth_mdio = 1;
+    v = beth_mdio;
+    return (v >> 15) & 1;
+}
+
+void beth_mdio_preamble(void) {
+    u16 i = 0;
+    while (i < 16) {
+        beth_mdio_bit_out(1);
+        i++;
+    }
+}
+
+void beth_mdio_send_hdr(u16 op, u16 phy, u16 reg) {
+    u16 i = 5;
+    beth_mdio_bit_out(0);
+    beth_mdio_bit_out(1);
+    beth_mdio_bit_out((op >> 1) & 1);
+    beth_mdio_bit_out(op & 1);
+    while (i > 0) {
+        i--;
+        beth_mdio_bit_out((phy >> i) & 1);
+    }
+    i = 5;
+    while (i > 0) {
+        i--;
+        beth_mdio_bit_out((reg >> i) & 1);
+    }
+}
+
+u16 beth_mdio_read(u16 phy, u16 reg) {
+    u16 val = 0;
+    u16 i   = 0;
+    beth_mdio_preamble();
+    beth_mdio_send_hdr(2, phy, reg);
+    beth_mdio_bit_in();
+    beth_mdio_bit_in();
+    while (i < 16) {
+        val = (val << 1) | beth_mdio_bit_in();
+        i++;
+    }
+    beth_mdio = 0;
+    return val;
+}
+
+void beth_mdio_write(u16 phy, u16 reg, u16 val) {
+    u16 i = 16;
+    beth_mdio_preamble();
+    beth_mdio_send_hdr(1, phy, reg);
+    beth_mdio_bit_out(1);
+    beth_mdio_bit_out(0);
+    while (i > 0) {
+        i--;
+        beth_mdio_bit_out((val >> i) & 1);
+    }
+    beth_mdio = 0;
+}
+
+u16 beth_phy_init(void) {
+    u16 p     = 1;
+    u16 id1   = 0xFFFF;
+    u16 physr = 0;
+    u16 bmsr  = 0;
+    u16 st1k  = 0;
+    u16 r17   = 0;
+    u16 r21   = 0;
+    u16 mode  = 0x0001;
+
+    beth_link_up = 0;
+    if (beth_has_hw() == 0) {
+        return 1;
+    }
+
+    beth_mac[0] = beth_mac0;
+    beth_mac[1] = beth_mac1;
+    beth_mac[2] = beth_mac2;
+
+    while (p < 8) {
+        id1 = beth_mdio_read(p, 2);
+        if (id1 != 0xFFFF && id1 != 0x0000) {
+            beth_phy_addr = p;
+            break;
+        }
+        p++;
+    }
+    if (id1 == 0xFFFF || id1 == 0x0000) {
+        id1 = beth_mdio_read(0, 2);
+        if (id1 != 0xFFFF && id1 != 0x0000) {
+            beth_phy_addr = 0;
+        }
+    }
+
+    if (id1 == 0x001C) {
+        beth_mdio_write(beth_phy_addr, 31, 0x0D08);
+        r17 = beth_mdio_read(beth_phy_addr, 17);
+        beth_mdio_write(beth_phy_addr, 17, r17 | 0x0100);
+        r21 = beth_mdio_read(beth_phy_addr, 21);
+        beth_mdio_write(beth_phy_addr, 21, r21 | 0x0008);
+
+        beth_mdio_write(beth_phy_addr, 31, 0x0A43);
+        physr = beth_mdio_read(beth_phy_addr, 26);
+        beth_mdio_write(beth_phy_addr, 31, 0x0000);
+
+        if ((physr & 0x0004) != 0) {
+            beth_link_up = 1;
+        }
+        if ((physr & 0x0030) == 0x0020) {
+            beth_speed_1000 = 1;
+        } else if ((physr & 0x0030) == 0x0010) {
+            beth_speed_1000 = 0;
+        }
+    } else if (id1 != 0xFFFF && id1 != 0x0000) {
+        bmsr = beth_mdio_read(beth_phy_addr, 1);
+        bmsr = beth_mdio_read(beth_phy_addr, 1);
+        if ((bmsr & 0x0004) != 0) {
+            beth_link_up = 1;
+        }
+        st1k = beth_mdio_read(beth_phy_addr, 10);
+        if ((st1k & 0x0C00) != 0) {
+            beth_speed_1000 = 1;
+        } else {
+            beth_speed_1000 = 0;
+        }
+    } else {
+        beth_link_up = 1;
+        if ((beth_ctrl_stat & 0x8000) != 0) {
+            beth_speed_1000 = 1;
+        } else {
+            beth_speed_1000 = 0;
+        }
+    }
+
+    if (beth_speed_1000 != 0) {
+        mode = mode | 0x0002;
+    }
+    beth_ctrl_stat = mode | 0x8000;
+    beth_ctrl_stat = mode;
+
+    if (beth_link_up != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// Raw Frame TX, ARP Reply & UDP Build Helpers
+// ------------------------------------------------------------------------------
+void beth_send_tx(u16 nbytes) {
+    u16 nw = (nbytes + 1) >> 1;
+    u16 i  = 0;
+    if (beth_has_hw() == 0) {
+        return;
+    }
+    while ((beth_ctrl_stat & 0x0010) != 0) {
+    }
+    while (i < nw) {
+        beth_data = beth_tx[i];
+        i++;
+    }
+    beth_tx_len = nbytes;
+}
+
+void beth_build_udp_hdr(u16 *dst_mac, u16 *dst_ip, u16 sport, u16 dport, u16 pay_bytes) {
+    beth_tx[0]  = dst_mac[0];
+    beth_tx[1]  = dst_mac[1];
+    beth_tx[2]  = dst_mac[2];
+    beth_tx[3]  = beth_mac[0];
+    beth_tx[4]  = beth_mac[1];
+    beth_tx[5]  = beth_mac[2];
+    beth_tx[6]  = 0x0008;
+    beth_tx[7]  = 0x0045;
+    beth_tx[8]  = beth_htons(28 + pay_bytes);
+    beth_tx[9]  = beth_htons(beth_ip_id);
+    beth_ip_id++;
+    beth_tx[10] = 0x0040;
+    beth_tx[11] = 0x1140;
+    beth_tx[12] = 0x0000;
+    beth_tx[13] = beth_ip[0];
+    beth_tx[14] = beth_ip[1];
+    beth_tx[15] = dst_ip[0];
+    beth_tx[16] = dst_ip[1];
+    beth_tx[12] = beth_checksum16(beth_tx, 7, 10);
+    beth_tx[17] = beth_htons(sport);
+    beth_tx[18] = beth_htons(dport);
+    beth_tx[19] = beth_htons(8 + pay_bytes);
+    beth_tx[20] = 0x0000;
+}
+
+// ------------------------------------------------------------------------------
+// Inbound Frame Poll & ARP Responder
+// Returns: 0 = none/handled internally, 1 = DHCP reply (dport 68),
+//          2 = ThinServer UDP (dport 49152)
+// ------------------------------------------------------------------------------
+u16 beth_poll_frame(void) {
+    u16 flen  = 0;
+    u16 fnw   = 0;
+    u16 cpy   = 0;
+    u16 i     = 0;
+    u16 etype = 0;
+    u16 oper  = 0;
+    u16 iptot = 0;
+    u16 proto = 0;
+    u16 sport = 0;
+    u16 dport = 0;
+    u16 ulen  = 0;
+
+    if (beth_has_hw() == 0) {
+        return 0;
+    }
+    if ((beth_ctrl_stat & 0x0001) == 0) {
+        return 0;
+    }
+    flen = beth_rx_len;
+    if (flen < 14) {
+        beth_rx_len = 1;
+        return 0;
+    }
+    fnw = (flen + 1) >> 1;
+    cpy = fnw;
+    if (cpy > BETH_RX_BUF_WORDS) {
+        cpy = BETH_RX_BUF_WORDS;
+    }
+    while (i < cpy) {
+        beth_rx[i] = beth_data;
+        i++;
+    }
+    if (fnw > BETH_RX_BUF_WORDS) {
+        beth_rx_len = 1;
+    }
+
+    etype = beth_rx[6];
+    if (etype == 0x0608 && flen >= 42) {
+        if (beth_rx[7] == 0x0100 && beth_rx[8] == 0x0008 && beth_rx[9] == 0x0406) {
+            oper = beth_htons(beth_rx[10]);
+            if (oper == 1 && beth_ip_valid != 0 &&
+                beth_rx[19] == beth_ip[0] && beth_rx[20] == beth_ip[1]) {
+                beth_tx[0]  = beth_rx[11];
+                beth_tx[1]  = beth_rx[12];
+                beth_tx[2]  = beth_rx[13];
+                beth_tx[3]  = beth_mac[0];
+                beth_tx[4]  = beth_mac[1];
+                beth_tx[5]  = beth_mac[2];
+                beth_tx[6]  = 0x0608;
+                beth_tx[7]  = 0x0100;
+                beth_tx[8]  = 0x0008;
+                beth_tx[9]  = 0x0406;
+                beth_tx[10] = 0x0200;
+                beth_tx[11] = beth_mac[0];
+                beth_tx[12] = beth_mac[1];
+                beth_tx[13] = beth_mac[2];
+                beth_tx[14] = beth_ip[0];
+                beth_tx[15] = beth_ip[1];
+                beth_tx[16] = beth_rx[11];
+                beth_tx[17] = beth_rx[12];
+                beth_tx[18] = beth_rx[13];
+                beth_tx[19] = beth_rx[14];
+                beth_tx[20] = beth_rx[15];
+                beth_send_tx(42);
+            }
+        }
+        return 0;
+    }
+
+    if (etype != 0x0008 || flen < 42) {
+        return 0;
+    }
+    if (getbyte(beth_rx, 14) != 0x45) {
+        return 0;
+    }
+    iptot = beth_htons(beth_rx[8]);
+    if (iptot < 20 || (14 + iptot) > flen) {
+        return 0;
+    }
+    proto = getbyte(beth_rx, 23);
+    if (proto == 17 && iptot >= 28) {
+        sport = beth_htons(beth_rx[17]);
+        dport = beth_htons(beth_rx[18]);
+        ulen  = beth_htons(beth_rx[19]);
+        if (ulen < 8 || (20 + ulen) > iptot) {
+            return 0;
+        }
+        beth_rx_udp_bytes  = ulen - 8;
+        beth_rx_src_ip[0]  = beth_rx[13];
+        beth_rx_src_ip[1]  = beth_rx[14];
+        beth_rx_src_mac[0] = beth_rx[3];
+        beth_rx_src_mac[1] = beth_rx[4];
+        beth_rx_src_mac[2] = beth_rx[5];
+        if (dport == 68) {
+            return 1;
+        }
+        if (dport == BETH_LOCAL_PORT) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------------
+// DHCP Client (UDP 68 -> 67) with Static IP Fallback (192.168.1.50)
+// ------------------------------------------------------------------------------
+void beth_send_dhcp(u16 mtype, u16 *req_ip, u16 *srv_ip) {
+    u16 bmac[3];
+    u16 bip[2];
+    u16 i = 0;
+
+    bmac[0] = 0xFFFF;
+    bmac[1] = 0xFFFF;
+    bmac[2] = 0xFFFF;
+    bip[0]  = 0xFFFF;
+    bip[1]  = 0xFFFF;
+    beth_build_udp_hdr(bmac, bip, 68, 67, 260);
+
+    while (i < 130) {
+        beth_tx[21 + i] = 0;
+        i++;
+    }
+    beth_tx[21]  = 0x0101;
+    beth_tx[22]  = 0x0006;
+    beth_tx[23]  = 0x524D;
+    beth_tx[24]  = 0x0134;
+    beth_tx[26]  = 0x0080;
+    beth_tx[35]  = beth_mac[0];
+    beth_tx[36]  = beth_mac[1];
+    beth_tx[37]  = beth_mac[2];
+    beth_tx[139] = 0x8263;
+    beth_tx[140] = 0x6353;
+    beth_tx[141] = 0x0135;
+    beth_tx[142] = mtype & 0x00FF;          // msg_type + 0x00 PAD
+    if (mtype == 3) {
+        beth_tx[143] = 0x0432;              // Option 50: Requested IP
+        beth_tx[144] = req_ip[0];
+        beth_tx[145] = req_ip[1];
+        beth_tx[146] = 0x0436;              // Option 54: Server Identifier
+        beth_tx[147] = srv_ip[0];
+        beth_tx[148] = srv_ip[1];
+        beth_tx[149] = 0x00FF;              // End option
+    } else {
+        beth_tx[143] = 0x00FF;
+    }
+    beth_send_tx(42 + 260);
+}
+
+u16 beth_parse_dhcp(u16 *out_yi, u16 *out_srv) {
+    u16 udp_off = 42;
+    u16 end_off = 0;
+    u16 pos     = 0;
+    u16 code    = 0;
+    u16 olen    = 0;
+    u16 mtype   = 0;
+
+    if (beth_rx_udp_bytes < 244) {
+        return 0;
+    }
+    if (beth_rx[21] != 0x0102 ||
+        beth_rx[23] != 0x524D || beth_rx[24] != 0x0134 ||
+        beth_rx[139] != 0x8263 || beth_rx[140] != 0x6353) {
+        return 0;
+    }
+
+    out_yi[0]  = beth_rx[29];
+    out_yi[1]  = beth_rx[30];
+    out_srv[0] = beth_rx[31];
+    out_srv[1] = beth_rx[32];
+
+    end_off = udp_off + beth_rx_udp_bytes;
+    if (end_off > (BETH_RX_BUF_WORDS << 1)) {
+        end_off = BETH_RX_BUF_WORDS << 1;
+    }
+    pos = udp_off + 240;
+    while (pos < end_off) {
+        code = getbyte(beth_rx, pos);
+        if (code == 255) {
+            break;
+        }
+        if (code == 0) {
+            pos++;
+            continue;
+        }
+        if ((pos + 1) >= end_off) {
+            break;
+        }
+        olen = getbyte(beth_rx, pos + 1);
+        if ((pos + 2 + olen) > end_off) {
+            break;
+        }
+        if (code == 53 && olen >= 1) {
+            mtype = getbyte(beth_rx, pos + 2);
+        } else if (code == 54 && olen >= 4) {
+            setbyte(out_srv, 0, getbyte(beth_rx, pos + 2));
+            setbyte(out_srv, 1, getbyte(beth_rx, pos + 3));
+            setbyte(out_srv, 2, getbyte(beth_rx, pos + 4));
+            setbyte(out_srv, 3, getbyte(beth_rx, pos + 5));
+        }
+        pos = pos + 2 + olen;
+    }
+    return mtype;
+}
+
+u16 beth_dhcp_or_static(void) {
+    u16 off_ip[2];
+    u16 off_srv[2];
+    u16 ack_ip[2];
+    u16 ack_srv[2];
+    u16 attempt   = 0;
+    u16 wait      = 0;
+    u16 got_offer = 0;
+    u16 mtype     = 0;
+
+    beth_ip[0]    = 0;
+    beth_ip[1]    = 0;
+    beth_ip_valid = 0;
+
+    while (attempt < 2) {
+        beth_send_dhcp(1, beth_ip, beth_ip);
+        wait      = 0;
+        got_offer = 0;
+        while (wait < 8000) {
+            if (beth_poll_frame() == 1) {
+                mtype = beth_parse_dhcp(off_ip, off_srv);
+                if (mtype == 2) {
+                    got_offer = 1;
+                    break;
+                }
+            }
+            wait++;
+        }
+        if (got_offer != 0) {
+            beth_send_dhcp(3, off_ip, off_srv);
+            wait = 0;
+            while (wait < 8000) {
+                if (beth_poll_frame() == 1) {
+                    mtype = beth_parse_dhcp(ack_ip, ack_srv);
+                    if (mtype == 5) {
+                        beth_ip[0]    = ack_ip[0];
+                        beth_ip[1]    = ack_ip[1];
+                        beth_ip_valid = 1;
+                        return 0;
+                    }
+                }
+                wait++;
+            }
+        }
+        attempt++;
+    }
+
+    // Static fallback: 192.168.1.50 wire order
+    beth_ip[0]    = 0xA8C0;
+    beth_ip[1]    = 0x3201;
+    beth_ip_valid = 1;
+    return 1;
+}
+
+u16 beth_discover(void) {
+    u16 bmac[3];
+    u16 bip[2];
+    u16 attempt = 0;
+    u16 wait    = 0;
+    u16 port    = 0;
+
+    bmac[0] = 0xFFFF;
+    bmac[1] = 0xFFFF;
+    bmac[2] = 0xFFFF;
+    bip[0]  = 0xFFFF;
+    bip[1]  = 0xFFFF;
+
+    while (attempt < 2) {
+        beth_build_udp_hdr(bmac, bip, BETH_LOCAL_PORT, BETH_DEF_SRV_PORT, 12);
+        beth_tx[21] = 0x0101;
+        beth_tx[22] = 0;
+        beth_tx[23] = 0;
+        beth_tx[24] = 1;
+        beth_tx[25] = 0;
+        beth_tx[26] = 0;
+        beth_send_tx(42 + 12);
+
+        wait = 0;
+        while (wait < 8000) {
+            if (beth_poll_frame() == 2) {
+                if (beth_rx_udp_bytes >= 16 &&
+                    (beth_rx[21] >> 8) == 0x02 &&
+                    beth_rx[24] == 1 &&
+                    beth_rx[26] == 0) {
+                    beth_srv_ip[0]  = beth_rx_src_ip[0];
+                    beth_srv_ip[1]  = beth_rx_src_ip[1];
+                    beth_srv_mac[0] = beth_rx_src_mac[0];
+                    beth_srv_mac[1] = beth_rx_src_mac[1];
+                    beth_srv_mac[2] = beth_rx_src_mac[2];
+                    port = beth_rx[29];
+                    if (port == 0) {
+                        port = BETH_DEF_SRV_PORT;
+                    }
+                    beth_srv_port = port;
+                    return 0;
+                }
+            }
+            wait++;
+        }
+        attempt++;
+    }
+    return 1;
+}
+
+void beth_prepare(void) {
+    if (beth_has_hw() == 0) {
+        ts_use_eth = 0;
+        return;
+    }
+    if (ts_use_eth != 0) {
+        return;
+    }
+
+    beth_inited   = 1;
+    beth_ip_id    = 1;
+    beth_ip_valid = 0;
+    beth_srv_port = BETH_DEF_SRV_PORT;
+
+    if (beth_phy_init() != 0) {
+        boot_puts("ETH: no link -> UART\r\n");
+        ts_use_eth = 0;
+        return;
+    }
+
+    beth_dhcp_or_static();
+    if (beth_discover() != 0) {
+        boot_puts("ETH: no srv -> UART\r\n");
+        ts_use_eth = 0;
+        return;
+    }
+
+    ts_use_eth = 1;
+    boot_puts("ETH: OK\r\n");
+}
+
+void beth_send_thins(u16 *pkt, u16 nwords) {
+    u16 pay_bytes = nwords << 1;
+    u16 i = 0;
+    if (beth_has_hw() == 0 || ts_use_eth == 0) {
+        return;
+    }
+    beth_build_udp_hdr(beth_srv_mac, beth_srv_ip, BETH_LOCAL_PORT, beth_srv_port, pay_bytes);
+    while (i < nwords) {
+        beth_tx[21 + i] = pkt[i];
+        i++;
+    }
+    beth_send_tx(42 + pay_bytes);
+}
+
+u16 beth_poll_thins(u16 *dst_buf) {
+    u16 nw = 0;
+    u16 i  = 0;
+    if (beth_poll_frame() == 2) {
+        if (beth_rx_src_ip[0] == beth_srv_ip[0] && beth_rx_src_ip[1] == beth_srv_ip[1]) {
+            nw = (beth_rx_udp_bytes + 1) >> 1;
+            if (nw > 256) {
+                nw = 256;
+            }
+            while (i < nw) {
+                dst_buf[i] = beth_rx[21 + i];
+                i++;
+            }
+            return nw;
+        }
+    }
+    return 0;
+}

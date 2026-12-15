@@ -38,7 +38,9 @@ BUILD_DIR = REPO_ROOT / "build"
 OS_BUILD = BUILD_DIR / "os"
 
 sys.path.insert(0, str(TOOLS_DIR))
+import mr4sim  # noqa: E402
 import thinsrv_proto as tp  # noqa: E402
+from test_eth_thinsrv import EthThinServerHarness  # noqa: E402
 from test_thinsrv import ThinServerSimHarness  # noqa: E402
 
 
@@ -59,7 +61,7 @@ def test_bootos_thin_8core_cold_reboot(_sd_image: Path) -> None:
     assert bootos_thin.exists() and kernel_thin.exists()
 
     bt_words = bootos_thin.stat().st_size // 2
-    assert bt_words <= 2048, f"bootos_thin.bin ({bt_words}w) exceeds Colorlight 2K BRAM (2048w)!"
+    assert bt_words <= 4096, f"bootos_thin.bin ({bt_words}w) exceeds Colorlight Core 0 4K BRAM (4096w)!"
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -253,11 +255,229 @@ def test_bootos_fallback_and_menu(sd_image: Path) -> None:
             h.close()
 
 
+# ------------------------------------------------------------------------------
+# Test 5: Colorlight 8-Core Ethernet RGMII BootOS-Thin (1000M/100M DHCP + Live V2 Reboot)
+# ------------------------------------------------------------------------------
+def test_bootos_thin_eth_8core_dhcp_and_reboot(_sd_image: Path) -> None:
+    bootos_thin = OS_BUILD / "bootos_thin.bin"
+    kernel_thin = OS_BUILD / "os_main_thin.bin"
+    assert bootos_thin.exists() and kernel_thin.exists()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        install_basic_bins(root / "BIN")
+        work = root / "WORK"
+        work.mkdir()
+        (work / "HELLO.TXT").write_text("Hello Ethernet 8-core BootOS!\n", encoding="utf-8")
+        shutil.copy(kernel_thin, root / "MR.OS")
+
+        # Exact cl5-sdram-8core topology (Core 0 + 7 workers) with zero UART bridge
+        h = EthThinServerHarness(
+            bootos_thin,
+            root,
+            speed_mbps=1000,
+            link_up=True,
+            dhcp_enabled=True,
+            discovery_enabled=True,
+            enable_uart_bridge=False,
+            workers=7,
+        )
+        try:
+            boot_out = h.step_until("mr4:/WORK> ", max_steps=40_000_000)
+            assert "Mr OS BootOS v0.2 (ThinServer)" in boot_out, f"Missing BootOS banner:\n{boot_out}"
+            assert "ETH: OK" in boot_out, f"BootOS-Thin did not use Ethernet:\n{boot_out}"
+            assert "MicroRISC4 OS v0.1-Thin" in boot_out, f"Mr OS did not boot:\n{boot_out}"
+            assert "ThinServer mounted OK" in boot_out, f"ThinServer did not mount:\n{boot_out}"
+            assert h.eth_mac.phy.rxdly_enabled and h.eth_mac.phy.txdly_enabled, (
+                "BootOS-Thin failed to enable RTL8211FD TXDLY/RXDLY via MDIO"
+            )
+            assert h.eth_mac.speed_1000 == 1
+            assert 0xFE not in h.uart_tx_raw, "Unexpected 0xFE ThinServer framing byte on UART TX"
+
+            close_pkts = [p for p in h.server.packets_seen if p[0] == tp.THINS_MSG_SESSION_CLOSE]
+            assert len(close_pkts) >= 1, "BootOS-Thin failed to close ThinServer UDP session"
+            assert h.sim.mem[0xEE03] == 0x424F and h.sim.mem[0xEE04] == 0x4F54, (
+                f"Resident BootOS magic clobbered: 0x{h.sim.mem[0xEE03]:04X} 0x{h.sim.mem[0xEE04]:04X}"
+            )
+
+            out_cat = h.run_cmd("! CAT HELLO.TXT", expect_prompt="mr4:/WORK> ", max_steps=15_000_000)
+            assert "Hello Ethernet 8-core BootOS!" in out_cat, f"Worker !CAT over UDP failed:\n{out_cat}"
+
+            # Live overwrite /MR.OS on ThinServer and cold-reload V2 over Ethernet via ! REBOOT
+            raw_k = kernel_thin.read_bytes()
+            needle = b"ThinServer mounted OK"
+            repl = b"ETH_BOOT_V2_LIVE_OK!!"
+            assert len(needle) == len(repl) and needle in raw_k
+            (root / "MR.OS").write_bytes(raw_k.replace(needle, repl, 1))
+
+            h.clear_output()
+            h.send_keys("! REBOOT\r")
+            cold_out = h.step_until("mr4:/WORK> ", max_steps=45_000_000)
+            assert "Mr OS BootOS v0.2 (ThinServer)" in cold_out, f"Cold reboot missed BootOS:\n{cold_out}"
+            assert "ETH: OK" in cold_out, f"Cold reboot did not use Ethernet:\n{cold_out}"
+            assert "ETH_BOOT_V2_LIVE_OK!!" in cold_out, f"Cold reboot did not load V2:\n{cold_out}"
+            assert not h.bad_writes, f"Illegal low-memory writes: {h.bad_writes[:5]}"
+            assert 0xFE not in h.uart_tx_raw, "Unexpected 0xFE UART byte during Ethernet reboot"
+        finally:
+            h.close()
+
+        # Verify 100BASE-TX auto-adaptation in BootOS-Thin + Mr OS
+        h100 = EthThinServerHarness(
+            bootos_thin,
+            root,
+            speed_mbps=100,
+            link_up=True,
+            dhcp_enabled=True,
+            discovery_enabled=True,
+            enable_uart_bridge=False,
+            workers=1,
+        )
+        try:
+            out100 = h100.step_until("mr4:/WORK> ", max_steps=40_000_000)
+            assert "ETH: OK" in out100 and "ETH_BOOT_V2_LIVE_OK!!" in out100, (
+                f"100M Ethernet BootOS failed:\n{out100}"
+            )
+            assert h100.eth_mac.speed_1000 == 0, "BootOS-Thin failed to switch MAC to 100M mode"
+            assert not h100.bad_writes
+            assert 0xFE not in h100.uart_tx_raw
+        finally:
+            h100.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 6: BootOS-Thin Static IP (192.168.1.50) + ARP Reply & Link-Down UART Fallback
+# ------------------------------------------------------------------------------
+def test_bootos_thin_eth_static_and_link_down_fallback(_sd_image: Path) -> None:
+    bootos_thin = OS_BUILD / "bootos_thin.bin"
+    kernel_thin = OS_BUILD / "os_main_thin.bin"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        install_basic_bins(root / "BIN")
+        (root / "WORK").mkdir()
+        shutil.copy(kernel_thin, root / "MR.OS")
+
+        # (a) No DHCP server -> static fallback 192.168.1.50/24 on 192.168.1.1 LAN + ARP reply + UDP boot
+        h = EthThinServerHarness(
+            bootos_thin,
+            root,
+            speed_mbps=1000,
+            link_up=True,
+            dhcp_enabled=False,
+            discovery_enabled=True,
+            enable_uart_bridge=False,
+            workers=1,
+        )
+        h.lan.gw_ip_b = mr4sim._eth_ip_bytes("192.168.1.1")
+        try:
+            # Wait until static fallback completes discovery and begins streaming MR.OS
+            h.step_until("ETH: OK", max_steps=15_000_000)
+            # Probe BootOS-Thin ARP responder for its static fallback IP 192.168.1.50
+            h.lan.inject_arp_request("192.168.1.50", sender_ip="192.168.1.1")
+            boot_out = h.step_until("mr4:/WORK> ", max_steps=40_000_000)
+            assert "MicroRISC4 OS v0.1-Thin" in boot_out, f"Static IP UDP boot failed:\n{boot_out}"
+            arp_replies = [
+                fr for fr in h.lan.tx_frames
+                if len(fr) >= 42
+                and fr[12:14] == b"\x08\x06"
+                and int.from_bytes(fr[20:22], "big") == 2
+                and fr[28:32] == mr4sim._eth_ip_bytes("192.168.1.50")
+            ]
+            assert len(arp_replies) >= 1, "BootOS-Thin did not answer ARP for static 192.168.1.50"
+            assert not h.bad_writes
+            assert 0xFE not in h.uart_tx_raw
+        finally:
+            h.close()
+
+        # (b) Link down -> falls back cleanly to UART 0xFE 0xCA bridge
+        h_down = EthThinServerHarness(
+            bootos_thin,
+            root,
+            speed_mbps=1000,
+            link_up=False,
+            dhcp_enabled=True,
+            discovery_enabled=True,
+            enable_uart_bridge=True,
+            workers=1,
+        )
+        try:
+            boot_out = h_down.step_until("mr4:/WORK> ", max_steps=80_000_000)
+            assert "ETH: no link -> UART" in boot_out, f"Missing link-down notice:\n{boot_out}"
+            assert "MicroRISC4 OS v0.1-Thin" in boot_out, f"UART fallback boot failed:\n{boot_out}"
+            assert h_down.demux.bad_frames == 0
+            assert not h_down.bad_writes
+        finally:
+            h_down.close()
+
+
+# ------------------------------------------------------------------------------
+# Test 7: Act4 Unified BootOS Ethernet Build (bootos_eth.bin) & UART Fallback
+# ------------------------------------------------------------------------------
+def test_bootos_act4_eth_boot_and_fallback(_sd_image: Path) -> None:
+    bootos_eth = OS_BUILD / "bootos_eth.bin"
+    kernel_thin = OS_BUILD / "os_main_thin.bin"
+    assert bootos_eth.exists() and kernel_thin.exists()
+
+    be_words = bootos_eth.stat().st_size // 2
+    assert be_words <= 8192, f"bootos_eth.bin ({be_words}w) exceeds 8K BRAM (8192w)!"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        install_basic_bins(root / "BIN")
+        (root / "WORK").mkdir()
+        shutil.copy(kernel_thin, root / "MR.OS")
+
+        # (a) Native Ethernet UDP boot
+        h = EthThinServerHarness(
+            bootos_eth,
+            root,
+            speed_mbps=1000,
+            link_up=True,
+            dhcp_enabled=True,
+            discovery_enabled=True,
+            enable_uart_bridge=False,
+            workers=1,
+        )
+        try:
+            boot_out = h.step_until("mr4:/WORK> ", max_steps=40_000_000)
+            assert "Mr OS BootOS v0.2" in boot_out and "ETH: OK" in boot_out, (
+                f"Act4 BootOS Ethernet boot missing expected banners:\n{boot_out}"
+            )
+            assert "MicroRISC4 OS v0.1-Thin" in boot_out, f"Act4 BootOS did not launch Mr OS:\n{boot_out}"
+            assert 0xFE not in h.uart_tx_raw
+            assert not h.bad_writes
+        finally:
+            h.close()
+
+        # (b) Link down -> UART fallback
+        h_down = EthThinServerHarness(
+            bootos_eth,
+            root,
+            speed_mbps=1000,
+            link_up=False,
+            dhcp_enabled=True,
+            discovery_enabled=True,
+            enable_uart_bridge=True,
+            workers=1,
+        )
+        try:
+            boot_out = h_down.step_until("mr4:/WORK> ", max_steps=80_000_000)
+            assert "ETH: no link -> UART" in boot_out, f"Missing link-down notice:\n{boot_out}"
+            assert "MicroRISC4 OS v0.1-Thin" in boot_out, f"Act4 BootOS UART fallback failed:\n{boot_out}"
+            assert h_down.demux.bad_frames == 0
+            assert not h_down.bad_writes
+        finally:
+            h_down.close()
+
+
 TESTS = [
     ("bootos_thin_8core_cold_reboot", test_bootos_thin_8core_cold_reboot),
     ("bootos_thin_menu_custom_path", test_bootos_thin_menu_custom_path),
     ("bootos_sd_boot", test_bootos_sd_boot),
     ("bootos_fallback_and_menu", test_bootos_fallback_and_menu),
+    ("bootos_thin_eth_8core_dhcp_and_reboot", test_bootos_thin_eth_8core_dhcp_and_reboot),
+    ("bootos_thin_eth_static_and_link_down_fallback", test_bootos_thin_eth_static_and_link_down_fallback),
+    ("bootos_act4_eth_boot_and_fallback", test_bootos_act4_eth_boot_and_fallback),
 ]
 
 

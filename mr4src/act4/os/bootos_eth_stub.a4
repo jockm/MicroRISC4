@@ -1,0 +1,16 @@
+// ==============================================================================
+// FILE: mr4src/act4/os/bootos_eth_stub.a4
+// Zero-bloat Ethernet stubs for BOOT_ETH=0 BootOS builds (e.g. ULX3S 8K BRAM)
+// ==============================================================================
+
+u16 ts_use_eth = 0;
+
+void beth_prepare(void) {
+}
+
+void beth_send_thins(u16 *pkt, u16 nwords) {
+}
+
+u16 beth_poll_thins(u16 *dst_buf) {
+    return 0;
+}

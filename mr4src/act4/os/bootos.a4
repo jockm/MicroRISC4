@@ -7,6 +7,7 @@
 // (For Colorlight 5A-75B 2K BRAM, see mr4src/asm/bootos_thin.asm.)
 // ==============================================================================
 
+u16 boot_asp      @ 0x0005;
 u16 boot_uart_rx  @ 0x000E;
 u16 boot_uart_tx  @ 0x000F;
 u16 boot_cpu_caps @ 0x001C;
@@ -152,8 +153,10 @@ void boot_copy_words(u16 dst_addr, u16 *src, u16 count) {
     }
 }
 
-import[BOOT_SD]  "bootos_sd.a4";
-import[!BOOT_SD] "bootos_sd_stub.a4";
+import[BOOT_SD]   "bootos_sd.a4";
+import[!BOOT_SD]  "bootos_sd_stub.a4";
+import[BOOT_ETH]  "bootos_eth.a4";
+import[!BOOT_ETH] "bootos_eth_stub.a4";
 
 // ------------------------------------------------------------------------------
 // Minimal ThinServer v1 Single-UART Client (Read-Only Loader)
@@ -233,24 +236,47 @@ void ts_feed_byte(u16 b) {
 }
 
 u16 ts_rpc(u16 mtype, u16 plen, u16 timeout_outer) {
-    u16 seq = ts_seq;
-    u16 o   = 0;
-    u16 i   = 0;
-    u16 ch  = 0;
+    u16 seq     = ts_seq;
+    u16 nwords  = 6 + ((plen + 1) >> 1);
+    u16 attempt = 0;
+    u16 o       = 0;
+    u16 i       = 0;
+    u16 ch      = 0;
 
     ts_seq++;
     if (ts_seq == 0) {
         ts_seq = 1;
     }
-    boot_tx[0]  = (mtype << 8) | THINS_VER;
-    boot_tx[1]  = 0;
-    boot_tx[2]  = 1;
-    boot_tx[3]  = seq;
-    boot_tx[4]  = plen;
-    boot_tx[5]  = 0;
+    boot_tx[0] = (mtype << 8) | THINS_VER;
+    boot_tx[1] = 0;
+    boot_tx[2] = 1;
+    boot_tx[3] = seq;
+    boot_tx[4] = plen;
+    boot_tx[5] = 0;
+
+    if (ts_use_eth != 0) {
+        while (attempt < 3) {
+            beth_send_thins(boot_tx, nwords);
+            for (o = 0; o < timeout_outer; o++) {
+                for (i = 0; i < 1500; i++) {
+                    if (beth_poll_thins(boot_buf) > 0) {
+                        if (boot_buf[3] == seq) {
+                            ts_last_status = boot_buf[5];
+                            return 0;
+                        }
+                    }
+                }
+            }
+            attempt++;
+        }
+        ts_use_eth     = 0;
+        ts_last_status = 0xFFFF;
+        return 1;
+    }
+
     ts_rx_state = 0;
     ts_rx_ready = 0;
-    ts_send_frame(boot_tx, 6 + ((plen + 1) >> 1));
+    ts_send_frame(boot_tx, nwords);
 
     for (o = 0; o < timeout_outer; o++) {
         for (i = 0; i < 8000; i++) {
@@ -297,6 +323,7 @@ u16 boot_thins_load(u16 *path) {
     u16 nlo      = 0;
     u16 dots     = 0;
 
+    beth_prepare();
     boot_tx[6] = 0;
     boot_tx[7] = 800;
     boot_tx[8] = 600;
@@ -440,7 +467,11 @@ void boot_menu(void) {
         switch (ch) {
         case 49:
             boot_strcpy(boot_path, "MR.OS");
-            boot_try_load(1, boot_path);
+            if (BOOT_SD != 0) {
+                boot_try_load(1, boot_path);
+            } else {
+                boot_try_load(2, boot_path);
+            }
         case 50:
             boot_strcpy(boot_path, "MR.OS");
             boot_try_load(2, boot_path);
@@ -474,8 +505,10 @@ void main(void) {
     u16 ch   = 0;
     u16 menu = 0;
 
+    boot_asp     = 0xFE5F;
     ts_seq       = 1;
     ts_connected = 0;
+    ts_use_eth   = 0;
     boot_puts("\r\nMr OS BootOS v0.2\r\n");
 
     while (true) {

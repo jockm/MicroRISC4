@@ -3,6 +3,11 @@
 # ==============================================================================
 
 SHELL          := /bin/bash
+
+# Local per-checkout / per-machine overrides (copied from local.mk.example,
+# ignored by git). Included before defaults below so local.mk replaces
+# defaults, and command-line make NAME=value replaces both.
+-include $(dir $(lastword $(MAKEFILE_LIST)))local.mk
 DART           ?= dart
 PYTHON         ?= $(if $(shell command -v python3 2>/dev/null),python3,python)
 

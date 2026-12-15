@@ -1,0 +1,55 @@
+# local.mk.example: local settings for your checkout, board, and machine.
+#
+# Copy it to local.mk and uncomment/change what you need:
+#
+#     cp local.mk.example local.mk
+#
+# Add local.mk to .gitignore so personal paths and ports stay local.
+# The Makefile includes local.mk before its own defaults, so a setting here
+# replaces the default, and a setting on the command line (make NAME=value)
+# replaces both. Each worktree reads its own local.mk (a symlink to a shared
+# file works too). Every line below is commented out: as-is, it changes nothing.
+
+# --- Toolchain & Simulator ----------------------------------------------------
+
+# DART           = dart
+# PYTHON         = python3
+# YOSYS          = yosys
+# IVERILOG       = iverilog
+# VVP            = vvp
+# VERILATOR      = verilator
+# NEXTPNR_ECP5   = nextpnr-ecp5
+# ECPPACK        = ecppack
+# OPENFPGALOADER = openFPGALoader
+# SIM_PROGRAM    = build/monitor.bin
+
+# --- Boards & Serial Ports ----------------------------------------------------
+
+# ULX3S_PORT     = /dev/cu.usbserial-XXXX
+# ULX3S_BAUD     = 3000000
+# ULX3S_CLOCK_MHZ = 48
+
+# CL5_CABLE      = ft2232
+# CL5_PORT       = /dev/cu.usbserial-XXXX
+# CL5_BAUD       = 115200
+# CL5_CLOCK_MHZ  = 48
+
+# --- ASIC / ORFS / SRAM -------------------------------------------------------
+
+# ASIC_PLATFORM      = nangate45
+# ORFS_USE_DOCKER    = 1
+# ORFS_DOCKER_IMAGE  = openroad/orfs:latest
+# ORFS_ROOT          = /path/to/OpenROAD-flow-scripts
+# TAPEOUT_TARGET     = tt_um_mr4_sky130hd
+
+# --- OS, SD Image & ThinServer ------------------------------------------------
+
+# OS_SRC_DIR       = mr4src/act4
+# OS_BUILD         = build/os
+# SD_SRC_DIR       = build/sd_root
+# SD_DATA_DIR      = sdcard
+# SD_IMG           = /tmp/mr4_sd.img
+# SD_SIZE_MB       = 16
+# SD_SPC           = 1
+# THIN_ROOT_DIR    = build/thin_root
+# ETH_THINSRV_UDP  = 127.0.0.1:9000

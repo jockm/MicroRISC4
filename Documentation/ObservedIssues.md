@@ -68,22 +68,40 @@ At this point we want to make sure all documentation is up to date, all programs
 
 With Phase 5 we have reached a realistic level of performance, and a more mature operating system.  While no system is ever *done*, it has reached a reasonable level of completeness.  It can stand on it's own, one can do resident development on it, and the like. So what remains is refinement.
 
-### Port to Pano G2
-Ethernet, max cores, etc
+### MR4 Core, etc
 
-### Code Cleanup
-No Magic Numbers! Proper constants everywhere! All os relateded constants in sys.a4.  Function level comments, code level where appropraite. Nice modular functions where possible.
+#### New Floating Point Types
+We should explore BF16, Posits, and LNS floating point types either as replacements for FP16, or more likely as an additional type(s). In addition we should add FP8x2 and thus FP8 as an option. Question: should we make vector and matrix size configurable?
 
-### Sleep
+#### Sleep
 We need the ability to put a core to sleep and be woken up by a trap.  This way they don't draw power when sitting idle waiting for a program
 
-### Power Consumption
+#### Explore Event Driven Sleep
+Allowing parts of the core to sleep until they are activated.  This could be very useful for low power operation.
+
+#### Power Consumption
 We now run very fast, but we are power hungry.  64K cores can fit in the size of a credit card but needs 5000A at 0.77v 1.8v.  We need to explore making power consumption lower.  It's hard to establish a goal here but I would like a version of a cluster that can run with passive cooling only from a USB3.x Power Bank if at all possible.
 
 So we need to investigate low power options, including turning off parts of the core not in use.
 
-### Memory Conveyer
+#### Memory Conveyer
 See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
+
+
+#### Make Sure We Are Using ROHD To The Fullest
+
+The latest version of ROHD is much more efficient at simulating memory now, we might not need the compile iverilog option.  Additionally we are taking advantage of all of the ROHD features we can, CoSim, the debugger, waveform viewer, etc and then especially:
+
+#### ROHD-VF
+
+The ROHD Verification Framework could be invaluable in building out better tests, we should investigate
+
+#### ROHD-HCL
+
+The ROHD Hardware Component Library is a valuable collection of pre made, vetted, and tested components.  We should make sure we are using them whereever we can, and make sure we have a very good reason if we don't
+
+#### Port to Pano G2
+Ethernet, max cores, etc
 
 ### Mr4OS
 
@@ -112,17 +130,12 @@ Right now the built in `ASM.PRG` and `ACT4C.PRG` are single files that do everyt
 
 This has the potential to allow for bigger programs, more symbols, or the like to be supported.  However as it would slow down the process we should make sure the gains are real, significant, and well defined to decide if they are worth making.
 
-### Make Sure We Are Using ROHD To The Fullest
+I am not sure if we need this or not, but I would like to explore/discuss if it would be useful or not.
 
-The latest version of ROHD is much more efficient at simulating memory now, we might not need the compile iverilog option.  Additionally we are taking advantage of all of the ROHD features we can, CoSim, the debugger, waveform viewer, etc and then especially:
+### Overall
 
-#### ROHD-VF
-
-The ROHD Verification Framework could be invaluable in building out better tests, we should investigate
-
-#### ROHD-HCL
-
-The ROHD Hardware Component Library is a valuable collection of pre made, vetted, and tested components.  We should make sure we are using them whereever we can, and make sure we have a very good reason if we don't
+#### Code Cleanup
+No Magic Numbers! Proper constants everywhere! All os relateded constants in sys.a4.  Function level comments, code level where appropraite. Nice modular functions where possible.
 
 
 ---

@@ -90,3 +90,6 @@ coverage/
 
 # Generated tapeout release artifact bundles (GDSII/SPEF/netlists)
 tapeout/releases/
+
+# This checkout's own make settings (local.mk.example is the template)
+local.mk

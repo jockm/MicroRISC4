@@ -363,7 +363,7 @@ Phase 5 begins from a silicon-, FPGA-, and self-hosting-verified Phase 4 foundat
     Then boot over **Ethernet** (primary), **single-UART bridge** (fallback), or **simulator**:
     ```bash
     # 4a. Primary - Native 1000BASE-T/100BASE-TX RGMII Ethernet (plug RJ45 into U11, or U13 with CL5_ETH_PORT=1):
-    thinsrv --config thinsrv.toml        # Terminal 1 (UDP port 9000 on LAN or direct host NIC)
+    make run-thinsrv                     # Terminal 1 (UDP port 9000 on LAN or direct host NIC)
     make cl5-term CL5_BAUD=115200        # Terminal 2: plain serial console on J19 (DATA_LED-=TX/T6, KEY+=RX/R7)
     #     Auto-negotiates 1000M/100M via RTL8211FD MDIO, acquires DHCP (or 192.168.1.50/24 direct-cable
     #     static fallback), broadcasts SERVER_HELLO on UDP/9000, and boots /MR.OS over UDP.

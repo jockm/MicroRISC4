@@ -4,12 +4,20 @@
 
 SHELL          := /bin/bash
 
+# Defines a newline, yes it is supposed to be empty, do not edit it. To avoid unwanted leading
+# whitespace, you want to put this at the beggining of a line and not after.
 define NL
 
 
 endef
 
-HELP_TEXT = MicroRISC4 Build, Test & FPGA/ASIC Automation$(NL)=============================================
+
+# The preamble of the help message.  As opposed to one giant block of help messages, we build it
+# as we go. In theory this means it is easier to maintain, helps us keep the messages closer to
+# the tasks in question, and easier to find.  Let's prove this theor right, and always keep then
+# up to date and accurate!
+HELP_TEXT = MicroRISC4 Build, Test & FPGA/ASIC Automation
+HELP_TEXT += $(NL)=============================================
 
 
 
@@ -21,7 +29,7 @@ DART           ?= dart
 PYTHON         ?= $(if $(shell command -v python3 2>/dev/null),python3,python)
 
 # The most likely loction for the ThinServer binary is in the build directory of
-# the ThinServer project in a sibling directory.  This should be addressed in a 
+# the ThinServer project in a sibling directory.  This should be addressed in a
 # better way.
 THINSRV        ?= ../ThinServer/target/release/thinsrv
 THIN_CONFIG    ?= thinsrv.toml
@@ -1714,7 +1722,7 @@ HELP_TEXT += $(NL)  make install-hooks            - Install the project git hook
 install-hooks:
 	# Not a hook, but a handy alias
 	@git config --global alias.ac '!f() { msg="$1"; shift; git add "$@" && git commit -m "$msg"; }; f'
-	
+
 	# Now a hook that does a dot_clean before commit.
 	@git rev-parse --git-dir > /dev/null 2>&1 || { echo "[FAIL] Not inside a git repository."; exit 1; }
 	@hooks="$$(git rev-parse --git-path hooks)"; mkdir -p "$$hooks"; \
@@ -1751,7 +1759,7 @@ SD_SIZE_MB ?= 16
 SD_SPC     ?= 1
 
 #######
-# We need to define certain variables for each OS related build targets, the following macros help 
+# We need to define certain variables for each OS related build targets, the following macros help
 # us do that in a more compact way.
 
 
@@ -1933,8 +1941,8 @@ test-act4-v3: os-build sd-img
 HELP_TEXT += $(NL)  make clean-os                 - Remove $(OS_BUILD), $(SD_SRC_DIR), and $(THIN_ROOT_DIR)
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR) $(THIN_ROOT_DIR)
-	
-	
+
+
 HELP_TEXT += $(NL)  make run-thinsrv              - Start a ThinServer session via '$(THINSRV) --config $(THIN_CONFIG)'
 run-thinsrv:
 	$(THINSRV) --config $(THIN_CONFIG)

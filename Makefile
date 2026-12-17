@@ -4,6 +4,15 @@
 
 SHELL          := /bin/bash
 
+define NL
+
+
+endef
+
+HELP_TEXT = MicroRISC4 Build, Test & FPGA/ASIC Automation$(NL)=============================================
+
+
+
 # Local per-checkout / per-machine overrides (copied from local.mk.example,
 # ignored by git). Included before defaults below so local.mk replaces
 # defaults, and command-line make NAME=value replaces both.
@@ -230,6 +239,20 @@ ASIC_NODE256_BOOT      ?= mr4src/asm/node256_boot.asm
 ASIC_NODE256_TOP       ?= mr4_node256_top
 ASIC_NODE256_TORUS     ?= 0
 
+define run_orfs
+	@$(PYTHON) $(TOOLS_DIR)/run_orfs.py \
+		--design-config "$(1)" \
+		--work-home "$(ASIC_BLD)/orfs" \
+		--platform "$(2)" \
+		--target "$(3)" \
+		--use-docker "$(ORFS_USE_DOCKER)" \
+		--docker-image "$(ORFS_DOCKER_IMAGE)" \
+		--orfs-root "$(ORFS_ROOT)" \
+		$(if $(4),--sram-div "$(4)",) \
+		$(if $(strip $(ORFS_EXTRA_ARGS)),--extra-args '$(strip $(ORFS_EXTRA_ARGS))',) \
+		$(5)
+endef
+
 YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
@@ -268,100 +291,16 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
 # Top-Level Targets
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make all                      - Default target: build apps/SV and run tests
 all: build test
 	@$(DOT_CLEAN_CMD)
 
-help:
-	@echo "MicroRISC4 Build, Test & ULX3S-85F Automation"
-	@echo "============================================"
-	@echo "  make setup            - Fetch Dart dependencies for $(ROHD_DIR)"
-	@echo "  make analyze          - Run dart analyze on the ROHD HDL"
-	@echo "  make build            - Build ASM & ACT4 apps and generate ULX3S SystemVerilog"
-	@echo "  make apps             - Assemble mr4src/asm/*.asm and compile mr4src/act4/*.a4"
-	@echo "  make test             - Run all ROHD unit and firmware boot tests"
-	@echo "  make test-rohd        - Run ROHD Dart test suite (assembles monitor hex first)"
-	@echo "  make test-act4c       - Run focused ACT4 host-compiler baseline fixtures"
-	@echo "  make test-act4c-opt   - Run ACT4 optimizing backend equivalence & shrink suite (Track H.2)"
-	@echo "  make test-csp         - Run ACT4 first-class CSP primitives test suite (Track F.3)"
-	@echo "  make test-xi          - Run xi editor + /WORK + BOOT.DO + cwd prompt suite (Track H.1)"
-	@echo "  make test-asm         - Run on-board self-hosting xi + ASM.PRG workflow suite (Track H.3)"
-	@echo "  make os-test          - Run OS, compiler, FAT32, and multi-core regression tests (alias: test-os)"
-	@echo "  make test-thinsrv     - Run ThinServer UART protocol, UI, proxy & VFS suite"
-	@echo "  make test-eth         - Run native RGMII Ethernet ThinServer end-to-end suite (S.7b + S.7d)"
-	@echo "  make test-bootos      - Run BootOS stage-1 bootloader suite (SD + Ethernet + UART)"
-	@echo "  make thin-root        - Stage ThinServer root directory at $(THIN_ROOT_DIR) (MR.OS = os_main_thin.bin)"
-	@echo "  make sim              - Run a binary in mr4sim.py (SIM_PROGRAM=build/monitor.bin)"
-	@echo "  make sim-os           - Run the OS boot test in mr4sim.py"
-	@echo "  make sim-bootos       - Boot Mr OS through Stage-1 BootOS over virtual SD card"
-	@echo "  make sim-eth-thinsrv  - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> UDP $(ETH_THINSRV_UDP)"
-	@echo "  make sim-eth-mock     - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> built-in MockThinServer"
-	@echo "  make debug            - Run mr4sim.py in interactive m4db debugger mode"
-	@echo "  make generate         - Alias for generate-ulx3s"
-	@echo "  make generate-ulx3s   - Assemble ULX3S_PROGRAM and generate SV in $(ULX3S_BLD)"
-	@echo "                          Options: ULX3S_CLOCK_MHZ=48|60|72|84|96 ULX3S_SDRAM_CACHE=0|1"
-	@echo "                                   ULX3S_CACHE_LINES=64 ULX3S_NOC_CORES=0|2|3|4..."
-	@echo "                                   ULX3S_MEM_WORDS=65536|2048 ULX3S_WORKER_MEM_WORDS=2048"
-	@echo "                                   ULX3S_WORKER_PROGRAM=... ULX3S_NOC_FIFO_DEPTH=16"
-	@echo "  make ulx3s-bit        - Synthesize, place & route, and pack $(ULX3S_BIT)"
-	@echo "  make ulx3s-mr4os      - Build live 4-core Mr OS + SDRAM + SPI + Math ULX3S bitstream"
-	@echo "  make ulx3s-timing     - Show Fmax and critical path from $(ULX3S_BLD)/nextpnr.log"
-	@echo "  make ulx3s-prog       - Load $(ULX3S_BIT) into ULX3S SRAM ($(OPENFPGALOADER))"
-	@echo "  make ulx3s-flash      - Write $(ULX3S_BIT) to ULX3S SPI flash"
-	@echo "  make ulx3s-term       - Open 3 Mbaud FTDI serial terminal (ULX3S_PORT=..., ULX3S_BAUD=3000000)"
-	@echo "  make cl5-detect       - Probe Colorlight 5A-75B rev 8.0 JTAG chain via $(CL5_CABLE) (ESP-Prog)"
-	@echo "  make cl5-blinky       - Build Colorlight 5A-75B rev 8.0 LED blinky sanity bitstream ($(CL5_BLINKY_BIT))"
-	@echo "  make cl5-blinky-prog  - Load $(CL5_BLINKY_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
-	@echo "  make cl5-uart-test    - Build Colorlight 5A-75B J19 UART test bitstream ($(CL5_UART_BIT))"
-	@echo "  make cl5-uart-prog    - Load $(CL5_UART_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
-	@echo "  make generate-cl5     - Assemble CL5_PROGRAM and generate SV in $(CL5_BLD)"
-	@echo "                          Options: CL5_CLOCK_MHZ=48|60|72|84|96 CL5_BAUD=115200"
-	@echo "                                   CL5_MEM_WORDS=32768 CL5_NOC_CORES=0|2|3|4..."
-	@echo "                                   CL5_WORKER_MEM_WORDS=2048 CL5_ENABLE_MATH=0|core0|all"
-	@echo "                                   CL5_ENABLE_ETH=0|1 CL5_ETH_PORT=0|1 (0=U11, 1=U13)"
-	@echo "  make cl5-bit          - Synthesize, place & route, and pack $(CL5_BIT) (ECP5-25F)"
-	@echo "  make cl5-sdram-8core  - Build 8-core SDRAM + BootOS-Thin + RGMII Ethernet bitstream (72 MHz)"
-	@echo "  make cl5-timing       - Show Fmax and critical path from $(CL5_BLD)/nextpnr.log"
-	@echo "  make cl5-prog         - Load $(CL5_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)"
-	@echo "  make cl5-flash        - Write $(CL5_BIT) to Colorlight 5A-75B SPI flash via $(CL5_CABLE)"
-	@echo "  make cl5-term         - Open Colorlight J19 UART serial terminal (CL5_PORT=..., CL5_BAUD=$(CL5_BAUD))"
-	@echo "  make generate-asic    - Generate clean ASIC SystemVerilog ($(ASIC_SV))"
-	@echo "  make asic-check       - Run Yosys structural preflight on $(ASIC_SV)"
-	@echo "  make asic-flow        - Run OpenROAD-flow-scripts RTL-to-GDS via Docker (ASIC_PLATFORM=nangate45|asap7|sky130hd)"
-	@echo "  make generate-asic-tile - Generate hardened mr4_tile.sv + hierarchical mr4_quad_top.sv (Track D.4)"
-	@echo "  make asic-tile-check  - Run Yosys structural preflight on mr4_tile and hierarchical mr4_quad_top"
-	@echo "  make asic-tile-flow   - Harden 1x mr4_tile macro & export LEF/LIB/GDS abstracts via ORFS Docker"
-	@echo "  make asic-quad-flow   - Assemble 4-tile mr4_quad_top chip from hardened mr4_tile macro via ORFS Docker"
-	@echo "  make generate-tiny    - Assemble tiny_boot.asm & generate Tiny Tapeout tt_um_mr4.sv (Track E.1)"
-	@echo "  make tiny-check       - Run Yosys structural & synth preflight on build/asic_tiny/tt_um_mr4.sv"
-	@echo "  make tiny-sim         - Run 4-state Icarus Verilog RTL sim of tt_um_mr4 + QSPI PSRAM + UART"
-	@echo "  make tiny-flow        - Run ORFS RTL-to-GDS for 2x2 Tiny Tapeout tile (TINY_PLATFORM=sky130hd|ihp-sg13g2)"
-	@echo "  make tiny-gls         - Run post-route Gate-Level Simulation (GLS) on routed 6_final.v netlist"
-	@echo "  make generate-asic-sram - Generate 130nm hard-SRAM mr4_asic_top.sv (ASIC_SRAM_PLATFORM=ihp-sg13g2|sky130hd)"
-	@echo "  make asic-sram-check  - Run Yosys structural preflight on 130nm hard-SRAM mr4_asic_top.sv"
-	@echo "  make asic-sram-sim    - Run 4-state Icarus sim of -DSYNTHESIS hard-SRAM RTL + foundry SRAM models"
-	@echo "  make sky130-sram-fetch - Download official VLSIDA OpenRAM sky130 2KB macro views into $(SKY130_SRAM_DIR)"
-	@echo "  make asic-sram-flow   - Run ORFS RTL-to-GDS with real 130nm hard SRAM macros (ihp-sg13g2|sky130hd)"
-	@echo "  make asic-sram-gls    - Run post-route GLS on routed 130nm hard-SRAM 6_final.v netlist"
-	@echo "  make generate-asic-tile-sram - Generate 130nm hard-SRAM mr4_tile.sv + 4-tile mr4_quad_top.sv (Track E.2.3)"
-	@echo "  make asic-tile-sram-check    - Run Yosys structural preflight on 130nm hard-SRAM mr4_tile & mr4_quad_top"
-	@echo "  make asic-quad-sram-sim      - Run 4-state Icarus sim of 4-tile hard-SRAM mr4_quad_top + foundry SRAMs"
-	@echo "  make asic-tile-sram-flow     - Harden 130nm hard-SRAM mr4_tile macro & export LEF/LIB/GDS via ORFS Docker"
-	@echo "  make asic-quad-sram-flow     - Assemble 4-tile 130nm shuttle chip mr4_quad_top from hardened mr4_tile"
-	@echo "  make asic-quad-sram-gls      - Run hierarchical post-route GLS on routed 4-tile + tile 6_final.v netlists"
-	@echo "  make asic-fakeram-flow       - Run 2-cycle pipelined FakeRAM ORFS flow (FAKERAM_PLATFORM=nangate45|asap7, Track G.1)"
-	@echo "  make asic-fakeram-sim        - Run 4-state Icarus sim of 2-cycle FakeRAM RTL + behavioral FakeRAM models"
-	@echo "  make asap7-tile-flow         - Harden 7nm ASAP7 mr4_tile (fakeram7_2048x39, 2-cycle SRAM) via ORFS Docker"
-	@echo "  make asap7-quad-flow         - Assemble 4-tile 7nm ASAP7 mr4_quad_top (16KB FakeRAM7) from hardened tile"
-	@echo "  make asic-clean       - Clean cached ORFS outputs (ASIC_PLATFORM=nangate45|asap7|all, optional ASIC_DESIGN=...)"
-	@echo "  make dot-clean        - Remove macOS ._ metadata files (where dot_clean exists)"
-	@echo "  make clean            - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts"
-	@echo "  make install-hooks    - Install the project's git hooks (tools/git-hooks) into this clone"
-	@echo "  make run-thinsrv      - Starts a Thin Server serssion via '$(THINSRV) --config $(THIN_CONFIG)'"
-
+HELP_TEXT += $(NL)  make setup                    - Fetch Dart dependencies for $(ROHD_DIR)
 setup:
 	@echo "==> Fetching Dart dependencies for MicroRISC4 ROHD..."
 	@cd $(ROHD_DIR) && $(DART) pub get
 
+HELP_TEXT += $(NL)  make analyze                  - Run dart analyze on the ROHD HDL
 analyze: setup
 	@echo "==> Analyzing MicroRISC4 ROHD..."
 	@cd $(ROHD_DIR) && $(DART) analyze
@@ -370,9 +309,11 @@ analyze: setup
 # Software Build Targets (ASM & ACT4)
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make build                    - Build ASM & ACT4 apps and generate ULX3S SystemVerilog
 build: apps generate-ulx3s
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make apps                     - Assemble mr4src/asm/*.asm and compile mr4src/act4/*.a4
 apps: $(ASM_BINS) $(ASM_HEXS) $(ACT4_BINS)
 	@$(DOT_CLEAN_CMD)
 
@@ -402,9 +343,11 @@ $(BUILD_DIR)/act4 $(ULX3S_BLD) $(CL5_BLD):
 # Verification & Simulation Targets
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make test                     - Run all ROHD unit and firmware boot tests
 test: test-rohd
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-rohd                - Run ROHD Dart test suite (assembles monitor hex first)
 test-rohd: setup
 	@echo "==> Assembling monitor.asm for ROHD boot test..."
 	@$(MR4ASM) -I $(LIB_DIR) mr4src/asm/monitor.asm --hex -o $(ROHD_DIR)/system_image.hex
@@ -412,55 +355,66 @@ test-rohd: setup
 	@cd $(ROHD_DIR) && $(DART) test
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-act4c-opt           - Run ACT4 optimizing backend equivalence & shrink suite (Track H.2)
 test-act4c-opt:
 	@echo "==> Running Track H.2 ACT4 optimizing backend test suite..."
 	@$(PYTHON) tools/test_act4c_opt.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-csp                 - Run ACT4 first-class CSP primitives test suite (Track F.3)
 test-csp:
 	@echo "==> Running ACT4 First-Class CSP Primitives test suite (Track F.3)..."
 	@$(PYTHON) tools/test_csp.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-fp16                - Run ACT4 Native FP16 test suite (Track K)
 test-fp16:
 	@echo "==> Running ACT4 Native FP16 (f16 + --hw-fpu + fp16_soft) test suite (Track K)..."
 	@$(PYTHON) tools/test_fp16.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-fp4                 - Run OCP MXFP4 (E2M1) fp4x4 Co-Sim suite (Phase 5 Track R.1)
 test-fp4:
 	@echo "==> Running OCP MXFP4 (E2M1) fp4x4 Co-Sim suite (Phase 5 Track R.1)..."
 	@$(PYTHON) tools/test_fp4.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-vec                 - Run SRAM-Streaming VectorEngine Co-Sim & Benchmark suite (Phase 5 Track R.3)
 test-vec:
 	@echo "==> Running SRAM-Streaming VectorEngine Co-Sim & Benchmark suite (Phase 5 Track R.3)..."
 	@$(PYTHON) tools/test_vec.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-mat                 - Run Matrix Library & 4x4 2D-Mesh Cannon GEMM suite (Phase 5 Track R.4)
 test-mat:
 	@echo "==> Running Matrix Library & 4x4 2D-Mesh Cannon GEMM suite (Phase 5 Track R.4)..."
 	@$(PYTHON) tools/test_mat.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-mesh2d              - Run 2D Mesh topology discovery, Mr OS ps, and mesh_heat suite (Track L)
 test-mesh2d:
 	@echo "==> Running Track L 2D Mesh topology discovery, Mr OS ps, and mesh_heat suite..."
 	@$(PYTHON) tools/test_mesh2d.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-xi                  - Run xi editor + /WORK + BOOT.DO + cwd prompt suite (Track H.1)
 test-xi:
 	@echo "==> Running Track H.1 xi + /WORK + BOOT.DO + cwd prompt test suite..."
 	@$(PYTHON) tools/test_xi.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make test-asm                 - Run on-board self-hosting xi + ASM.PRG workflow suite (Track H.3)
 test-asm:
 	@echo "==> Running Track H.3 on-board self-hosting xi + ASM.PRG test suite..."
 	@$(PYTHON) tools/test_asm.py
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make sim                      - Run a binary in mr4sim.py (SIM_PROGRAM=build/monitor.bin)
 sim: $(SIM_PROGRAM)
 	@echo "==> Running $(SIM_PROGRAM) in mr4sim.py..."
 	@$(MR4SIM) "$(SIM_PROGRAM)"
 
+HELP_TEXT += $(NL)  make debug                    - Run mr4sim.py in interactive m4db debugger mode
 debug: $(SIM_PROGRAM)
 	@echo "==> Debugging $(SIM_PROGRAM) in mr4sim.py (m4db)..."
 	@$(MR4SIM) --debug --sym "$(SIM_PROGRAM:.bin=.lst)" "$(SIM_PROGRAM)"
@@ -469,26 +423,34 @@ debug: $(SIM_PROGRAM)
 # ULX3S-85F FPGA Synthesis, Timing, Programming & Serial Terminal
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make generate                 - Alias for generate-ulx3s
 generate: generate-ulx3s
 
+HELP_TEXT += $(NL)  make generate-ulx3s           - Assemble ULX3S_PROGRAM and generate SV in $(ULX3S_BLD)
 generate-ulx3s: setup | $(ULX3S_BLD)
 	@echo "==> Building $(ULX3S_PROGRAM) for ULX3S-85F block RAM..."
-	@case "$(ULX3S_PROGRAM)" in \
-		*.a4) \
-			$(ACT4C) $(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(ULX3S_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_PROGRAM)" -o "$(ULX3S_BLD)/program.asm" && \
-			$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_BLD)/program.asm" --hex -o "$(ULX3S_BLD)/system_image.hex" -l "$(ULX3S_BLD)/program.lst" ;; \
-		*) \
-			$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_PROGRAM)" --hex -o "$(ULX3S_BLD)/system_image.hex" -l "$(ULX3S_BLD)/program.lst" ;; \
-	esac
+	@$(PYTHON) $(TOOLS_DIR)/build_hex_image.py \
+		--source "$(ULX3S_PROGRAM)" \
+		--out-hex "$(ULX3S_BLD)/system_image.hex" \
+		--out-asm "$(ULX3S_BLD)/program.asm" \
+		--out-lst "$(ULX3S_BLD)/program.lst" \
+		--lib-dir "$(LIB_DIR)" \
+		--act4c "$(TOOLS_DIR)/act4c.py" \
+		--mr4asm "$(TOOLS_DIR)/mr4asm.py" \
+		--python "$(PYTHON)" \
+		$(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,)
 	@if [ -n "$(ULX3S_WORKER_PROGRAM)" ]; then \
 		echo "==> Building worker $(ULX3S_WORKER_PROGRAM) for worker cores 1..N-1..."; \
-		case "$(ULX3S_WORKER_PROGRAM)" in \
-			*.a4) \
-				$(ACT4C) $(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(ULX3S_WORKER_PROGRAM))" -I $(LIB_DIR) "$(ULX3S_WORKER_PROGRAM)" -o "$(ULX3S_BLD)/worker.asm" && \
-				$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_BLD)/worker.asm" --hex -o "$(ULX3S_BLD)/worker_image.hex" -l "$(ULX3S_BLD)/worker.lst" ;; \
-			*) \
-				$(MR4ASM) -I $(LIB_DIR) "$(ULX3S_WORKER_PROGRAM)" --hex -o "$(ULX3S_BLD)/worker_image.hex" -l "$(ULX3S_BLD)/worker.lst" ;; \
-		esac; \
+		$(PYTHON) $(TOOLS_DIR)/build_hex_image.py \
+			--source "$(ULX3S_WORKER_PROGRAM)" \
+			--out-hex "$(ULX3S_BLD)/worker_image.hex" \
+			--out-asm "$(ULX3S_BLD)/worker.asm" \
+			--out-lst "$(ULX3S_BLD)/worker.lst" \
+			--lib-dir "$(LIB_DIR)" \
+			--act4c "$(TOOLS_DIR)/act4c.py" \
+			--mr4asm "$(TOOLS_DIR)/mr4asm.py" \
+			--python "$(PYTHON)" \
+			$(if $(filter 1,$(ULX3S_ENABLE_FPU)),--hw-fpu,); \
 	fi
 	@echo "==> Generating SystemVerilog ($(ULX3S_BLD)/$(ULX3S_SV))..."
 	@cd $(ROHD_DIR) && $(DART) run bin/generate.dart \
@@ -514,21 +476,31 @@ generate-ulx3s: setup | $(ULX3S_BLD)
 		$(if $(ULX3S_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make ulx3s-bit                - Synthesize, place & route, and pack $(ULX3S_BIT)
 ulx3s-bit: generate-ulx3s
-	@echo "==> Synthesizing with Yosys (log: $(ULX3S_BLD)/yosys.log)..."
-	@cd $(ULX3S_BLD) && $(YOSYS) -q -l yosys.log \
-		-p "read_verilog -sv $(ULX3S_SV); synth_ecp5 -top $(ULX3S_TOP) -json ulx3s_top_rohd.json"
-	@grep -E "DP16KD|LUT4|TRELLIS_FF" $(ULX3S_BLD)/yosys.log | tail -5 || true
-	@echo "==> Placing and routing for ECP5-$(ULX3S_DEVICE) (log: $(ULX3S_BLD)/nextpnr.log)..."
-	@cd $(ULX3S_BLD) && $(NEXTPNR_ECP5) -q --$(ULX3S_DEVICE) --package $(ULX3S_PACKAGE) \
-		--lpf "$(CURDIR)/$(ULX3S_LPF)" --json ulx3s_top_rohd.json \
-		--placer-heap-timingweight 25 --placer-heap-critexp 3 \
-		--textcfg ulx3s_top_rohd.config --freq $(ULX3S_CLOCK_MHZ) -l nextpnr.log
-	@cd $(ULX3S_BLD) && $(ECPPACK) --compress ulx3s_top_rohd.config ulx3s_top_rohd.bit
-	@grep "Max frequency for clock" $(ULX3S_BLD)/nextpnr.log | tail -1
+	@$(PYTHON) $(TOOLS_DIR)/ecp5_build.py \
+		--bld-dir "$(ULX3S_BLD)" \
+		--sv "$(ULX3S_SV)" \
+		--top "$(ULX3S_TOP)" \
+		--json-out ulx3s_top_rohd.json \
+		--config-out ulx3s_top_rohd.config \
+		--bit-out ulx3s_top_rohd.bit \
+		--lpf "$(ULX3S_LPF)" \
+		--device "$(ULX3S_DEVICE)" \
+		--package "$(ULX3S_PACKAGE)" \
+		--freq "$(ULX3S_CLOCK_MHZ)" \
+		--yosys-log yosys.log \
+		--nextpnr-log nextpnr.log \
+		--timing-flags \
+		--resource-regex "DP16KD|LUT4|TRELLIS_FF" \
+		--resource-tail 5 \
+		--yosys "$(YOSYS)" \
+		--nextpnr "$(NEXTPNR_ECP5)" \
+		--ecppack "$(ECPPACK)"
 	@echo "==> Bitstream ready: $(ULX3S_BIT)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make ulx3s-mr4os              - Build live 4-core Mr OS + SDRAM + SPI + Math ULX3S bitstream
 ulx3s-mr4os:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
@@ -542,6 +514,7 @@ ulx3s-mr4os:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mr4os-bootos       - Build BootOS ULX3S bitstream
 ulx3s-mr4os-bootos: $(OS_BUILD)/bootos.asm
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=$(OS_BUILD)/bootos.asm \
@@ -555,6 +528,7 @@ ulx3s-mr4os-bootos: $(OS_BUILD)/bootos.asm
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mesh16-mr4os       - Build 16-core 2D mesh Mr OS ULX3S bitstream
 ulx3s-mesh16-mr4os:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
@@ -572,6 +546,7 @@ ulx3s-mesh16-mr4os:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mesh32             - Build 32-core 2D mesh stress ULX3S bitstream
 ulx3s-mesh32:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
@@ -585,6 +560,7 @@ ulx3s-mesh32:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mesh40             - Build 40-core 2D mesh stress ULX3S bitstream
 ulx3s-mesh40:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
@@ -598,6 +574,7 @@ ulx3s-mesh40:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mr4os-8core        - Build 8-core Mr OS + SDRAM + SPI + Math ULX3S bitstream
 ulx3s-mr4os-8core:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
@@ -610,6 +587,7 @@ ulx3s-mr4os-8core:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-mr4os-16core       - Build 16-core Mr OS + SDRAM + SPI + Math ULX3S bitstream
 ulx3s-mr4os-16core:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/act4/os/os_main.a4 \
@@ -622,6 +600,7 @@ ulx3s-mr4os-16core:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=60
 
+HELP_TEXT += $(NL)  make ulx3s-manycore-48        - Build 48-core stress ULX3S bitstream
 ulx3s-manycore-48:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
@@ -631,6 +610,7 @@ ulx3s-manycore-48:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make ulx3s-manycore-56        - Build 56-core stress ULX3S bitstream
 ulx3s-manycore-56:
 	@"$(MAKE)" ulx3s-bit \
 		ULX3S_PROGRAM=mr4src/asm/stress_manycore_master.asm \
@@ -640,101 +620,132 @@ ulx3s-manycore-56:
 		ULX3S_WORKER_MEM_WORDS=2048 \
 		ULX3S_CLOCK_MHZ=60
 
+HELP_TEXT += $(NL)  make ulx3s-timing             - Show Fmax and critical path from $(ULX3S_BLD)/nextpnr.log
 ulx3s-timing:
-	@if [ ! -f "$(ULX3S_BLD)/nextpnr.log" ]; then \
-		echo "[FAIL] $(ULX3S_BLD)/nextpnr.log not found: run 'make ulx3s-bit' first."; exit 1; \
-	fi
-	@grep "Max frequency for clock" $(ULX3S_BLD)/nextpnr.log | tail -1
-	@sed -n '/Critical path report for clock/,/^Info: *$$/p' $(ULX3S_BLD)/nextpnr.log | \
-		awk '$$2=="clk-to-q" || $$2=="logic" || $$2=="routing" || $$2=="setup" { \
-			n = $$6; if (length(n) > 90) n = substr(n, 1, 90) "..."; \
-			printf "%-9s %6s %7s  %s\n", $$2, $$3, $$4, n }'
+	@$(PYTHON) $(TOOLS_DIR)/parse_timing.py "$(ULX3S_BLD)/nextpnr.log" --missing-hint "run 'make ulx3s-bit' first"
 
+HELP_TEXT += $(NL)  make ulx3s-prog               - Load $(ULX3S_BIT) into ULX3S SRAM ($(OPENFPGALOADER))
 ulx3s-prog:
 	@if [ ! -f "$(ULX3S_BIT)" ]; then \
 		echo "[FAIL] $(ULX3S_BIT) not found: run 'make ulx3s-bit' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -b ulx3s "$(ULX3S_BIT)"
 
+HELP_TEXT += $(NL)  make ulx3s-flash              - Write $(ULX3S_BIT) to ULX3S SPI flash
 ulx3s-flash:
 	@if [ ! -f "$(ULX3S_BIT)" ]; then \
 		echo "[FAIL] $(ULX3S_BIT) not found: run 'make ulx3s-bit' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -b ulx3s -f "$(ULX3S_BIT)"
 
+HELP_TEXT += $(NL)  make ulx3s-term               - Open 3 Mbaud FTDI serial terminal (ULX3S_PORT=..., ULX3S_BAUD=3000000)
 ulx3s-term:
 	@if [ -z "$(ULX3S_PORT)" ]; then \
 		echo "[FAIL] No USB serial port found: connect the ULX3S, or pass ULX3S_PORT=/dev/..."; exit 1; \
 	fi
 	@$(PYTHON) $(ROHD_DIR)/boards/ulx3s/ulx3s_term.py "$(ULX3S_PORT)" $(ULX3S_BAUD)
 
+HELP_TEXT += $(NL)  make term                     - Alias for ulx3s-term
 term: ulx3s-term
 
 # ------------------------------------------------------------------------------
 # Colorlight 5A-75B rev 8.0 (ECP5-25F) FPGA Bring-Up & Build Targets (Track CL5)
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make cl5-detect               - Probe Colorlight 5A-75B rev 8.0 JTAG chain via $(CL5_CABLE)
 cl5-detect:
 	$(OPENFPGALOADER) -c $(CL5_CABLE) --detect
 
+HELP_TEXT += $(NL)  make cl5-blinky               - Build Colorlight 5A-75B rev 8.0 LED blinky sanity bitstream ($(CL5_BLINKY_BIT))
 cl5-blinky: | $(CL5_BLD)
 	@echo "==> Synthesizing Colorlight 5A-75B rev 8.0 blinky ($(CL5_BLINKY_SV))..."
-	@cd $(CL5_BLD) && $(YOSYS) -q -l blinky_yosys.log \
-		-p "read_verilog -sv $(CURDIR)/$(CL5_BLINKY_SV); synth_ecp5 -top cl5_blinky -json cl5_blinky.json"
-	@grep -E "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" $(CL5_BLD)/blinky_yosys.log | tail -10 || true
-	@echo "==> Placing and routing for ECP5-$(CL5_DEVICE) $(CL5_PACKAGE) speed $(CL5_SPEED)..."
-	@cd $(CL5_BLD) && $(NEXTPNR_ECP5) -q --$(CL5_DEVICE) --package $(CL5_PACKAGE) --speed $(CL5_SPEED) \
-		--lpf "$(CURDIR)/$(CL5_BLINKY_LPF)" --json cl5_blinky.json \
-		--textcfg cl5_blinky.config --freq 25 -l blinky_nextpnr.log
-	@cd $(CL5_BLD) && $(ECPPACK) --compress cl5_blinky.config cl5_blinky.bit
-	@grep "Max frequency for clock" $(CL5_BLD)/blinky_nextpnr.log | tail -1
+	@$(PYTHON) $(TOOLS_DIR)/ecp5_build.py \
+		--bld-dir "$(CL5_BLD)" \
+		--sv "$(CL5_BLINKY_SV)" \
+		--top cl5_blinky \
+		--json-out cl5_blinky.json \
+		--config-out cl5_blinky.config \
+		--bit-out cl5_blinky.bit \
+		--lpf "$(CL5_BLINKY_LPF)" \
+		--device "$(CL5_DEVICE)" \
+		--package "$(CL5_PACKAGE)" \
+		--speed "$(CL5_SPEED)" \
+		--freq 25 \
+		--yosys-log blinky_yosys.log \
+		--nextpnr-log blinky_nextpnr.log \
+		--resource-regex "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" \
+		--resource-tail 10 \
+		--yosys "$(YOSYS)" \
+		--nextpnr "$(NEXTPNR_ECP5)" \
+		--ecppack "$(ECPPACK)"
 	@echo "==> Colorlight blinky bitstream ready: $(CL5_BLINKY_BIT)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make cl5-blinky-prog          - Load $(CL5_BLINKY_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)
 cl5-blinky-prog:
 	@if [ ! -f "$(CL5_BLINKY_BIT)" ]; then \
 		echo "[FAIL] $(CL5_BLINKY_BIT) not found: run 'make cl5-blinky' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_BLINKY_BIT)"
 
+HELP_TEXT += $(NL)  make cl5-uart-test            - Build Colorlight 5A-75B J19 UART test bitstream ($(CL5_UART_BIT))
 cl5-uart-test: | $(CL5_BLD)
 	@echo "==> Synthesizing Colorlight 5A-75B rev 8.0 J19 UART test ($(CL5_UART_SV), $(CL5_BAUD) baud)..."
-	@cd $(CL5_BLD) && $(YOSYS) -q -l uart_yosys.log \
-		-p "read_verilog -sv $(CURDIR)/$(CL5_UART_SV); chparam -set BAUD $(CL5_BAUD) cl5_uart_test; synth_ecp5 -top cl5_uart_test -json cl5_uart_test.json"
-	@grep -E "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" $(CL5_BLD)/uart_yosys.log | tail -10 || true
-	@echo "==> Placing and routing for ECP5-$(CL5_DEVICE) $(CL5_PACKAGE) speed $(CL5_SPEED)..."
-	@cd $(CL5_BLD) && $(NEXTPNR_ECP5) -q --$(CL5_DEVICE) --package $(CL5_PACKAGE) --speed $(CL5_SPEED) \
-		--lpf "$(CURDIR)/$(CL5_LPF)" --json cl5_uart_test.json \
-		--textcfg cl5_uart_test.config --freq 25 -l uart_nextpnr.log
-	@cd $(CL5_BLD) && $(ECPPACK) --compress cl5_uart_test.config cl5_uart_test.bit
-	@grep "Max frequency for clock" $(CL5_BLD)/uart_nextpnr.log | tail -1
+	@$(PYTHON) $(TOOLS_DIR)/ecp5_build.py \
+		--bld-dir "$(CL5_BLD)" \
+		--sv "$(CL5_UART_SV)" \
+		--top cl5_uart_test \
+		--chparam "BAUD $(CL5_BAUD)" \
+		--json-out cl5_uart_test.json \
+		--config-out cl5_uart_test.config \
+		--bit-out cl5_uart_test.bit \
+		--lpf "$(CL5_LPF)" \
+		--device "$(CL5_DEVICE)" \
+		--package "$(CL5_PACKAGE)" \
+		--speed "$(CL5_SPEED)" \
+		--freq 25 \
+		--yosys-log uart_yosys.log \
+		--nextpnr-log uart_nextpnr.log \
+		--resource-regex "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" \
+		--resource-tail 10 \
+		--yosys "$(YOSYS)" \
+		--nextpnr "$(NEXTPNR_ECP5)" \
+		--ecppack "$(ECPPACK)"
 	@echo "==> Colorlight UART test bitstream ready: $(CL5_UART_BIT)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make cl5-uart-prog            - Load $(CL5_UART_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)
 cl5-uart-prog:
 	@if [ ! -f "$(CL5_UART_BIT)" ]; then \
 		echo "[FAIL] $(CL5_UART_BIT) not found: run 'make cl5-uart-test' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_UART_BIT)"
 
+HELP_TEXT += $(NL)  make generate-cl5             - Assemble CL5_PROGRAM and generate SV in $(CL5_BLD)
 generate-cl5: setup | $(CL5_BLD)
 	@echo "==> Building $(CL5_PROGRAM) for Colorlight 5A-75B rev 8.0 block RAM..."
-	@case "$(CL5_PROGRAM)" in \
-		*.a4) \
-			$(ACT4C) $(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(CL5_PROGRAM))" -I $(LIB_DIR) "$(CL5_PROGRAM)" -o "$(CL5_BLD)/program.asm" && \
-			$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/program.asm" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
-		*) \
-			$(MR4ASM) -I $(LIB_DIR) "$(CL5_PROGRAM)" --hex -o "$(CL5_BLD)/system_image.hex" -l "$(CL5_BLD)/program.lst" ;; \
-	esac
+	@$(PYTHON) $(TOOLS_DIR)/build_hex_image.py \
+		--source "$(CL5_PROGRAM)" \
+		--out-hex "$(CL5_BLD)/system_image.hex" \
+		--out-asm "$(CL5_BLD)/program.asm" \
+		--out-lst "$(CL5_BLD)/program.lst" \
+		--lib-dir "$(LIB_DIR)" \
+		--act4c "$(TOOLS_DIR)/act4c.py" \
+		--mr4asm "$(TOOLS_DIR)/mr4asm.py" \
+		--python "$(PYTHON)" \
+		$(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,)
 	@if [ -n "$(CL5_WORKER_PROGRAM)" ]; then \
 		echo "==> Building worker $(CL5_WORKER_PROGRAM) for worker cores 1..N-1..."; \
-		case "$(CL5_WORKER_PROGRAM)" in \
-			*.a4) \
-				$(ACT4C) $(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,) -I "$(dir $(CL5_WORKER_PROGRAM))" -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" -o "$(CL5_BLD)/worker.asm" && \
-				$(MR4ASM) -I $(LIB_DIR) "$(CL5_BLD)/worker.asm" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \
-			*) \
-				$(MR4ASM) -I $(LIB_DIR) "$(CL5_WORKER_PROGRAM)" --hex -o "$(CL5_BLD)/worker_image.hex" -l "$(CL5_BLD)/worker.lst" ;; \
-		esac; \
+		$(PYTHON) $(TOOLS_DIR)/build_hex_image.py \
+			--source "$(CL5_WORKER_PROGRAM)" \
+			--out-hex "$(CL5_BLD)/worker_image.hex" \
+			--out-asm "$(CL5_BLD)/worker.asm" \
+			--out-lst "$(CL5_BLD)/worker.lst" \
+			--lib-dir "$(LIB_DIR)" \
+			--act4c "$(TOOLS_DIR)/act4c.py" \
+			--mr4asm "$(TOOLS_DIR)/mr4asm.py" \
+			--python "$(PYTHON)" \
+			$(if $(filter 1,$(CL5_ENABLE_FPU)),--hw-fpu,); \
 	fi
 	@echo "==> Generating SystemVerilog ($(CL5_BLD)/$(CL5_SV))..."
 	@cd $(ROHD_DIR) && $(DART) run bin/generate_cl5.dart \
@@ -761,21 +772,32 @@ generate-cl5: setup | $(CL5_BLD)
 		$(if $(CL5_WORKER_PROGRAM),--worker-hex worker_image.hex,)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make cl5-bit                  - Synthesize, place & route, and pack $(CL5_BIT) (ECP5-25F)
 cl5-bit: generate-cl5
-	@echo "==> Synthesizing $(CL5_TOP) with Yosys (log: $(CL5_BLD)/yosys.log)..."
-	@cd $(CL5_BLD) && $(YOSYS) -q -l yosys.log \
-		-p "read_verilog -sv $(CL5_SV); synth_ecp5 -top $(CL5_TOP) -json cl5_top_rohd.json"
-	@grep -E "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" $(CL5_BLD)/yosys.log | tail -10 || true
-	@echo "==> Placing and routing for ECP5-$(CL5_DEVICE) $(CL5_PACKAGE) speed $(CL5_SPEED) (log: $(CL5_BLD)/nextpnr.log)..."
-	@cd $(CL5_BLD) && $(NEXTPNR_ECP5) -q --$(CL5_DEVICE) --package $(CL5_PACKAGE) --speed $(CL5_SPEED) \
-		--lpf "$(CURDIR)/$(CL5_LPF)" --json cl5_top_rohd.json \
-		--placer-heap-timingweight 25 --placer-heap-critexp 3 \
-		--textcfg cl5_top_rohd.config --freq $(CL5_CLOCK_MHZ) -l nextpnr.log
-	@cd $(CL5_BLD) && $(ECPPACK) --compress cl5_top_rohd.config cl5_top_rohd.bit
-	@grep "Max frequency for clock" $(CL5_BLD)/nextpnr.log | tail -1
+	@$(PYTHON) $(TOOLS_DIR)/ecp5_build.py \
+		--bld-dir "$(CL5_BLD)" \
+		--sv "$(CL5_SV)" \
+		--top "$(CL5_TOP)" \
+		--json-out cl5_top_rohd.json \
+		--config-out cl5_top_rohd.config \
+		--bit-out cl5_top_rohd.bit \
+		--lpf "$(CL5_LPF)" \
+		--device "$(CL5_DEVICE)" \
+		--package "$(CL5_PACKAGE)" \
+		--speed "$(CL5_SPEED)" \
+		--freq "$(CL5_CLOCK_MHZ)" \
+		--yosys-log yosys.log \
+		--nextpnr-log nextpnr.log \
+		--timing-flags \
+		--resource-regex "DP16KD|DPR16X4|LUT4|TRELLIS_FF|IOLOGIC" \
+		--resource-tail 10 \
+		--yosys "$(YOSYS)" \
+		--nextpnr "$(NEXTPNR_ECP5)" \
+		--ecppack "$(ECPPACK)"
 	@echo "==> Colorlight bitstream ready: $(CL5_BIT)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make cl5-mr4os                - Build 4-core Mr OS + SDRAM bitstream for Colorlight 5A-75B
 cl5-mr4os:
 	@"$(MAKE)" cl5-bit \
 		CL5_PROGRAM=mr4src/act4/os/os_main_thin.a4 \
@@ -786,6 +808,7 @@ cl5-mr4os:
 		CL5_WORKER_MEM_WORDS=2048 \
 		CL5_CLOCK_MHZ=48
 
+HELP_TEXT += $(NL)  make cl5-sdram-8core          - Build 8-core SDRAM + BootOS-Thin + RGMII Ethernet bitstream (72 MHz)
 cl5-sdram-8core:
 	@"$(MAKE)" cl5-bit \
 		CL5_PROGRAM=mr4src/asm/bootos_thin.asm \
@@ -797,28 +820,25 @@ cl5-sdram-8core:
 		CL5_WORKER_MEM_WORDS=2048 \
 		CL5_CLOCK_MHZ=72
 
+HELP_TEXT += $(NL)  make cl5-timing               - Show Fmax and critical path from $(CL5_BLD)/nextpnr.log
 cl5-timing:
-	@if [ ! -f "$(CL5_BLD)/nextpnr.log" ]; then \
-		echo "[FAIL] $(CL5_BLD)/nextpnr.log not found: run 'make cl5-bit' first."; exit 1; \
-	fi
-	@grep "Max frequency for clock" $(CL5_BLD)/nextpnr.log | tail -1
-	@sed -n '/Critical path report for clock/,/^Info: *$$/p' $(CL5_BLD)/nextpnr.log | \
-		awk '$$2=="clk-to-q" || $$2=="logic" || $$2=="routing" || $$2=="setup" { \
-			n = $$6; if (length(n) > 90) n = substr(n, 1, 90) "..."; \
-			printf "%-9s %6s %7s  %s\n", $$2, $$3, $$4, n }'
+	@$(PYTHON) $(TOOLS_DIR)/parse_timing.py "$(CL5_BLD)/nextpnr.log" --missing-hint "run 'make cl5-bit' first"
 
+HELP_TEXT += $(NL)  make cl5-prog                 - Load $(CL5_BIT) into Colorlight 5A-75B SRAM via $(CL5_CABLE)
 cl5-prog:
 	@if [ ! -f "$(CL5_BIT)" ]; then \
 		echo "[FAIL] $(CL5_BIT) not found: run 'make cl5-bit' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -c $(CL5_CABLE) "$(CL5_BIT)"
 
+HELP_TEXT += $(NL)  make cl5-flash                - Write $(CL5_BIT) to Colorlight 5A-75B SPI flash via $(CL5_CABLE)
 cl5-flash:
 	@if [ ! -f "$(CL5_BIT)" ]; then \
 		echo "[FAIL] $(CL5_BIT) not found: run 'make cl5-bit' first."; exit 1; \
 	fi
 	$(OPENFPGALOADER) -c $(CL5_CABLE) -f "$(CL5_BIT)"
 
+HELP_TEXT += $(NL)  make cl5-term                 - Open Colorlight J19 UART serial terminal (CL5_PORT=..., CL5_BAUD=$(CL5_BAUD))
 cl5-term:
 	@if [ -z "$(CL5_PORT)" ]; then \
 		echo "[FAIL] No USB serial port found: connect the J19 USB-UART adapter, or pass CL5_PORT=/dev/..."; exit 1; \
@@ -832,6 +852,7 @@ cl5-term:
 $(ASIC_BLD):
 	mkdir -p $(ASIC_BLD)
 
+HELP_TEXT += $(NL)  make generate-asic            - Generate clean ASIC SystemVerilog ($(ASIC_SV))
 generate-asic: setup | $(ASIC_BLD)
 	@echo "==> Assembling ASIC Boot ROM ($(ASIC_BOOT_PROGRAM)) -> $(ASIC_BLD)/boot_rom.hex..."
 	@case "$(ASIC_BOOT_PROGRAM)" in \
@@ -860,49 +881,22 @@ generate-asic: setup | $(ASIC_BLD)
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-check               - Run Yosys structural preflight on $(ASIC_SV)
 asic-check: generate-asic
-	@echo "==> Checking $(ASIC_SV) for forbidden FPGA/ECP5 primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_SV)"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in $(ASIC_SV)!"; exit 1; \
-	fi
-	@echo "==> Running Yosys ASIC structural preflight (log: $(ASIC_BLD)/asic_check.log)..."
-	@$(YOSYS) -l "$(ASIC_BLD)/asic_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_SV); hierarchy -check -top $(ASIC_TOP); proc; opt; check -assert; stat" | tail -n 35
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_SV)" --top "$(ASIC_TOP)" --log "$(ASIC_BLD)/asic_check.log" --tail 35 --yosys "$(YOSYS)"
 	@echo "==> [PASS] ASIC structural preflight clean: $(ASIC_SV)"
 	@$(DOT_CLEAN_CMD)
 
 # End-to-end OpenROAD-flow-scripts RTL-to-GDS flow.
 # Defaults to standalone flop-RAM mode (1024w) when running public-PDK dry runs
 # without foundry SRAM macros; override ASIC_MEM_TARGET=sram when supplying LEF/LIB.
+HELP_TEXT += $(NL)  make asic-flow                - Run OpenROAD-flow-scripts RTL-to-GDS (ASIC_PLATFORM=nangate45|asap7|sky130hd)
 asic-flow:
 	@"$(MAKE)" generate-asic \
 		ASIC_MEM_TARGET="$(if $(filter command line,$(origin ASIC_MEM_TARGET)),$(ASIC_MEM_TARGET),flop)" \
 		ASIC_MEM_WORDS="$(if $(filter command line,$(origin ASIC_MEM_WORDS)),$(ASIC_MEM_WORDS),1024)"
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
-		fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then \
-			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
-		fi; \
-		echo "==> Running ORFS ($(ASIC_PLATFORM), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		if [ ! -f "$(ORFS_ROOT)/flow/Makefile" ]; then \
-			echo "[FAIL] ORFS Makefile not found at $(ORFS_ROOT)/flow/Makefile (set ORFS_ROOT or ORFS_USE_DOCKER=1)."; exit 1; \
-		fi; \
-		echo "==> Running native ORFS ($(ASIC_PLATFORM), target=$(ORFS_TARGET)) from $(ORFS_ROOT)..."; \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4/config.mk,$(ASIC_PLATFORM),$(ORFS_TARGET),,)
 	@echo "==> ORFS outputs under: $(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/$(ASIC_TOP)/base/"
 	@$(DOT_CLEAN_CMD)
 
@@ -913,6 +907,7 @@ asic-flow:
 $(ASIC_TILE_BLD):
 	mkdir -p $(ASIC_TILE_BLD)
 
+HELP_TEXT += $(NL)  make generate-asic-tile       - Generate hardened mr4_tile.sv + hierarchical $(ASIC_QUAD_TOP).sv (Track D.4)
 generate-asic-tile: setup | $(ASIC_TILE_BLD)
 	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_TILE_BLD)/tile_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_TILE_BLD)/tile_boot.hex" -l "$(ASIC_TILE_BLD)/tile_boot.lst"
@@ -937,50 +932,26 @@ generate-asic-tile: setup | $(ASIC_TILE_BLD)
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-tile-check          - Run Yosys structural preflight on mr4_tile and hierarchical $(ASIC_QUAD_TOP)
 asic-tile-check: generate-asic-tile
-	@echo "==> Checking $(ASIC_TILE_BLD)/mr4_tile.sv and $(ASIC_TILE_BLD)/$(ASIC_QUAD_TOP).sv for forbidden FPGA primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_TILE_BLD)/mr4_tile.sv" "$(ASIC_TILE_BLD)/$(ASIC_QUAD_TOP).sv"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in tile ASIC RTL!"; exit 1; \
-	fi
-	@echo "==> Running Yosys preflight on mr4_tile (log: $(ASIC_TILE_BLD)/tile_check.log)..."
-	@$(YOSYS) -l "$(ASIC_TILE_BLD)/tile_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_TILE_BLD)/mr4_tile.sv; hierarchy -check -top mr4_tile; proc; opt; check -assert; stat" | tail -n 25
-	@echo "==> Running Yosys preflight on hierarchical $(ASIC_QUAD_TOP) (log: $(ASIC_TILE_BLD)/quad_check.log)..."
-	@$(YOSYS) -l "$(ASIC_TILE_BLD)/quad_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_TILE_BLD)/$(ASIC_QUAD_TOP).sv; hierarchy -check -top $(ASIC_QUAD_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_TILE_BLD)/mr4_tile.sv" --top mr4_tile --log "$(ASIC_TILE_BLD)/tile_check.log" --tail 25 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_TILE_BLD)/$(ASIC_QUAD_TOP).sv" --top "$(ASIC_QUAD_TOP)" --log "$(ASIC_TILE_BLD)/quad_check.log" --tail 20 --yosys "$(YOSYS)"
 	@echo "==> [PASS] Hierarchical mr4_tile + $(ASIC_QUAD_TOP) ASIC structural preflight clean!"
 	@$(DOT_CLEAN_CMD)
 
 # Step 1 (Track D.4): Harden 1x reusable `mr4_tile` macro and export LEF/LIB/GDS abstracts.
+HELP_TEXT += $(NL)  make asic-tile-flow           - Harden 1x mr4_tile macro & export LEF/LIB/GDS abstracts via ORFS Docker
 asic-tile-flow:
 	@"$(MAKE)" generate-asic-tile \
 		ASIC_MEM_TARGET="$(if $(filter command line,$(origin ASIC_MEM_TARGET)),$(ASIC_MEM_TARGET),flop)" \
 		ASIC_MEM_WORDS="$(if $(filter command line,$(origin ASIC_MEM_WORDS)),$(ASIC_MEM_WORDS),1024)"
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
-		fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then \
-			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
-		fi; \
-		echo "==> Hardening reusable mr4_tile macro ($(ASIC_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tile/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tile/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_tile/config.mk,$(ASIC_PLATFORM),finish generate_abstract,,)
 	@echo "==> Hardened mr4_tile abstracts ready under: $(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/mr4_tile/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Step 2 (Track D.4): Assemble 4-tile hierarchical `mr4_quad_top` chip from hardened `mr4_tile` macro.
+HELP_TEXT += $(NL)  make asic-quad-flow           - Assemble 4-tile $(ASIC_QUAD_TOP) chip from hardened mr4_tile macro via ORFS Docker
 asic-quad-flow:
 	@if [ ! -f "$(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/mr4_tile/base/mr4_tile.lef" ] || \
 	    ( [ ! -f "$(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/mr4_tile/base/mr4_tile_typ.lib" ] && \
@@ -997,26 +968,7 @@ asic-quad-flow:
 		rm -rf "$(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/$(ASIC_QUAD_TOP)" \
 		       "$(ASIC_BLD)/orfs/objects/$(ASIC_PLATFORM)/$(ASIC_QUAD_TOP)"; \
 	fi
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
-		fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then \
-			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
-		fi; \
-		echo "==> Assembling hierarchical 4-tile $(ASIC_QUAD_TOP) ($(ASIC_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_quad/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_quad/config.mk,$(ASIC_PLATFORM),$(ORFS_TARGET),,)
 	@echo "==> Hierarchical 4-tile $(ASIC_QUAD_TOP) GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_PLATFORM)/$(ASIC_QUAD_TOP)/base/"
 	@$(DOT_CLEAN_CMD)
 
@@ -1027,6 +979,7 @@ asic-quad-flow:
 $(TINY_BLD):
 	mkdir -p $(TINY_BLD)
 
+HELP_TEXT += $(NL)  make generate-tiny            - Assemble tiny_boot.asm & generate Tiny Tapeout tt_um_mr4.sv (Track E.1)
 generate-tiny: setup | $(TINY_BLD)
 	@echo "==> Assembling Tiny Tapeout Boot ROM ($(TINY_BOOT_PROGRAM)) -> $(TINY_BLD)/tiny_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(TINY_BOOT_PROGRAM)" --hex -o "$(TINY_BLD)/tiny_boot.hex" -l "$(TINY_BLD)/tiny_boot.lst"
@@ -1041,43 +994,21 @@ generate-tiny: setup | $(TINY_BLD)
 		--out "$(CURDIR)/$(TINY_BLD)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make tiny-check               - Run Yosys structural & synth preflight on $(TINY_SV)
 tiny-check: generate-tiny
-	@echo "==> Checking $(TINY_SV) for forbidden FPGA/ECP5 primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(TINY_SV)"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in $(TINY_SV)!"; exit 1; \
-	fi
-	@echo "==> Running Yosys Tiny Tapeout structural + synth preflight (log: $(TINY_BLD)/tiny_check.log)..."
-	@$(YOSYS) -l "$(TINY_BLD)/tiny_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(TINY_SV); hierarchy -check -top $(TINY_TOP); proc; opt; check -assert; synth -top $(TINY_TOP); stat" | tail -n 35
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(TINY_SV)" --top "$(TINY_TOP)" --log "$(TINY_BLD)/tiny_check.log" --tail 35 --synth --yosys "$(YOSYS)"
 	@echo "==> [PASS] Tiny Tapeout structural & synthesis preflight clean: $(TINY_SV)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make tiny-flow                - Run ORFS RTL-to-GDS for 2x2 Tiny Tapeout tile (TINY_PLATFORM=sky130hd|ihp-sg13g2)
 tiny-flow: generate-tiny
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
-		fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then \
-			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
-		fi; \
-		echo "==> Running ORFS Tiny Tapeout flow ($(TINY_PLATFORM), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tiny/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(TINY_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tiny/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(TINY_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_tiny/config.mk,$(TINY_PLATFORM),$(ORFS_TARGET),,)
 	@echo "==> Tiny Tapeout $(TINY_TOP) GDSII ready under: $(ASIC_BLD)/orfs/results/$(TINY_PLATFORM)/$(TINY_TOP)/base/"
 	@$(DOT_CLEAN_CMD)
 
 # 4-state Icarus Verilog RTL simulation of tt_um_mr4 (cold boot, UART loader -> QSPI PSRAM -> execute)
+HELP_TEXT += $(NL)  make tiny-sim                 - Run 4-state Icarus Verilog RTL sim of tt_um_mr4 + QSPI PSRAM + UART
 tiny-sim: generate-tiny
 	@echo "==> Assembling Tiny Tapeout test payload (asic/mr4_tiny/tiny_payload.asm)..."
 	@$(MR4ASM) -I $(LIB_DIR) asic/mr4_tiny/tiny_payload.asm --hex -o "$(TINY_BLD)/tiny_payload.hex"
@@ -1096,6 +1027,7 @@ tiny-sim: generate-tiny
 # Automatically extracts official PDK .v models (e.g. sg13g2_stdcell.v) or generates
 # exact 4-state Liberty behavioral cell models via tools/lib2vlog.py from ORFS Docker,
 # then runs Icarus Verilog (`iverilog`/`vvp`) on the actual post-route `6_final.v`!
+HELP_TEXT += $(NL)  make tiny-gls                 - Run post-route Gate-Level Simulation (GLS) on routed 6_final.v netlist
 tiny-gls:
 	@NETLIST="$(ASIC_BLD)/orfs/results/$(TINY_PLATFORM)/$(TINY_TOP)/base/6_final.v"; \
 	if [ ! -f "$$NETLIST" ]; then \
@@ -1109,8 +1041,12 @@ tiny-gls:
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		echo "==> Preparing $(TINY_PLATFORM) standard-cell GLS models -> $$OUT_CELLS..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm -v "$$HOST_ROOT:/work/mr4" "$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'set -e; LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(TINY_PLATFORM)/lib -name "*.lib" | grep -E "stdcell.*typ|sc_hd.*tt|Nangate|asap7" | head -n 4); if [ -z "$$LIBS" ]; then LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(TINY_PLATFORM)/lib -name "*.lib"); fi; echo "Using Liberty: $$LIBS"; python3 /work/mr4/tools/lib2vlog.py --lib $$LIBS --netlist /work/mr4/build/asic/orfs/results/$(TINY_PLATFORM)/$(TINY_TOP)/base/6_final.v --out /work/mr4/build/asic_tiny/gls_$(TINY_PLATFORM)_cells.v'; \
+		$(PYTHON) $(TOOLS_DIR)/prepare_gls_cells.py \
+			--platform "$(TINY_PLATFORM)" \
+			--out "$$OUT_CELLS" \
+			--netlists "$(ASIC_BLD)/orfs/results/$(TINY_PLATFORM)/$(TINY_TOP)/base/6_final.v" \
+			--docker-image "$(ORFS_DOCKER_IMAGE)" \
+			--lib-filter "stdcell.*typ|sc_hd.*tt|Nangate|asap7"; \
 		CELL_MODELS="$$OUT_CELLS"; \
 	fi; \
 	echo "==> Compiling post-route GLS netlist ($(TINY_PLATFORM)) with $(IVERILOG)..."; \
@@ -1130,6 +1066,7 @@ tiny-gls:
 $(ASIC_SRAM_BLD):
 	mkdir -p $(ASIC_SRAM_BLD)
 
+HELP_TEXT += $(NL)  make generate-asic-sram       - Generate 130nm hard-SRAM mr4_asic_top.sv (ASIC_SRAM_PLATFORM=ihp-sg13g2|sky130hd)
 generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 	@echo "==> Assembling ASIC Boot ROM ($(ASIC_BOOT_PROGRAM)) -> $(ASIC_SRAM_BLD)/boot_rom.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_BOOT_PROGRAM)" --hex -o "$(ASIC_SRAM_BLD)/boot_rom.hex" -l "$(ASIC_SRAM_BLD)/boot_rom.lst"
@@ -1155,19 +1092,15 @@ generate-asic-sram: setup | $(ASIC_SRAM_BLD)
 		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-sram-check          - Run Yosys structural preflight on 130nm hard-SRAM mr4_asic_top.sv
 asic-sram-check: generate-asic-sram
-	@echo "==> Checking $(ASIC_SRAM_SV) for forbidden FPGA primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_SRAM_SV)"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in $(ASIC_SRAM_SV)!"; exit 1; \
-	fi
-	@echo "==> Running Yosys structural preflight with $(ASIC_SRAM_BB) (log: $(ASIC_SRAM_BLD)/sram_check.log)..."
-	@$(YOSYS) -l "$(ASIC_SRAM_BLD)/sram_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_SRAM_BB) $(ASIC_SRAM_SV); hierarchy -check -top $(ASIC_TOP); proc; opt; check -assert; stat" | tail -n 35
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_SRAM_BB)" "$(ASIC_SRAM_SV)" --top "$(ASIC_TOP)" --log "$(ASIC_SRAM_BLD)/sram_check.log" --tail 35 --yosys "$(YOSYS)"
 	@echo "==> [PASS] 130nm hard-SRAM structural preflight clean ($(ASIC_SRAM_PLATFORM)): $(ASIC_SRAM_SV)"
 	@$(DOT_CLEAN_CMD)
 
 # 4-state Icarus Verilog simulation of -DSYNTHESIS RTL exercising the real
 # foundry SRAM macro wrappers (IHP RM_IHPSG13_1P_* / Sky130 OpenRAM 1RW+1R).
+HELP_TEXT += $(NL)  make asic-sram-sim            - Run 4-state Icarus sim of -DSYNTHESIS hard-SRAM RTL + foundry SRAM models
 asic-sram-sim:
 	@"$(MAKE)" generate-asic-sram \
 		ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)" \
@@ -1183,6 +1116,7 @@ asic-sram-sim:
 	@$(DOT_CLEAN_CMD)
 
 # Download official Apache-2.0 OpenRAM SkyWater 130nm 2KB macro views (LEF/LIB/GDS/V)
+HELP_TEXT += $(NL)  make sky130-sram-fetch        - Download official VLSIDA OpenRAM sky130 2KB macro views into $(SKY130_SRAM_DIR)
 sky130-sram-fetch:
 	@mkdir -p "$(SKY130_SRAM_DIR)"
 	@for f in "$(SKY130_SRAM_NAME).lef" "$(SKY130_SRAM_NAME)_TT_1p8V_25C.lib" "$(SKY130_SRAM_NAME).gds" "$(SKY130_SRAM_NAME).v"; do \
@@ -1199,6 +1133,7 @@ sky130-sram-fetch:
 # Usage:
 #   make asic-sram-flow ASIC_SRAM_PLATFORM=ihp-sg13g2
 #   make asic-sram-flow ASIC_SRAM_PLATFORM=sky130hd
+HELP_TEXT += $(NL)  make asic-sram-flow           - Run ORFS RTL-to-GDS with real 130nm hard SRAM macros (ihp-sg13g2|sky130hd)
 asic-sram-flow: generate-asic-sram
 	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ] || [ "$(ASIC_SRAM_PLATFORM)" = "sky130hs" ]; then \
 		"$(MAKE)" sky130-sram-fetch; \
@@ -1207,30 +1142,12 @@ asic-sram-flow: generate-asic-sram
 		"$(ASIC_BLD)/orfs/objects/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \
 		"$(ASIC_BLD)/orfs/reports/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base" \
 		"$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH. See GettingStarted.md for Docker + ORFS setup."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; \
-		fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then \
-			DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; \
-		fi; \
-		echo "==> Running 130nm hard-SRAM ORFS ($(ASIC_SRAM_PLATFORM), sramDiv=$(ASIC_SRAM_DIV), target=$(ORFS_TARGET)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_sram/config.mk,$(ASIC_SRAM_PLATFORM),$(ORFS_TARGET),$(ASIC_SRAM_DIV),)
 	@echo "==> 130nm hard-SRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Post-Route Gate-Level Simulation (GLS) of routed 130nm hard-SRAM 6_final.v netlist
+HELP_TEXT += $(NL)  make asic-sram-gls            - Run post-route GLS on routed 130nm hard-SRAM 6_final.v netlist
 asic-sram-gls:
 	@NETLIST="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v"; \
 	if [ ! -f "$$NETLIST" ]; then \
@@ -1243,8 +1160,13 @@ asic-sram-gls:
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		echo "==> Preparing $(ASIC_SRAM_PLATFORM) standard-cell GLS models -> $$OUT_CELLS..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm -v "$$HOST_ROOT:/work/mr4" "$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'set -e; LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(ASIC_SRAM_PLATFORM)/lib -name "*.lib" | grep -E "stdcell.*typ|sc_hd.*tt" | head -n 4); echo "Using Liberty: $$LIBS"; python3 /work/mr4/tools/lib2vlog.py --lib $$LIBS --netlist /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v --exclude-regex "^(RM_IHPSG13_|sky130_sram_)" --out /work/mr4/build/asic_sram/gls_$(ASIC_SRAM_PLATFORM)_cells.v'; \
+		$(PYTHON) $(TOOLS_DIR)/prepare_gls_cells.py \
+			--platform "$(ASIC_SRAM_PLATFORM)" \
+			--out "$$OUT_CELLS" \
+			--netlists "$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_asic_sram/base/6_final.v" \
+			--docker-image "$(ORFS_DOCKER_IMAGE)" \
+			--lib-filter "stdcell.*typ|sc_hd.*tt" \
+			--exclude-regex "^(RM_IHPSG13_|sky130_sram_)"; \
 		CELL_MODELS="$$OUT_CELLS"; \
 	fi; \
 	echo "==> Compiling post-route 130nm hard-SRAM GLS netlist ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."; \
@@ -1265,6 +1187,7 @@ asic-sram-gls:
 $(ASIC_TILE_SRAM_BLD):
 	mkdir -p $(ASIC_TILE_SRAM_BLD)
 
+HELP_TEXT += $(NL)  make generate-asic-tile-sram  - Generate 130nm hard-SRAM mr4_tile.sv + 4-tile $(ASIC_QUAD_TOP).sv (Track E.2.3)
 generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
 	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_TILE_SRAM_BLD)/tile_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_TILE_SRAM_BLD)/tile_boot.hex" -l "$(ASIC_TILE_SRAM_BLD)/tile_boot.lst"
@@ -1291,22 +1214,15 @@ generate-asic-tile-sram: setup | $(ASIC_TILE_SRAM_BLD)
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-tile-sram-check     - Run Yosys structural preflight on 130nm hard-SRAM mr4_tile & $(ASIC_QUAD_TOP)
 asic-tile-sram-check: generate-asic-tile-sram
-	@echo "==> Checking 130nm hard-SRAM tile & quad RTL for forbidden FPGA primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" \
-		"$(ASIC_TILE_SRAM_BLD)/mr4_tile.sv" "$(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found in tile/quad RTL!"; exit 1; \
-	fi
-	@echo "==> Running Yosys preflight on 130nm hard-SRAM mr4_tile (log: $(ASIC_TILE_SRAM_BLD)/tile_check.log)..."
-	@$(YOSYS) -l "$(ASIC_TILE_SRAM_BLD)/tile_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_SRAM_BB) $(ASIC_TILE_SRAM_BLD)/mr4_tile.sv; hierarchy -check -top mr4_tile; proc; opt; check -assert; stat" | tail -n 30
-	@echo "==> Running Yosys preflight on hierarchical $(ASIC_QUAD_TOP) (log: $(ASIC_TILE_SRAM_BLD)/quad_check.log)..."
-	@$(YOSYS) -l "$(ASIC_TILE_SRAM_BLD)/quad_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv; hierarchy -check -top $(ASIC_QUAD_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_SRAM_BB)" "$(ASIC_TILE_SRAM_BLD)/mr4_tile.sv" --top mr4_tile --log "$(ASIC_TILE_SRAM_BLD)/tile_check.log" --tail 30 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_TILE_SRAM_BLD)/$(ASIC_QUAD_TOP).sv" --top "$(ASIC_QUAD_TOP)" --log "$(ASIC_TILE_SRAM_BLD)/quad_check.log" --tail 20 --yosys "$(YOSYS)"
 	@echo "==> [PASS] 130nm hard-SRAM mr4_tile + $(ASIC_QUAD_TOP) structural preflight clean ($(ASIC_SRAM_PLATFORM))!"
 	@$(DOT_CLEAN_CMD)
 
 # 4-state Icarus Verilog RTL simulation of full 4-tile hard-SRAM cluster (-DSYNTHESIS)
+HELP_TEXT += $(NL)  make asic-quad-sram-sim       - Run 4-state Icarus sim of 4-tile hard-SRAM $(ASIC_QUAD_TOP) + foundry SRAMs
 asic-quad-sram-sim:
 	@"$(MAKE)" generate-asic-tile-sram \
 		ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)" \
@@ -1322,31 +1238,18 @@ asic-quad-sram-sim:
 	@$(DOT_CLEAN_CMD)
 
 # Step 1 (Track E.2.3): Harden 1x reusable 130nm hard-SRAM `mr4_tile` macro + abstracts
+HELP_TEXT += $(NL)  make asic-tile-sram-flow      - Harden 130nm hard-SRAM mr4_tile macro & export LEF/LIB/GDS via ORFS Docker
 asic-tile-sram-flow: generate-asic-tile-sram
 	@if [ "$(ASIC_SRAM_PLATFORM)" = "sky130hd" ]; then \
 		"$(MAKE)" sky130-sram-fetch; \
 	fi
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Hardening 130nm hard-SRAM mr4_tile macro ($(ASIC_SRAM_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tile_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tile_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_tile_sram/config.mk,$(ASIC_SRAM_PLATFORM),finish generate_abstract,,)
 	@echo "==> Hardened 130nm mr4_tile abstracts ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Step 2 (Track E.2.3): Assemble 4-tile hierarchical `mr4_quad_top` chip from hardened `mr4_tile`
+HELP_TEXT += $(NL)  make asic-quad-sram-flow      - Assemble 4-tile 130nm shuttle chip $(ASIC_QUAD_TOP) from hardened mr4_tile
 asic-quad-sram-flow:
 	@TILE_OUT="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base"; \
 	if [ ! -f "$$TILE_OUT/mr4_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
@@ -1356,26 +1259,12 @@ asic-quad-sram-flow:
 		"$(MAKE)" generate-asic-tile-sram ASIC_SRAM_PLATFORM="$(ASIC_SRAM_PLATFORM)"; \
 	fi
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { \
-			echo "[FAIL] docker not found in PATH."; exit 1; \
-		}; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Assembling 4-tile 130nm shuttle chip $(ASIC_QUAD_TOP) ($(ASIC_SRAM_PLATFORM)) in Docker ($(ORFS_DOCKER_IMAGE))..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_quad_sram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad_sram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(ASIC_SRAM_PLATFORM)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_quad_sram/config.mk,$(ASIC_SRAM_PLATFORM),$(ORFS_TARGET),,)
 	@echo "==> 4-Tile 130nm shuttle chip GDSII ready under: $(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/"
 	@$(DOT_CLEAN_CMD)
 
 # Step 3 (Track E.2.3): Hierarchical Post-Route Gate-Level Simulation of 4x routed mr4_tile + routed mr4_quad_top
+HELP_TEXT += $(NL)  make asic-quad-sram-gls       - Run hierarchical post-route GLS on routed 4-tile + tile 6_final.v netlists
 asic-quad-sram-gls:
 	@QUAD_NET="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v"; \
 	TILE_NET="$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v"; \
@@ -1389,8 +1278,13 @@ asic-quad-sram-gls:
 		HOST_ROOT="$(CURDIR)"; \
 		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
 		echo "==> Preparing $(ASIC_SRAM_PLATFORM) standard-cell GLS models (quad + tile) -> $$OUT_CELLS..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm -v "$$HOST_ROOT:/work/mr4" "$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'set -e; LIBS=$$(find /OpenROAD-flow-scripts/flow/platforms/$(ASIC_SRAM_PLATFORM)/lib -name "*.lib" | grep -E "stdcell.*typ|sc_hd.*tt" | head -n 4); echo "Using Liberty: $$LIBS"; python3 /work/mr4/tools/lib2vlog.py --lib $$LIBS --netlist /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v /work/mr4/build/asic/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v --exclude-regex "^(mr4_tile|RM_IHPSG13_|sky130_sram_)" --out /work/mr4/build/asic_tile_sram/gls_$(ASIC_SRAM_PLATFORM)_cells.v'; \
+		$(PYTHON) $(TOOLS_DIR)/prepare_gls_cells.py \
+			--platform "$(ASIC_SRAM_PLATFORM)" \
+			--out "$$OUT_CELLS" \
+			--netlists "$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_quad_top_sram/base/6_final.v" "$(ASIC_BLD)/orfs/results/$(ASIC_SRAM_PLATFORM)/mr4_tile_sram/base/6_final.v" \
+			--docker-image "$(ORFS_DOCKER_IMAGE)" \
+			--lib-filter "stdcell.*typ|sc_hd.*tt" \
+			--exclude-regex "^(mr4_tile|RM_IHPSG13_|sky130_sram_)"; \
 		CELL_MODELS="$$OUT_CELLS"; \
 	fi; \
 	echo "==> Compiling hierarchical 4-tile post-route GLS netlists ($(ASIC_SRAM_PLATFORM)) with $(IVERILOG)..."; \
@@ -1412,6 +1306,7 @@ asic-quad-sram-gls:
 $(ASIC_FAKERAM_BLD) $(ASIC_QUAD_ASAP7_BLD):
 	mkdir -p $@
 
+HELP_TEXT += $(NL)  make generate-asic-fakeram    - Generate 2-cycle FakeRAM ASIC RTL (FAKERAM_PLATFORM=nangate45|asap7)
 generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 	@echo "==> Assembling ASIC Boot ROM ($(ASIC_BOOT_PROGRAM)) -> $(ASIC_FAKERAM_BLD)/boot_rom.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_BOOT_PROGRAM)" --hex -o "$(ASIC_FAKERAM_BLD)/boot_rom.hex" -l "$(ASIC_FAKERAM_BLD)/boot_rom.lst"
@@ -1435,6 +1330,7 @@ generate-asic-fakeram: setup | $(ASIC_FAKERAM_BLD)
 		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-fakeram-check       - Run Yosys preflight on 2-cycle FakeRAM $(ASIC_FAKERAM_SV)
 asic-fakeram-check: generate-asic-fakeram
 	@echo "==> Running Yosys preflight on 2-cycle FakeRAM $(ASIC_FAKERAM_SV) ($(FAKERAM_PLATFORM))..."
 	@$(YOSYS) -l "$(ASIC_FAKERAM_BLD)/fakeram_check.log" \
@@ -1442,6 +1338,7 @@ asic-fakeram-check: generate-asic-fakeram
 	@echo "==> [PASS] 2-cycle FakeRAM structural preflight clean ($(FAKERAM_PLATFORM))!"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-fakeram-sim         - Run 4-state Icarus sim of 2-cycle FakeRAM RTL + behavioral FakeRAM models
 asic-fakeram-sim:
 	@"$(MAKE)" generate-asic-fakeram \
 		FAKERAM_PLATFORM="$(FAKERAM_PLATFORM)" \
@@ -1456,30 +1353,17 @@ asic-fakeram-sim:
 	@$(VVP) "$(ASIC_FAKERAM_BLD)/tb_fakeram_$(FAKERAM_PLATFORM).vvp"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-fakeram-flow        - Run 2-cycle pipelined FakeRAM ORFS flow (FAKERAM_PLATFORM=nangate45|asap7, Track G.1)
 asic-fakeram-flow: generate-asic-fakeram
 	@mkdir -p "$(ASIC_BLD)/orfs/logs/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
 		"$(ASIC_BLD)/orfs/objects/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
 		"$(ASIC_BLD)/orfs/reports/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base" \
 		"$(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Running 2-cycle FakeRAM ORFS ($(FAKERAM_PLATFORM), sramDiv=$(ASIC_SRAM_DIV), target=$(ORFS_TARGET)) in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_fakeram/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM="$(FAKERAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_fakeram/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM="$(FAKERAM_PLATFORM)" SRAM_DIV="$(ASIC_SRAM_DIV)" $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_fakeram/config.mk,$(FAKERAM_PLATFORM),$(ORFS_TARGET),$(ASIC_SRAM_DIV),--clean-stale-docker)
 	@echo "==> FakeRAM GDSII ready under: $(ASIC_BLD)/orfs/results/$(FAKERAM_PLATFORM)/mr4_asic_fakeram/base/"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make generate-asap7-quad      - Generate 7nm ASAP7 FakeRAM7 mr4_tile + 4-tile $(ASIC_QUAD_TOP)
 generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
 	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_QUAD_ASAP7_BLD)/tile_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_QUAD_ASAP7_BLD)/tile_boot.hex" -l "$(ASIC_QUAD_ASAP7_BLD)/tile_boot.lst"
@@ -1504,15 +1388,14 @@ generate-asap7-quad: setup | $(ASIC_QUAD_ASAP7_BLD)
 		--top-name "$(ASIC_QUAD_TOP)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-quad-check         - Run Yosys preflight on 7nm ASAP7 FakeRAM7 mr4_tile & $(ASIC_QUAD_TOP)
 asap7-quad-check: generate-asap7-quad
-	@echo "==> Running Yosys preflight on 7nm ASAP7 FakeRAM7 mr4_tile & mr4_quad_top..."
-	@$(YOSYS) -l "$(ASIC_QUAD_ASAP7_BLD)/tile_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_QUAD_ASAP7_BLD)/mr4_tile.sv; hierarchy -check -top mr4_tile; proc; opt; check -assert; stat" | tail -n 25
-	@$(YOSYS) -l "$(ASIC_QUAD_ASAP7_BLD)/quad_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_QUAD_ASAP7_BLD)/$(ASIC_QUAD_TOP).sv; hierarchy -check -top $(ASIC_QUAD_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv asic/mr4_fakeram/bb/fakeram_bb.sv "$(ASIC_QUAD_ASAP7_BLD)/mr4_tile.sv" --top mr4_tile --log "$(ASIC_QUAD_ASAP7_BLD)/tile_check.log" --tail 25 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_QUAD_ASAP7_BLD)/$(ASIC_QUAD_TOP).sv" --top "$(ASIC_QUAD_TOP)" --log "$(ASIC_QUAD_ASAP7_BLD)/quad_check.log" --tail 20 --yosys "$(YOSYS)"
 	@echo "==> [PASS] 7nm ASAP7 FakeRAM7 tile & quad preflight clean!"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-quad-sim           - Run 4-state 7nm 4-tile FakeRAM7 simulation
 asap7-quad-sim:
 	@"$(MAKE)" generate-asap7-quad FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
 	@echo "==> Compiling 4-state -DSYNTHESIS 7nm 4-tile FakeRAM7 sim with $(IVERILOG)..."
@@ -1525,27 +1408,14 @@ asap7-quad-sim:
 	@$(VVP) "$(ASIC_QUAD_ASAP7_BLD)/tb_mr4_quad_asap7.vvp"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-tile-flow          - Harden 7nm ASAP7 FakeRAM7 mr4_tile macro via ORFS Docker
 asap7-tile-flow: generate-asap7-quad
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Hardening 7nm ASAP7 FakeRAM7 mr4_tile macro in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_tile_asap7/config.mk,asap7,finish generate_abstract,,--clean-stale-docker)
 	@echo "==> Hardened 7nm mr4_tile abstracts ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_tile_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-quad-flow          - Assemble 4-tile 7nm ASAP7 $(ASIC_QUAD_TOP) from hardened tile
 asap7-quad-flow:
 	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_tile_asap7/base"; \
 	if [ ! -f "$$TILE_OUT/mr4_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
@@ -1555,22 +1425,7 @@ asap7-quad-flow:
 		"$(MAKE)" generate-asap7-quad; \
 	fi
 	@mkdir -p "$(ASIC_BLD)/orfs"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Assembling 4-tile 7nm ASAP7 mr4_quad_top in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_quad_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_quad_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_quad_asap7/config.mk,asap7,$(ORFS_TARGET),,--clean-stale-docker)
 	@echo "==> 4-Tile 7nm ASAP7 GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_quad_top_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
@@ -1581,6 +1436,7 @@ asap7-quad-flow:
 $(ASIC_MESH16_BLD):
 	mkdir -p $@
 
+HELP_TEXT += $(NL)  make generate-asic-mesh       - Generate 7nm ASAP7 FakeRAM7 2D Mesh tile & $(ASIC_MESH_TOP) (Track F.2)
 generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
 	@echo "==> Assembling unified Tile Boot ROM ($(ASIC_TILE_BOOT_PROGRAM)) -> $(ASIC_MESH16_BLD)/tile_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_TILE_BOOT_PROGRAM)" --hex -o "$(ASIC_MESH16_BLD)/tile_boot.hex" -l "$(ASIC_MESH16_BLD)/tile_boot.lst"
@@ -1608,20 +1464,15 @@ generate-asic-mesh: setup | $(ASIC_MESH16_BLD)
 		--top-name "$(ASIC_MESH_TOP)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-mesh-check          - Run Yosys preflight on 7nm ASAP7 mr4_mesh_tile & $(ASIC_MESH_TOP)
 asic-mesh-check: generate-asic-mesh
-	@echo "==> Checking $(ASIC_MESH16_BLD)/mr4_mesh_tile.sv for forbidden FPGA primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" "$(ASIC_MESH16_BLD)/mr4_mesh_tile.sv"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found!"; exit 1; \
-	fi
-	@echo "==> Running Yosys preflight on 7nm ASAP7 mr4_mesh_tile & $(ASIC_MESH_TOP)..."
-	@$(YOSYS) -l "$(ASIC_MESH16_BLD)/tile_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_MESH16_BLD)/mr4_mesh_tile.sv; hierarchy -check -top mr4_mesh_tile; proc; opt; check -assert; stat" | tail -n 25
-	@$(YOSYS) -l "$(ASIC_MESH16_BLD)/mesh16_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv; hierarchy -check -top $(ASIC_MESH_TOP); proc; opt; check -assert; stat" | tail -n 20
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv asic/mr4_fakeram/bb/fakeram_bb.sv "$(ASIC_MESH16_BLD)/mr4_mesh_tile.sv" --top mr4_mesh_tile --log "$(ASIC_MESH16_BLD)/tile_check.log" --tail 25 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_MESH16_BLD)/$(ASIC_MESH_TOP).sv" --top "$(ASIC_MESH_TOP)" --log "$(ASIC_MESH16_BLD)/mesh16_check.log" --tail 20 --yosys "$(YOSYS)"
 	@$(PYTHON) tools/check_orfs_config.py asic/mr4_mesh_tile_asap7/config.mk asic/mr4_mesh16_asap7/config.mk
 	@echo "==> [PASS] 4x4 2D Mesh tile & hierarchical top preflight clean!"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-mesh-sim            - Run 4-state 4x4 (16-tile) 2D Mesh simulation
 asic-mesh-sim:
 	@"$(MAKE)" generate-asic-mesh FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
 	@echo "==> Compiling 4-state -DSYNTHESIS 4x4 (16-tile) 2D Mesh sim with $(IVERILOG)..."
@@ -1634,6 +1485,7 @@ asic-mesh-sim:
 	@$(VVP) "$(ASIC_MESH16_BLD)/tb_mr4_mesh16.vvp"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-mesh-verilator      - Run Verilator 4x4 (16-tile) 2D Mesh simulation
 asic-mesh-verilator:
 	@"$(MAKE)" generate-asic-mesh FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
 	@echo "==> Compiling 4x4 (16-tile) 2D Mesh sim with $(VERILATOR) --binary --timing..."
@@ -1649,31 +1501,18 @@ asic-mesh-verilator:
 	@"$(ASIC_MESH16_BLD)/obj_dir/Vtb_mr4_mesh16"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-mesh-tile-flow     - Harden 7nm ASAP7 2D Mesh mr4_mesh_tile macro via ORFS Docker
 asap7-mesh-tile-flow: generate-asic-mesh
 	@$(PYTHON) tools/check_orfs_config.py asic/mr4_mesh_tile_asap7/config.mk
 	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_mesh_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_mesh_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_mesh_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Hardening 7nm ASAP7 2D Mesh mr4_mesh_tile macro in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_mesh_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_mesh_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_mesh_tile_asap7/config.mk,asap7,finish generate_abstract,,--clean-stale-docker)
 	@echo "==> Hardened 7nm mr4_mesh_tile abstracts ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-mesh16-flow        - Assemble 4x4 (16-tile) 7nm ASAP7 $(ASIC_MESH_TOP) via ORFS Docker
 asap7-mesh16-flow:
 	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_mesh_tile_asap7/base"; \
 	if [ ! -f "$$TILE_OUT/mr4_mesh_tile.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
@@ -1687,22 +1526,7 @@ asap7-mesh16-flow:
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_mesh16_top_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_mesh16_top_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Assembling 4x4 (16-tile) 7nm ASAP7 $(ASIC_MESH_TOP) in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_mesh16_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_mesh16_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_mesh16_asap7/config.mk,asap7,$(ORFS_TARGET),,--clean-stale-docker)
 	@echo "==> 4x4 (16-Tile) 7nm ASAP7 2D Mesh GDSII ready under: $(ASIC_BLD)/orfs/results/asap7/mr4_mesh16_top_asap7/base/"
 	@$(DOT_CLEAN_CMD)
 
@@ -1713,6 +1537,7 @@ asap7-mesh16-flow:
 $(ASIC_NODE256_BLD):
 	mkdir -p $@
 
+HELP_TEXT += $(NL)  make generate-asic-node256    - Generate 2-level 256-Core Node RTL (Phase 4 Track M)
 generate-asic-node256: setup | $(ASIC_NODE256_BLD)
 	@echo "==> Assembling unified 256-Core Boot ROM ($(ASIC_NODE256_BOOT)) -> $(ASIC_NODE256_BLD)/node256_boot.hex..."
 	@$(MR4ASM) -I $(LIB_DIR) "$(ASIC_NODE256_BOOT)" --hex -o "$(ASIC_NODE256_BLD)/node256_boot.hex" -l "$(ASIC_NODE256_BLD)/node256_boot.lst"
@@ -1733,21 +1558,11 @@ generate-asic-node256: setup | $(ASIC_NODE256_BLD)
 		--top-name "$(ASIC_NODE256_TOP)"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-node256-check       - Run Yosys structural check on all 3 hierarchy levels
 asic-node256-check: generate-asic-node256
-	@echo "==> Checking $(ASIC_NODE256_BLD)/*.sv for forbidden FPGA primitives..."
-	@if grep -n -E "EHXPLLL|ODDRX1F|ram_style|syn_useioff|\\\$$readmemh" \
-		"$(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv" \
-		"$(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv" \
-		"$(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv"; then \
-		echo "[FAIL] Forbidden FPGA primitive or \$$readmemh found!"; exit 1; \
-	fi
-	@echo "==> Running Yosys structural check on all 3 hierarchy levels..."
-	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/tile256_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS asic/mr4_fakeram/bb/fakeram_bb.sv $(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv; hierarchy -check -top mr4_mesh_tile_256; proc; opt; check -assert; stat" | tail -n 20
-	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/supertile_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv; hierarchy -check -top mr4_supertile_4x4; proc; opt; check -assert; stat" | tail -n 15
-	@$(YOSYS) -l "$(ASIC_NODE256_BLD)/node256_check.log" \
-		-p "read_verilog -sv -DSYNTHESIS $(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv; hierarchy -check -top $(ASIC_NODE256_TOP); proc; opt; check -assert; stat" | tail -n 15
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv asic/mr4_fakeram/bb/fakeram_bb.sv "$(ASIC_NODE256_BLD)/mr4_mesh_tile_256.sv" --top mr4_mesh_tile_256 --log "$(ASIC_NODE256_BLD)/tile256_check.log" --tail 20 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_NODE256_BLD)/mr4_supertile_4x4.sv" --top mr4_supertile_4x4 --log "$(ASIC_NODE256_BLD)/supertile_check.log" --tail 15 --yosys "$(YOSYS)"
+	@$(PYTHON) $(TOOLS_DIR)/asic_check.py --sv "$(ASIC_NODE256_BLD)/$(ASIC_NODE256_TOP).sv" --top "$(ASIC_NODE256_TOP)" --log "$(ASIC_NODE256_BLD)/node256_check.log" --tail 15 --yosys "$(YOSYS)"
 	@$(PYTHON) tools/check_orfs_config.py \
 		asic/mr4_node256_tile_asap7/config.mk \
 		asic/mr4_supertile16_asap7/config.mk \
@@ -1755,6 +1570,7 @@ asic-node256-check: generate-asic-node256
 	@echo "==> [PASS] 256-Core 2-level hierarchy & ORFS preflight clean!"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-node256-verilator   - Run 256-Core Full-Chip Verilator sim & 16x16 bisection benchmark
 asic-node256-verilator:
 	@"$(MAKE)" generate-asic-node256 FAKERAM_UART_DIVISOR="$(ASIC_SRAM_SIM_DIV)"
 	@echo "==> Compiling 256-Core Full-Chip Verilator sim (256x dirty FakeRAM7 = 1 MB SRAM)..."
@@ -1773,6 +1589,7 @@ asic-node256-verilator:
 	@"$(MAKE)" asic-node256-bisection
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asic-node256-bisection   - Run 16x16 Mesh vs Torus Bisection Bandwidth Benchmark
 asic-node256-bisection:
 	@echo "==> Compiling 16x16 Mesh vs Torus Bisection Bandwidth Benchmark..."
 	@$(VERILATOR) --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE -Wno-MODDUP \
@@ -1786,30 +1603,17 @@ asic-node256-bisection:
 	@"$(ASIC_NODE256_BLD)/obj_bisect256/Vtb_bisection256"
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-node256-tile-flow  - Harden Level-0 7nm ASAP7 mr4_mesh_tile_256 via ORFS Docker
 asap7-node256-tile-flow: generate-asic-node256
 	@$(PYTHON) tools/check_orfs_config.py asic/mr4_node256_tile_asap7/config.mk
 	@mkdir -p "$(ASIC_BLD)/orfs/logs/asap7/mr4_node256_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_node256_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_node256_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_node256_tile_asap7/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Hardening Level-0 7nm ASAP7 mr4_mesh_tile_256 in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_node256_tile_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_node256_tile_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_node256_tile_asap7/config.mk,asap7,finish generate_abstract,,--clean-stale-docker)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-supertile16-flow   - Harden Level-1 7nm ASAP7 4x4 mr4_supertile_4x4 via ORFS Docker
 asap7-supertile16-flow:
 	@TILE_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_node256_tile_asap7/base"; \
 	if [ ! -f "$$TILE_OUT/mr4_mesh_tile_256.lef" ] || [ ! -f "$$TILE_OUT/6_final.gds" ]; then \
@@ -1820,24 +1624,10 @@ asap7-supertile16-flow:
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_supertile16_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_supertile16_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_supertile16_asap7/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Hardening Level-1 7nm ASAP7 4x4 mr4_supertile_4x4 in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_supertile16_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_supertile16_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) finish generate_abstract'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_supertile16_asap7/config.mk,asap7,finish generate_abstract,,--clean-stale-docker)
 	@$(DOT_CLEAN_CMD)
 
+HELP_TEXT += $(NL)  make asap7-node256-flow       - Assemble Level-2 7nm ASAP7 256-Core $(ASIC_NODE256_TOP) via ORFS Docker
 asap7-node256-flow:
 	@ST_OUT="$(ASIC_BLD)/orfs/results/asap7/mr4_supertile16_asap7/base"; \
 	if [ ! -f "$$ST_OUT/mr4_supertile_4x4.lef" ] || [ ! -f "$$ST_OUT/6_final.gds" ]; then \
@@ -1848,29 +1638,16 @@ asap7-node256-flow:
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_node256_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_node256_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_node256_asap7/base"
-	@if [ "$(ORFS_USE_DOCKER)" = "1" ]; then \
-		command -v docker >/dev/null 2>&1 || { echo "[FAIL] docker not found in PATH."; exit 1; }; \
-		STALE=$$(docker ps -q --filter "ancestor=$(ORFS_DOCKER_IMAGE)" 2>/dev/null); \
-		if [ -n "$$STALE" ]; then echo "[WARN] Stopping leftover ORFS container(s): $$STALE"; docker rm -f $$STALE >/dev/null; fi; \
-		HOST_ROOT="$(CURDIR)"; \
-		if command -v cygpath >/dev/null 2>&1; then HOST_ROOT="$$(cygpath -w "$(CURDIR)")"; fi; \
-		DOCKER_USER_FLAG=""; \
-		if [ "$$(uname -s)" = "Linux" ]; then DOCKER_USER_FLAG="-u $$(id -u):$$(id -g)"; fi; \
-		echo "==> Assembling Level-2 7nm ASAP7 256-Core mr4_node256_top (9.15 mm^2) in Docker..."; \
-		MSYS_NO_PATHCONV=1 docker run --rm $$DOCKER_USER_FLAG \
-			-v "$$HOST_ROOT:/work/mr4" \
-			"$(ORFS_DOCKER_IMAGE)" \
-			bash -c 'cd /OpenROAD-flow-scripts && [ -f ./env.sh ] && source ./env.sh; exec make -C /OpenROAD-flow-scripts/flow DESIGN_CONFIG=/work/mr4/asic/mr4_node256_asap7/config.mk WORK_HOME=/work/mr4/build/asic/orfs PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	else \
-		bash -c 'cd "$(ORFS_ROOT)" && [ -f ./env.sh ] && source ./env.sh; exec "$(MAKE)" -C "$(ORFS_ROOT)/flow" DESIGN_CONFIG="$(CURDIR)/asic/mr4_node256_asap7/config.mk" WORK_HOME="$(CURDIR)/$(ASIC_BLD)/orfs" PLATFORM=asap7 $(ORFS_EXTRA_ARGS) $(ORFS_TARGET)'; \
-	fi
+	$(call run_orfs,/work/mr4/asic/mr4_node256_asap7/config.mk,asap7,$(ORFS_TARGET),,--clean-stale-docker)
 	@$(DOT_CLEAN_CMD)
 
 # Validate all ORFS config.mk / IO_CONSTRAINTS / MACRO_PLACEMENT_TCL files before Docker runs
+HELP_TEXT += $(NL)  make orfs-preflight           - Validate all ORFS config.mk / IO_CONSTRAINTS / MACRO_PLACEMENT_TCL files
 orfs-preflight:
 	@$(PYTHON) tools/check_orfs_config.py
 
 # Summarize a completed ORFS run (e.g. make orfs-report ASIC_PLATFORM=asap7 ASIC_DESIGN=mr4_mesh16_top_asap7)
+HELP_TEXT += $(NL)  make orfs-report              - Summarize a completed ORFS run
 orfs-report:
 	@$(PYTHON) tools/check_orfs_config.py --report "$(ASIC_PLATFORM)" "$(if $(ASIC_DESIGN),$(ASIC_DESIGN),mr4_mesh16_top_asap7)"
 
@@ -1878,16 +1655,19 @@ orfs-report:
 TAPEOUT_TARGET ?= tt_um_mr4_sky130hd
 
 .PHONY: tapeout-verify tapeout-package
+HELP_TEXT += $(NL)  make tapeout-verify           - Run shuttle tapeout signoff checks (Phase 4 Track N.1)
 tapeout-verify:
 	@$(PYTHON) tools/check_orfs_config.py
 	@$(PYTHON) tapeout/scripts/package_release.py --verify-only
 	@$(PYTHON) tapeout/scripts/tt_bringup.py --selftest
 
+HELP_TEXT += $(NL)  make tapeout-package          - Package reproducible tapeout release (TAPEOUT_TARGET=...)
 tapeout-package:
 	@$(PYTHON) tapeout/scripts/package_release.py --target "$(TAPEOUT_TARGET)"
 
 # Phase 4 Track N.2: Automated Live-FPGA Soak Harness offline self-test (real Mr OS sim + mocks)
 .PHONY: hw-soak-selftest
+HELP_TEXT += $(NL)  make hw-soak-selftest         - Run automated live-FPGA soak harness offline self-test (Phase 4 Track N.2)
 hw-soak-selftest:
 	@$(PYTHON) tools/hw_soak.py --selftest
 
@@ -1897,6 +1677,7 @@ hw-soak-selftest:
 #   make asic-clean ASIC_DESIGN=mr4_tile              # cleans nangate45/mr4_tile only
 #   make asic-clean ASIC_PLATFORM=asap7               # cleans asap7 only
 #   make asic-clean ASIC_PLATFORM=all                 # cleans all ORFS platforms
+HELP_TEXT += $(NL)  make asic-clean               - Clean cached ORFS outputs (ASIC_PLATFORM=nangate45|asap7|all)
 asic-clean:
 	@if [ "$(ASIC_PLATFORM)" = "all" ]; then \
 		echo "==> Removing all cached ORFS outputs ($(ASIC_BLD)/orfs)..."; \
@@ -1920,6 +1701,7 @@ asic-clean:
 # Maintenance
 # ------------------------------------------------------------------------------
 
+HELP_TEXT += $(NL)  make dot-clean                - Remove macOS ._ metadata files (where dot_clean exists)
 dot-clean:
 	@$(DOT_CLEAN_CMD)
 
@@ -1928,6 +1710,7 @@ dot-clean:
 GIT_HOOKS_DIR := tools/git-hooks
 GIT_HOOKS     := pre-commit
 
+HELP_TEXT += $(NL)  make install-hooks            - Install the project git hooks (tools/git-hooks) into this clone
 install-hooks:
 	# Not a hook, but a handy alias
 	@git config --global alias.ac '!f() { msg="$1"; shift; git add "$@" && git commit -m "$msg"; }; f'
@@ -1943,6 +1726,7 @@ install-hooks:
 		cp "$$src" "$$dst" && chmod +x "$$dst" && echo "==> Installed the $$h hook ($$dst)"; \
 	done
 
+HELP_TEXT += $(NL)  make clean                    - Remove $(BUILD_DIR)/ and generated SV/bitstream artifacts
 clean:
 	@echo "==> Cleaning build artifacts and generated SV files..."
 	@rm -rf $(BUILD_DIR)
@@ -2055,102 +1839,106 @@ $(OS_BUILD)/%.asm: $(OS_SRC_DIR)/apps/%.a4 $(OS_SRC_DIR)/apps/roff_inc.a4 lib/sy
 $(OS_BUILD)/%.prg: $(OS_BUILD)/%.asm
 	$(MR4ASM) -I $(LIB_DIR) --sparsebin "$<" -o "$@" -l "$(@:.prg=.lst)"
 
+HELP_TEXT += $(NL)  make os-build                 - Build OS binaries, app .prg binaries, and worker_stub.bin
 os-build: $(OS_MAIN_BIN) $(OS_MAIN_THIN_BIN) $(BOOTOS_BIN) $(BOOTOS_ETH_BIN) $(BOOTOS_THIN_BIN) $(OS_APP_PRGS) $(BUILD_DIR)/worker_stub.bin
 
 $(SD_SRC_DIR): $(OS_MAIN_BIN) $(OS_APP_PRGS) $(SD_DATA_FILES) $(wildcard $(LIB_DIR)/*.a4) $(LIB_DIR)/M4R_LIB.asm $(LIB_DIR)/M4R_SYS.asm
-	rm -rf $(SD_SRC_DIR)
-	mkdir -p $(SD_SRC_DIR)/BIN $(SD_SRC_DIR)/LIB
-	cp -R $(SD_DATA_DIR)/. $(SD_SRC_DIR)/
-	cp $(OS_MAIN_BIN) $(SD_SRC_DIR)/MR.OS
-	cp $(LIB_DIR)/*.a4 $(SD_SRC_DIR)/LIB/
-	cp $(LIB_DIR)/M4R_LIB.asm $(SD_SRC_DIR)/LIB/M4R_LIB.asm
-	cp $(LIB_DIR)/M4R_SYS.asm $(SD_SRC_DIR)/LIB/M4R_SYS.asm
-	cp $(LS_PRG) $(SD_SRC_DIR)/BIN/LS.PRG
-	cp $(PS_PRG) $(SD_SRC_DIR)/BIN/PS.PRG
-	cp $(CAT_PRG) $(SD_SRC_DIR)/BIN/CAT.PRG
-	cp $(XI_PRG) $(SD_SRC_DIR)/BIN/XI.PRG
-	cp $(FIBERS_PRG) $(SD_SRC_DIR)/BIN/FIBERS.PRG
-	cp $(MUL_PRG) $(SD_SRC_DIR)/BIN/MUL.PRG
-	cp $(ASM_PRG) $(SD_SRC_DIR)/BIN/ASM.PRG
-	cp $(ACT4C_PRG) $(SD_SRC_DIR)/BIN/ACT4C.PRG
-	cp $(ACT4C_SH_PRG) $(SD_SRC_DIR)/BIN/ACT4CSH.PRG
-	cp $(UI_DEMO_PRG) $(SD_SRC_DIR)/BIN/UI_DEMO.PRG
-	cp $(UI_MON_PRG) $(SD_SRC_DIR)/BIN/UI_MON.PRG
-	cp $(UI_MAND_PRG) $(SD_SRC_DIR)/BIN/UI_MAND.PRG
-	cp $(WC_PRG) $(SD_SRC_DIR)/BIN/WC.PRG
-	cp $(GREP_PRG) $(SD_SRC_DIR)/BIN/GREP.PRG
-	cp $(TAIL_PRG) $(SD_SRC_DIR)/BIN/TAIL.PRG
-	cp $(MORE_PRG) $(SD_SRC_DIR)/BIN/MORE.PRG
-	cp $(DIFF_PRG) $(SD_SRC_DIR)/BIN/DIFF.PRG
-	cp $(FIND_PRG) $(SD_SRC_DIR)/BIN/FIND.PRG
-	cp $(REBOOT_PRG) $(SD_SRC_DIR)/BIN/REBOOT.PRG
-	cp $(MBUILD_PRG) $(SD_SRC_DIR)/BIN/MBUILD.PRG
-	cp $(ROFF_PRG) $(SD_SRC_DIR)/BIN/ROFF.PRG
-	cp $(MAN_PRG) $(SD_SRC_DIR)/BIN/MAN.PRG
-	cp $(G2048_PRG) $(SD_SRC_DIR)/BIN/G2048.PRG
-	cp $(CHECKERS_PRG) $(SD_SRC_DIR)/BIN/CHECKERS.PRG
-	cp $(ROGUE_PRG) $(SD_SRC_DIR)/BIN/ROGUE.PRG
-	cp $(FETCH_PRG) $(SD_SRC_DIR)/BIN/FETCH.PRG
+	@$(PYTHON) $(TOOLS_DIR)/stage_sd_root.py \
+		--sd-src-dir "$(SD_SRC_DIR)" \
+		--sd-data-dir "$(SD_DATA_DIR)" \
+		--lib-dir "$(LIB_DIR)" \
+		--os-main-bin "$(OS_MAIN_BIN)" \
+		--os-build-dir "$(OS_BUILD)" \
+		--apps $(OS_APP_NAMES)
 
+HELP_TEXT += $(NL)  make sd-img                   - Build FAT32 SD card image ($(SD_IMG))
 sd-img: $(SD_SRC_DIR)
 	python3 $(MKSDIMG) $(SD_SRC_DIR) -o $(SD_IMG) --size-mb $(SD_SIZE_MB) --spc $(SD_SPC)
 
+HELP_TEXT += $(NL)  make thin-root                - Stage ThinServer root directory at $(THIN_ROOT_DIR)
 thin-root: os-build $(SD_SRC_DIR)
-	rm -rf $(THIN_ROOT_DIR)
-	cp -R $(SD_SRC_DIR) $(THIN_ROOT_DIR)
-	cp $(OS_MAIN_THIN_BIN) $(THIN_ROOT_DIR)/MR.OS
+	@$(PYTHON) $(TOOLS_DIR)/stage_sd_root.py \
+		--sd-src-dir "$(SD_SRC_DIR)" \
+		--sd-data-dir "$(SD_DATA_DIR)" \
+		--lib-dir "$(LIB_DIR)" \
+		--os-main-bin "$(OS_MAIN_BIN)" \
+		--os-build-dir "$(OS_BUILD)" \
+		--apps $(OS_APP_NAMES) \
+		--thin-root-dir "$(THIN_ROOT_DIR)" \
+		--os-main-thin-bin "$(OS_MAIN_THIN_BIN)"
 	@echo "==> ThinServer root staged at $(THIN_ROOT_DIR) (MR.OS = os_main_thin.bin)"
 
+HELP_TEXT += $(NL)  make sim-os                   - Run the OS boot test in mr4sim.py
 sim-os: os-build sd-img
 	python3 $(SIM) $(OS_MAIN_BIN) --sym $(OS_MAIN_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
 
+HELP_TEXT += $(NL)  make sim-bootos               - Boot Mr OS through Stage-1 BootOS over virtual SD card
 sim-bootos: os-build sd-img
 	python3 $(SIM) $(BOOTOS_BIN) --sym $(BOOTOS_LST) --sd-image $(SD_IMG) --worker $(BUILD_DIR)/worker_stub.bin --workers 3 --startaddr 0x0100
 
+HELP_TEXT += $(NL)  make sim-eth-thinsrv          - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> UDP $(ETH_THINSRV_UDP)
 sim-eth-thinsrv: os-build thin-root
 	@echo "==> Booting 8-core BootOS-Thin over virtual RGMII Ethernet -> UDP $(ETH_THINSRV_UDP)"
 	@echo "    (Ensure thinsrv is running with default_root_dir = \"$(CURDIR)/$(THIN_ROOT_DIR)\" and 127.0.0.1 allowed)"
 	$(PYTHON) $(SIM) $(BOOTOS_THIN_BIN) --sym $(BOOTOS_THIN_LST) --enable-eth --eth-thinsrv-udp $(ETH_THINSRV_UDP) --worker $(BUILD_DIR)/worker_stub.bin --workers 7 --startaddr 0x0100
 
+HELP_TEXT += $(NL)  make sim-eth-mock             - Boot 8-core BootOS-Thin over virtual RGMII Ethernet -> MockThinServer
 sim-eth-mock: os-build thin-root
 	@echo "==> Booting 8-core BootOS-Thin over virtual RGMII Ethernet -> built-in MockThinServer ($(THIN_ROOT_DIR))"
 	$(PYTHON) $(SIM) $(BOOTOS_THIN_BIN) --sym $(BOOTOS_THIN_LST) --enable-eth --eth-thinsrv-dir $(THIN_ROOT_DIR) --worker $(BUILD_DIR)/worker_stub.bin --workers 7 --startaddr 0x0100
 
+HELP_TEXT += $(NL)  make os-test                  - Run OS, compiler, FAT32, and multi-core regression tests
 os-test: test-os
 
+HELP_TEXT += $(NL)  make test-act4c               - Run focused ACT4 host-compiler baseline fixtures
 test-act4c:
 	$(PYTHON) $(TOOLS_DIR)/test_act4c.py
 
+HELP_TEXT += $(NL)  make test-os                  - Run OS, compiler, FAT32, and multi-core regression tests
 test-os: os-build sd-img test-act4c
 	$(PYTHON) $(TOOLS_DIR)/test_os.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-thinsrv             - Run ThinServer UART protocol, UI, proxy & VFS suite
 test-thinsrv: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_thinsrv.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-eth                 - Run native RGMII Ethernet ThinServer end-to-end suite
 test-eth: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_eth_thinsrv.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-lfn                 - Run long filename FAT32 tests
 test-lfn: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_lfn.py
 
+HELP_TEXT += $(NL)  make test-bootos              - Run BootOS stage-1 bootloader suite
 test-bootos: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_bootos.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-shell2              - Run shell v2 tests
 test-shell2: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_shell2.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-softtools           - Run software tools test suite
 test-softtools: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_softtools.py --sd-image $(SD_IMG)
 
+HELP_TEXT += $(NL)  make test-stdlib              - Run standard library test suite
 test-stdlib: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_stdlib.py
 
+HELP_TEXT += $(NL)  make test-act4-v3             - Run ACT4 v3 test suite
 test-act4-v3: os-build sd-img
 	$(PYTHON) $(TOOLS_DIR)/test_act4_v3.py
 
+HELP_TEXT += $(NL)  make clean-os                 - Remove $(OS_BUILD), $(SD_SRC_DIR), and $(THIN_ROOT_DIR)
 clean-os:
 	rm -rf $(OS_BUILD) $(SD_SRC_DIR) $(THIN_ROOT_DIR)
 	
 	
+HELP_TEXT += $(NL)  make run-thinsrv              - Start a ThinServer session via '$(THINSRV) --config $(THIN_CONFIG)'
 run-thinsrv:
 	$(THINSRV) --config $(THIN_CONFIG)
+
+.PHONY: help
+help:
+	$(info $(HELP_TEXT))@:

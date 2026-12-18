@@ -1789,7 +1789,7 @@ OS_BIN_NAMES := os_main os_main_thin
 $(eval $(call bulk_define_vars,os,$(OS_BIN_NAMES),bin))
 
 # Then we make the OS App variables.
-OS_APP_NAMES := ls ps cat xi fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot mbuild roff man g2048 checkers rogue fetch
+OS_APP_NAMES := ls ps cat xi edit fibers mul asm act4c act4c_sh ui_demo ui_mon ui_mand wc grep tail more diff find reboot mbuild roff man g2048 checkers rogue fetch
 $(eval $(call bulk_define_vars,apps,$(OS_APP_NAMES),prg))
 
 OS_APP_PRGS := $(foreach app,$(OS_APP_NAMES),$(OS_BUILD)/$(app).prg)

@@ -23,6 +23,7 @@ FIND [dir] [-name g] [-type]  Recursive single-FD tree walk
 ROFF [-w N] [-n] [file]       Classic runoff text formatter
 MAN [-N] [topic]              Formatted on-board manual viewer
 MBUILD [-f F] [-B] [-n]       Native incremental ACT4/ASM builder
+EDIT [file]                   ModelessFull-screen ANSI text editor
 XI [file]                     Full-screen ANSI text editor
 FETCH [-t|-u] <host> <p> [m]  ThinServer TCP/UDP/HTTP client
 REBOOT                        Kill all workers and reboot Mr OS

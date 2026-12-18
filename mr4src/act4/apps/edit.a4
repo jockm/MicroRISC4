@@ -1,0 +1,1938 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/edit.a4
+// User-friendly, modeless nano-like full-screen ANSI text editor for MicroRISC4
+// ==============================================================================
+
+import "sys.a4";
+import "term.a4";
+
+// Buffer & screen geometry (80x24 ANSI terminal)
+const u16 ED_BUF_BYTES      = 32768;
+const u16 ED_BUF_WORDS      = ED_BUF_BYTES >> 1;
+const u16 ED_YANK_BYTES     = 2048;    // 2KB yank buffer for multi-line ^K
+const u16 ED_YANK_WORDS     = ED_YANK_BYTES >> 1;
+const u16 ED_IO_BYTES       = 512;
+const u16 ED_IO_WORDS       = ED_IO_BYTES >> 1;
+
+const u16 ED_SCREEN_COLS    = 80;
+const u16 ED_GUTTER_WIDTH   = 6;       // 5-digit line number + 1 space
+const u16 ED_HEADER_ROW     = 1;
+const u16 ED_VIEW_TOP_ROW   = 2;
+const u16 ED_VIEW_ROWS      = 20;      // Rows 2..21
+const u16 ED_STATUS_ROW     = 22;
+const u16 ED_HELP_ROW1      = 23;
+const u16 ED_HELP_ROW2      = 24;
+
+const u16 ED_DIRTY_ALL      = 0xFFFF;
+const u16 ED_DIRTY_NONE     = 0xFFF0;
+
+// Control key codes (ASCII 1..31)
+const u16 CTRL_A            = 1;       // Home (beginning of line)
+const u16 CTRL_B            = 2;       // Jump to matching bracket
+const u16 CTRL_D            = 4;       // Delete forward
+const u16 CTRL_E            = 5;       // End of line
+const u16 CTRL_F            = 6;       // Find
+const u16 CTRL_G            = 7;       // Find Next
+const u16 CTRL_K            = 11;      // Cut Line (consecutive appends)
+const u16 CTRL_L            = 12;      // Goto Line
+const u16 CTRL_N            = 14;      // Toggle line numbers
+const u16 CTRL_O            = 15;      // Open File (also F3)
+const u16 CTRL_P            = 16;      // Find Previous
+const u16 CTRL_Q            = 17;      // Quit (also F4)
+const u16 CTRL_R            = 18;      // Redraw Screen
+const u16 CTRL_S            = 19;      // Save (also F2)
+const u16 CTRL_T            = 20;      // Help (also F1)
+const u16 CTRL_U            = 21;      // Paste
+const u16 CTRL_W            = 23;      // Save As
+const u16 CTRL_X            = 24;      // Find & Replace
+const u16 CTRL_Z            = 26;      // Undo
+const u16 CTRL_RBRACKET     = 29;      // ^] Toggle case-insensitive search
+const u16 CTRL_UNDERSCORE   = 31;      // ^_ Undo (simulator-safe alias)
+
+// Buffers
+u16 ed_buf[ED_BUF_WORDS];
+u16 ed_undo[ED_BUF_WORDS];
+u16 ed_yank[ED_YANK_WORDS];
+u16 ed_io[ED_IO_WORDS];                // Shared: file I/O & coalesced ANSI out
+
+u16 ed_filename[32];                   // Up to 63 bytes
+u16 ed_search[32];                     // Last search term
+u16 ed_replace[32];                    // Last replacement term
+u16 ed_prompt_buf[32];                 // Interactive prompt input
+u16 ed_status_buf[32];                 // Dynamic status message buffer
+u16 ed_arg[32];                        // Command-line argument
+DirEntry ed_stat_ent;                  // Scratch entry for sys_stat overwrite check
+
+// Editor state
+u16 ed_buf_len       = 0;
+u16 ed_undo_len      = 0;
+u16 ed_yank_len      = 0;
+u16 ed_cur_line      = 0;
+u16 ed_cur_col       = 0;
+u16 ed_top_line      = 0;
+u16 ed_left_col      = 0;
+
+u16 ed_cached_lines  = 1;
+u16 ed_lines_valid   = 0;
+u16 ed_dirty         = 0;
+u16 ed_truncated     = 0;              // 1 if loaded file exceeded 32KB
+u16 ed_show_linenos  = 0;              // 1 = show 6-col line number gutter
+u16 ed_search_icase  = 0;              // 1 = case-insensitive search
+u16 ed_cut_chain     = 0;              // 1 = consecutive ^K appends to yank
+u16 ed_undo_avail    = 0;
+u16 ed_undo_line     = 0;
+u16 ed_undo_col      = 0;
+u16 ed_undo_group    = 0;              // 1 = inside contiguous typing burst
+
+// Render state
+u16 ed_out_len       = 0;
+u16 ed_dirty_line    = ED_DIRTY_ALL;
+u16 ed_dirty_start   = 0;
+u16 ed_dirty_end     = 0;
+u16 ed_fast_char     = 0;
+u16 ed_fast_row      = 0;
+u16 ed_fast_col      = 0;
+u16 ed_help_mode     = 0;
+u16 *ed_status       = "Ready  (Ctrl-T or F1 for Help)";
+
+// ==============================================================================
+// Coalesced ANSI Output Buffer (shares ed_io for 1 sys_puts per frame)
+// ==============================================================================
+
+void ed_out_flush(void) {
+    if (ed_out_len == 0) {
+        return;
+    }
+    setbyte(ed_io, ed_out_len, 0);
+    if ((ed_out_len & 1) == 0) {
+        setbyte(ed_io, ed_out_len + 1, 0);
+    }
+    sys_puts(ed_io);
+    ed_out_len = 0;
+}
+
+void ed_out_char(u16 ch) {
+    if (ed_out_len >= 480) {
+        ed_out_flush();
+    }
+    setbyte(ed_io, ed_out_len, ch);
+    ed_out_len++;
+}
+
+void ed_out_str(u16 *s) {
+    u16 i = 0;
+    u16 ch = 0;
+
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        ed_out_char(ch);
+        i++;
+    }
+}
+
+void ed_out_dec(u16 val) {
+    u16 d[6];
+    u16 n = 0;
+
+    if (val == 0) {
+        ed_out_char(48);
+        return;
+    }
+    while (val > 0) {
+        d[n] = (val % 10) + 48;
+        val = val / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        ed_out_char(d[n]);
+    }
+}
+
+// Right-aligned 5-character decimal number + trailing space for gutter
+void ed_out_lineno(u16 val) {
+    u16 d[6];
+    u16 n = 0;
+    u16 pad = 0;
+
+    if (val == 0) {
+        d[0] = 48;
+        n = 1;
+    } else {
+        while (val > 0) {
+            d[n] = (val % 10) + 48;
+            val = val / 10;
+            n++;
+        }
+    }
+    if (n < 5) {
+        pad = 5 - n;
+        while (pad != 0) {
+            ed_out_char(32);
+            pad--;
+        }
+    }
+    while (n > 0) {
+        n--;
+        ed_out_char(d[n]);
+    }
+    ed_out_char(32);
+}
+
+void ed_out_goto(u16 row, u16 col) {
+    ed_out_char(27);
+    ed_out_char(91);
+    ed_out_dec(row);
+    ed_out_char(59);
+    ed_out_dec(col);
+    ed_out_char(72);
+}
+
+void ed_out_clr_eol(void) {
+    ed_out_char(27);
+    ed_out_char(91);
+    ed_out_char(75);
+}
+
+void ed_out_clear(void) {
+    ed_out_str("\x1b[2J\x1b[H");
+}
+
+void ed_out_rev(void) {
+    ed_out_str("\x1b[7m");
+}
+
+void ed_out_dim(void) {
+    ed_out_str("\x1b[2m");
+}
+
+void ed_out_norm(void) {
+    ed_out_str("\x1b[0m");
+}
+
+void ed_out_hide(void) {
+    ed_out_str("\x1b[?25l");
+}
+
+void ed_out_show(void) {
+    ed_out_str("\x1b[?25h");
+}
+
+void ed_out_keycap(u16 *key_lbl, u16 *desc) {
+    ed_out_rev();
+    ed_out_str(key_lbl);
+    ed_out_norm();
+    ed_out_str(desc);
+}
+
+// ==============================================================================
+// Status Formatting & Dirty-Line Tracking
+// ==============================================================================
+
+void ed_set_status_count(u16 *prefix, u16 val) {
+    u16 i = 0;
+    u16 ch = 0;
+    u16 d[6];
+    u16 n = 0;
+
+    while (i < 50) {
+        ch = getbyte(prefix, i);
+        if (ch == 0) {
+            break;
+        }
+        setbyte(ed_status_buf, i, ch);
+        i++;
+    }
+    if (val == 0) {
+        setbyte(ed_status_buf, i, 48);
+        i++;
+    } else {
+        while (val > 0) {
+            d[n] = (val % 10) + 48;
+            val = val / 10;
+            n++;
+        }
+        while (n > 0 && i < 62) {
+            n--;
+            setbyte(ed_status_buf, i, d[n]);
+            i++;
+        }
+    }
+    setbyte(ed_status_buf, i, 0);
+    ed_status = ed_status_buf;
+}
+
+u16 ed_gutter_cols(void) {
+    if (ed_show_linenos != 0) {
+        return ED_GUTTER_WIDTH;
+    }
+    return 0;
+}
+
+u16 ed_text_cols(void) {
+    return ED_SCREEN_COLS - ed_gutter_cols();
+}
+
+void ed_reset_dirty_range(void) {
+    ed_dirty_start = ED_DIRTY_NONE;
+    ed_dirty_end = 0;
+}
+
+void ed_mark_dirty_line(u16 line) {
+    if (ed_dirty_line == ED_DIRTY_ALL) {
+        return;
+    }
+    if (ed_dirty_line == ED_DIRTY_NONE) {
+        ed_dirty_line = line;
+        ed_dirty_start = line;
+        ed_dirty_end = line;
+        return;
+    }
+    if (line < ed_dirty_start) {
+        ed_dirty_start = line;
+    }
+    if (line > ed_dirty_end) {
+        ed_dirty_end = line;
+    }
+    ed_dirty_line = ed_dirty_start;
+}
+
+void ed_mark_dirty_from(u16 line) {
+    u16 bottom = ed_top_line + ED_VIEW_ROWS;
+
+    if (bottom > 0) {
+        bottom--;
+    }
+    if (ed_dirty_line == ED_DIRTY_ALL) {
+        return;
+    }
+    if (ed_dirty_line == ED_DIRTY_NONE) {
+        ed_dirty_start = line;
+        ed_dirty_end = bottom;
+        ed_dirty_line = ed_dirty_start;
+        return;
+    }
+    if (line < ed_dirty_start) {
+        ed_dirty_start = line;
+    }
+    if (bottom > ed_dirty_end) {
+        ed_dirty_end = bottom;
+    }
+    ed_dirty_line = ed_dirty_start;
+}
+
+// ==============================================================================
+// Buffer & Line Geometry Helpers
+// ==============================================================================
+
+u16 ed_line_start(u16 line) {
+    u16 i = 0;
+    u16 l = 0;
+
+    while (i < ed_buf_len && l < line) {
+        if (getbyte(ed_buf, i) == 10) {
+            l++;
+        }
+        i++;
+    }
+    return i;
+}
+
+u16 ed_line_end_from_start(u16 start) {
+    u16 i = start;
+
+    while (i < ed_buf_len) {
+        if (getbyte(ed_buf, i) == 10) {
+            break;
+        }
+        i++;
+    }
+    return i;
+}
+
+u16 ed_line_end(u16 line) {
+    u16 s = ed_line_start(line);
+    return ed_line_end_from_start(s);
+}
+
+u16 ed_line_count(void) {
+    u16 i = 0;
+    u16 count = 1;
+
+    if (ed_lines_valid != 0) {
+        return ed_cached_lines;
+    }
+    while (i < ed_buf_len) {
+        if (getbyte(ed_buf, i) == 10) {
+            count++;
+        }
+        i++;
+    }
+    ed_cached_lines = count;
+    ed_lines_valid = 1;
+    return count;
+}
+
+u16 ed_cursor_offset(void) {
+    u16 s = ed_line_start(ed_cur_line);
+    u16 e = ed_line_end_from_start(s);
+    u16 len = e - s;
+
+    if (ed_cur_col > len) {
+        ed_cur_col = len;
+    }
+    return s + ed_cur_col;
+}
+
+void ed_clamp_col(void) {
+    u16 s = ed_line_start(ed_cur_line);
+    u16 e = ed_line_end_from_start(s);
+    u16 len = e - s;
+
+    if (ed_cur_col > len) {
+        ed_cur_col = len;
+    }
+}
+
+void ed_set_cursor_from_offset(u16 off) {
+    u16 i = 0;
+    u16 line = 0;
+    u16 col = 0;
+
+    if (off > ed_buf_len) {
+        off = ed_buf_len;
+    }
+    while (i < off) {
+        if (getbyte(ed_buf, i) == 10) {
+            line++;
+            col = 0;
+        } else {
+            col++;
+        }
+        i++;
+    }
+    ed_cur_line = line;
+    ed_cur_col = col;
+}
+
+// ==============================================================================
+// Undo Snapshot & Buffer Mutation
+// ==============================================================================
+
+void ed_snapshot(void) {
+    u16 i = 0;
+    u16 wcount = (ed_buf_len + 1) >> 1;
+
+    while (i < wcount) {
+        ed_undo[i] = ed_buf[i];
+        i++;
+    }
+    ed_undo_len = ed_buf_len;
+    ed_undo_line = ed_cur_line;
+    ed_undo_col = ed_cur_col;
+    ed_undo_avail = 1;
+}
+
+void ed_snapshot_typing(void) {
+    if (ed_undo_group == 0) {
+        ed_snapshot();
+        ed_undo_group = 1;
+    }
+}
+
+void ed_restore(void) {
+    u16 i = 0;
+    u16 wcount = 0;
+
+    if (ed_undo_avail == 0) {
+        ed_status = "Nothing to undo";
+        return;
+    }
+    ed_fast_char = 0;
+    ed_undo_group = 0;
+    wcount = (ed_undo_len + 1) >> 1;
+    while (i < wcount) {
+        ed_buf[i] = ed_undo[i];
+        i++;
+    }
+    ed_buf_len = ed_undo_len;
+    setbyte(ed_buf, ed_buf_len, 0);
+    ed_lines_valid = 0;
+    ed_dirty = 1;
+    ed_cur_line = ed_undo_line;
+    ed_cur_col = ed_undo_col;
+    if (ed_cur_line >= ed_line_count()) {
+        ed_cur_line = ed_line_count() - 1;
+    }
+    ed_clamp_col();
+    ed_dirty_line = ED_DIRTY_ALL;
+    ed_undo_avail = 0;
+    ed_status = "Undone";
+}
+
+void ed_delete_bytes(u16 pos, u16 count) {
+    u16 i = pos;
+
+    if (pos >= ed_buf_len || count == 0) {
+        return;
+    }
+    if ((pos + count) > ed_buf_len) {
+        count = ed_buf_len - pos;
+    }
+    while ((i + count) < ed_buf_len) {
+        setbyte(ed_buf, i, getbyte(ed_buf, i + count));
+        i++;
+    }
+    ed_buf_len = ed_buf_len - count;
+    setbyte(ed_buf, ed_buf_len, 0);
+    ed_lines_valid = 0;
+}
+
+u16 ed_insert_bytes(u16 pos, u16 *src, u16 count) {
+    u16 i = 0;
+
+    if (count == 0) {
+        return 0;
+    }
+    if ((ed_buf_len + count) >= ED_BUF_BYTES) {
+        ed_status = "Buffer full (32K limit)";
+        return 1;
+    }
+    i = ed_buf_len + count;
+    while (i > pos) {
+        i--;
+        if (i >= count) {
+            setbyte(ed_buf, i, getbyte(ed_buf, i - count));
+        }
+    }
+    i = 0;
+    while (i < count) {
+        setbyte(ed_buf, pos + i, getbyte(src, i));
+        i++;
+    }
+    ed_buf_len = ed_buf_len + count;
+    setbyte(ed_buf, ed_buf_len, 0);
+    ed_lines_valid = 0;
+    return 0;
+}
+
+// ==============================================================================
+// File I/O
+// ==============================================================================
+
+void ed_copy_str(u16 *dst, u16 *src, u16 max_bytes) {
+    u16 i = 0;
+    u16 ch = 0;
+
+    while (i < max_bytes) {
+        ch = getbyte(src, i);
+        setbyte(dst, i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(dst, max_bytes, 0);
+}
+
+void ed_copy_trimmed_arg(void) {
+    u16 s = 0;
+    u16 d = 0;
+    u16 ch = 0;
+
+    while (getbyte(ed_arg, s) == 32 && s < 63) {
+        s++;
+    }
+    while (s < 63 && d < 62) {
+        ch = getbyte(ed_arg, s);
+        if (ch == 0 || ch == 32) {
+            break;
+        }
+        setbyte(ed_filename, d, ch);
+        s++;
+        d++;
+    }
+    setbyte(ed_filename, d, 0);
+}
+
+u16 ed_save(void) {
+    u16 fd = 0;
+    u16 pos = 0;
+    u16 chunk = 0;
+    u16 written = 0;
+    u16 i = 0;
+
+    if (getbyte(ed_filename, 0) == 0) {
+        ed_status = "No file name";
+        return 1;
+    }
+    if (sys_open(ed_filename, O_WRONLY, &fd) != 0) {
+        ed_status = "Error: write open failed";
+        return 1;
+    }
+    while (pos < ed_buf_len) {
+        chunk = ed_buf_len - pos;
+        if (chunk > ED_IO_BYTES) {
+            chunk = ED_IO_BYTES;
+        }
+        i = 0;
+        while (i < chunk) {
+            setbyte(ed_io, i, getbyte(ed_buf, pos + i));
+            i++;
+        }
+        if ((chunk & 1) != 0) {
+            setbyte(ed_io, chunk, 0);
+        }
+        if (sys_write(fd, ed_io, chunk, &written) != 0) {
+            sys_close(fd);
+            ed_status = "Error: write failed";
+            return 1;
+        }
+        if (written == 0) {
+            sys_close(fd);
+            ed_status = "Error: short write";
+            return 1;
+        }
+        pos = pos + written;
+    }
+    sys_close(fd);
+    ed_dirty = 0;
+    ed_truncated = 0;
+    ed_undo_group = 0;
+    ed_status = "Saved";
+    return 0;
+}
+
+u16 ed_load(void) {
+    u16 fd = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 i = 0;
+    u16 ch = 0;
+    u16 rc = 0;
+
+    ed_buf_len = 0;
+    ed_lines_valid = 0;
+    ed_cur_line = 0;
+    ed_cur_col = 0;
+    ed_top_line = 0;
+    ed_left_col = 0;
+    ed_dirty = 0;
+    ed_truncated = 0;
+    ed_undo_avail = 0;
+    ed_undo_group = 0;
+    ed_cut_chain = 0;
+    setbyte(ed_buf, 0, 0);
+
+    if (getbyte(ed_filename, 0) == 0) {
+        ed_status = "New buffer  (Ctrl-T or F1 for Help)";
+        return 0;
+    }
+    if (sys_open(ed_filename, O_RDONLY, &fd) != 0) {
+        ed_status = "New file";
+        return 0;
+    }
+    while (true) {
+        rc = sys_read(fd, ed_io, ED_IO_WORDS, &nwords);
+        if (rc != 0 || nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        i = 0;
+        while (i < nbytes) {
+            ch = getbyte(ed_io, i);
+            if (ch != 13 && ch != 0) {
+                if ((ed_buf_len + 1) < ED_BUF_BYTES) {
+                    setbyte(ed_buf, ed_buf_len, ch);
+                    ed_buf_len++;
+                } else {
+                    ed_truncated = 1;
+                }
+            }
+            i++;
+        }
+        if (ed_truncated != 0) {
+            break;
+        }
+    }
+    sys_close(fd);
+    setbyte(ed_buf, ed_buf_len, 0);
+    ed_lines_valid = 0;
+    if (ed_truncated != 0) {
+        ed_status = "WARNING: Truncated at 32K (Save guard active)";
+    } else {
+        ed_status = "Loaded";
+    }
+    return 0;
+}
+
+// ==============================================================================
+// Screen Rendering
+// ==============================================================================
+
+void ed_ensure_cursor_visible(void) {
+    u16 count = ed_line_count();
+    u16 tcols = ed_text_cols();
+    u16 old_top = ed_top_line;
+    u16 old_left = ed_left_col;
+
+    if (ed_cur_line < ed_top_line) {
+        ed_top_line = ed_cur_line;
+    }
+    if (ed_cur_line >= (ed_top_line + ED_VIEW_ROWS)) {
+        ed_top_line = ed_cur_line - ED_VIEW_ROWS + 1;
+    }
+    if (ed_top_line >= count) {
+        ed_top_line = 0;
+    }
+    if (ed_cur_col < ed_left_col) {
+        ed_left_col = ed_cur_col;
+    }
+    if (ed_cur_col >= (ed_left_col + tcols)) {
+        ed_left_col = ed_cur_col - (tcols - 1);
+    }
+    if (ed_top_line != old_top || ed_left_col != old_left) {
+        ed_fast_char = 0;
+        ed_mark_dirty_from(ed_top_line);
+    }
+}
+
+void ed_draw_header(void) {
+    u16 count = ed_line_count();
+
+    ed_out_goto(ED_HEADER_ROW, 1);
+    ed_out_rev();
+    ed_out_str(" EDIT | ");
+    if (getbyte(ed_filename, 0) == 0) {
+        ed_out_str("[New]");
+    } else {
+        ed_out_str(ed_filename);
+    }
+    if (ed_dirty != 0) {
+        ed_out_str(" [+]");
+    }
+    if (ed_truncated != 0) {
+        ed_out_str(" [TRUNC]");
+    }
+    ed_out_str(" | L");
+    ed_out_dec(ed_cur_line + 1);
+    ed_out_char(47);                   // '/'
+    ed_out_dec(count);
+    ed_out_str(" C");
+    ed_out_dec(ed_cur_col + 1);
+    ed_out_str(" | ");
+    ed_out_dec(ed_buf_len);
+    ed_out_str("/32K");
+    if (ed_search_icase != 0) {
+        ed_out_str(" [i]");
+    }
+    ed_out_char(32);
+    ed_out_clr_eol();
+    ed_out_norm();
+}
+
+void ed_draw_footer(void) {
+    ed_out_goto(ED_HELP_ROW1, 1);
+    ed_out_keycap("^S", " Save ");
+    ed_out_keycap("^O", " Open ");
+    ed_out_keycap("^Q", " Quit ");
+    ed_out_keycap("^F", " Find ");
+    ed_out_keycap("^G", " Next ");
+    ed_out_keycap("^P", " Prev ");
+    ed_out_keycap("^X", " Repl ");
+    ed_out_keycap("^L", " Goto");
+    ed_out_clr_eol();
+
+    ed_out_goto(ED_HELP_ROW2, 1);
+    ed_out_keycap("^W", " SvAs ");
+    ed_out_keycap("^K", " Cut  ");
+    ed_out_keycap("^U", " Past ");
+    ed_out_keycap("^_", " Undo ");
+    ed_out_keycap("^N", " Num  ");
+    ed_out_keycap("^B", " Brk  ");
+    ed_out_keycap("^]", " Case ");
+    ed_out_keycap("^T", " Help");
+    ed_out_clr_eol();
+}
+
+void ed_draw_status(void) {
+    ed_out_goto(ED_STATUS_ROW, 1);
+    ed_out_str(ed_status);
+    ed_out_clr_eol();
+}
+
+void ed_redraw_dirty_rows(void) {
+    u16 row = 0;
+    u16 line = 0;
+    u16 cur_pos = 0;
+    u16 start = 0;
+    u16 end = 0;
+    u16 i = 0;
+    u16 max_chars = ed_text_cols() - 1;
+    u16 count = ed_line_count();
+    u16 is_all = (ed_dirty_line == ED_DIRTY_ALL);
+
+    if (ed_dirty_line == ED_DIRTY_NONE) {
+        return;
+    }
+
+    if (ed_top_line < count) {
+        cur_pos = ed_line_start(ed_top_line);
+    } else {
+        cur_pos = ed_buf_len;
+    }
+
+    while (row < ED_VIEW_ROWS) {
+        line = ed_top_line + row;
+        if (line < count) {
+            end = ed_line_end_from_start(cur_pos);
+        } else {
+            end = cur_pos;
+        }
+
+        if (is_all || (line >= ed_dirty_start && line <= ed_dirty_end)) {
+            ed_out_goto(ED_VIEW_TOP_ROW + row, 1);
+            if (ed_show_linenos != 0) {
+                ed_out_dim();
+                if (line < count) {
+                    ed_out_lineno(line + 1);
+                } else {
+                    ed_out_str("    ~ ");
+                }
+                ed_out_norm();
+            }
+            if (line < count) {
+                if ((cur_pos + ed_left_col) < end) {
+                    start = cur_pos + ed_left_col;
+                } else {
+                    start = end;
+                }
+                i = 0;
+                while (start < end && i < max_chars) {
+                    ed_out_char(getbyte(ed_buf, start));
+                    i++;
+                    start++;
+                }
+            }
+            ed_out_clr_eol();
+        }
+        if (end < ed_buf_len) {
+            cur_pos = end + 1;
+        } else {
+            cur_pos = ed_buf_len;
+        }
+        row++;
+    }
+}
+
+void ed_show_help_screen(void) {
+    ed_out_len = 0;
+    ed_out_hide();
+    ed_out_clear();
+
+    ed_out_goto(1, 1);
+    ed_out_rev();
+    ed_out_str(" EDIT - Built-in Help                                                           ");
+    ed_out_norm();
+
+    ed_out_goto(3, 2);
+    ed_out_str("NAVIGATION & VIEW");
+    ed_out_goto(4, 4);
+    ed_out_str("Arrows, PgUp/PgDn        Move cursor or scroll by page");
+    ed_out_goto(5, 4);
+    ed_out_str("Home / ^A  |  End / ^E   Beginning / end of line");
+    ed_out_goto(6, 4);
+    ed_out_str("^L  |  ^B  |  ^N  |  ^R  Goto line ($=last) | Match bracket | Line# | Redraw");
+
+    ed_out_goto(8, 2);
+    ed_out_str("FILES & SEARCH");
+    ed_out_goto(9, 4);
+    ed_out_str("^O / F3                  Open file (prompts if unsaved)");
+    ed_out_goto(10, 4);
+    ed_out_str("^S / F2  |  ^W           Save (guards 32K trunc) | Save As (overwrite warn)");
+    ed_out_goto(11, 4);
+    ed_out_str("^Q / F4                  Quit (prompts if unsaved)");
+    ed_out_goto(12, 4);
+    ed_out_str("^F / ^G / ^P             Find / Find Next / Find Previous");
+    ed_out_goto(13, 4);
+    ed_out_str("^X  |  ^]                Interactive Find & Replace | Toggle ignore-case [i]");
+
+    ed_out_goto(15, 2);
+    ed_out_str("EDITING");
+    ed_out_goto(16, 4);
+    ed_out_str("Enter / Tab              Auto-indent newline / 4-col spaces");
+    ed_out_goto(17, 4);
+    ed_out_str("Backspace / Del / ^D     Delete character left or right");
+    ed_out_goto(18, 4);
+    ed_out_str("^K / ^U                  Cut line (consecutive ^K appends, 2KB) / Paste");
+    ed_out_goto(19, 4);
+    ed_out_str("^Z / ^_                  Undo last edit, cut block, or typing burst");
+
+    ed_out_goto(22, 2);
+    ed_out_rev();
+    ed_out_str(" Press any key to return to editor ");
+    ed_out_norm();
+
+    ed_out_flush();
+}
+
+void ed_redraw(void) {
+    u16 screen_row = 0;
+    u16 screen_col = 0;
+
+    if (ed_help_mode != 0) {
+        ed_show_help_screen();
+        return;
+    }
+
+    ed_out_len = 0;
+    ed_out_hide();
+
+    ed_clamp_col();
+    ed_ensure_cursor_visible();
+
+    screen_row = ED_VIEW_TOP_ROW + (ed_cur_line - ed_top_line);
+    screen_col = ed_gutter_cols() + (ed_cur_col - ed_left_col) + 1;
+
+    if (ed_dirty_line == ED_DIRTY_ALL) {
+        ed_out_clear();
+        ed_fast_char = 0;
+        ed_draw_header();
+        ed_redraw_dirty_rows();
+        ed_draw_status();
+        ed_draw_footer();
+    } else if (ed_fast_char != 0 && ed_dirty_start == ed_dirty_end && ed_dirty_start == ed_cur_line) {
+        ed_out_goto(ed_fast_row, ed_fast_col);
+        ed_out_char(ed_fast_char);
+        ed_fast_char = 0;
+        ed_draw_header();
+        ed_draw_status();
+    } else {
+        ed_fast_char = 0;
+        ed_draw_header();
+        if (ed_dirty_line != ED_DIRTY_NONE) {
+            ed_redraw_dirty_rows();
+        }
+        ed_draw_status();
+    }
+
+    ed_dirty_line = ED_DIRTY_NONE;
+    ed_reset_dirty_range();
+
+    ed_out_goto(screen_row, screen_col);
+    ed_out_show();
+    ed_out_flush();
+}
+
+// ==============================================================================
+// Interactive Status-Row Prompts
+// ==============================================================================
+
+// Reads a line into dst (up to max_len bytes). Returns 1 on Enter, 0 on Esc.
+// If allow_icase != 0, ^] toggles case-insensitive search while prompting.
+u16 ed_prompt_input(u16 *label, u16 *dst, u16 max_len, u16 prefill, u16 allow_icase) {
+    u16 key = 0;
+    u16 len = 0;
+
+    if (prefill != 0) {
+        while (len < max_len && getbyte(dst, len) != 0) {
+            len++;
+        }
+    } else {
+        setbyte(dst, 0, 0);
+    }
+
+    while (true) {
+        ed_out_len = 0;
+        ed_out_goto(ED_STATUS_ROW, 1);
+        ed_out_rev();
+        ed_out_str(label);
+        if (allow_icase != 0) {
+            if (ed_search_icase != 0) {
+                ed_out_str(" [icase]");
+            } else {
+                ed_out_str(" [exact]");
+            }
+        }
+        ed_out_norm();
+        ed_out_char(32);
+        ed_out_str(dst);
+        ed_out_clr_eol();
+        ed_out_show();
+        ed_out_flush();
+
+        key = term_get_key();
+        if (key == KEY_ESC) {
+            ed_status = "Cancelled";
+            return 0;
+        } else if (key == KEY_ENTER || key == 10) {
+            setbyte(dst, len, 0);
+            return 1;
+        } else if (allow_icase != 0 && key == CTRL_RBRACKET) {
+            if (ed_search_icase == 0) {
+                ed_search_icase = 1;
+            } else {
+                ed_search_icase = 0;
+            }
+        } else if (key == KEY_BACKSPACE || key == 8) {
+            if (len > 0) {
+                len--;
+                setbyte(dst, len, 0);
+            }
+        } else if (key >= 32 && key < 127 && len < max_len) {
+            setbyte(dst, len, key);
+            len++;
+            setbyte(dst, len, 0);
+        }
+    }
+    return 0;
+}
+
+// Returns 1 if user confirms Yes, 0 otherwise.
+u16 ed_confirm_yes_no(u16 *prompt) {
+    u16 key = 0;
+
+    ed_out_len = 0;
+    ed_out_goto(ED_STATUS_ROW, 1);
+    ed_out_rev();
+    ed_out_str(prompt);
+    ed_out_norm();
+    ed_out_clr_eol();
+    ed_out_show();
+    ed_out_flush();
+
+    while (true) {
+        key = term_get_key();
+        if (key == 'y' || key == 'Y') {
+            return 1;
+        } else if (key == 'n' || key == 'N' || key == KEY_ESC) {
+            ed_status = "Cancelled";
+            return 0;
+        }
+    }
+    return 0;
+}
+
+u16 ed_do_save(u16 force_prompt) {
+    u16 key = 0;
+
+    if (force_prompt == 0 && getbyte(ed_filename, 0) == 0) {
+        force_prompt = 1;
+    }
+
+    // Truncated-file save guard
+    if (force_prompt == 0 && ed_truncated != 0) {
+        ed_out_len = 0;
+        ed_out_goto(ED_STATUS_ROW, 1);
+        ed_out_rev();
+        ed_out_str(" File truncated at 32K! (Y)Overwrite / (S)ave As / (Esc)Cancel: ");
+        ed_out_norm();
+        ed_out_clr_eol();
+        ed_out_show();
+        ed_out_flush();
+
+        while (true) {
+            key = term_get_key();
+            if (key == 'y' || key == 'Y') {
+                break;
+            } else if (key == 's' || key == 'S') {
+                force_prompt = 1;
+                break;
+            } else if (key == KEY_ESC || key == 'n' || key == 'N') {
+                ed_status = "Save cancelled (truncated guard)";
+                return 1;
+            }
+        }
+    }
+
+    if (force_prompt != 0) {
+        ed_copy_str(ed_prompt_buf, ed_filename, 62);
+        if (ed_prompt_input("Save as:", ed_prompt_buf, 62, 1, 0) == 0) {
+            return 1;
+        }
+        if (getbyte(ed_prompt_buf, 0) == 0) {
+            ed_status = "Save cancelled (empty name)";
+            return 1;
+        }
+        // Overwrite warning on Save As
+        if (sys_stat(ed_prompt_buf, &ed_stat_ent) == 0) {
+            if (ed_confirm_yes_no(" File exists! Overwrite? (Y)es / (N)o: ") == 0) {
+                return 1;
+            }
+        }
+        ed_copy_str(ed_filename, ed_prompt_buf, 62);
+    }
+    return ed_save();
+}
+
+// Returns 1 if safe to discard/continue, 0 if user cancelled.
+u16 ed_confirm_discard(void) {
+    u16 key = 0;
+
+    if (ed_dirty == 0) {
+        return 1;
+    }
+    ed_out_len = 0;
+    ed_out_goto(ED_STATUS_ROW, 1);
+    ed_out_rev();
+    ed_out_str(" Unsaved changes! Save? (Y)es / (N)o / (Esc)Cancel: ");
+    ed_out_norm();
+    ed_out_clr_eol();
+    ed_out_show();
+    ed_out_flush();
+
+    while (true) {
+        key = term_get_key();
+        if (key == 'y' || key == 'Y') {
+            if (ed_do_save(0) == 0) {
+                return 1;
+            }
+            return 0;
+        } else if (key == 'n' || key == 'N') {
+            return 1;
+        } else if (key == KEY_ESC || key == 'c' || key == 'C') {
+            ed_status = "Cancelled";
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// ==============================================================================
+// Navigation, Goto Line, Matching Bracket & Search/Replace
+// ==============================================================================
+
+void ed_move_left(void) {
+    ed_undo_group = 0;
+    if (ed_cur_col > 0) {
+        ed_cur_col--;
+    } else if (ed_cur_line > 0) {
+        ed_cur_line--;
+        ed_cur_col = ed_line_end(ed_cur_line) - ed_line_start(ed_cur_line);
+    }
+}
+
+void ed_move_right(void) {
+    u16 s = ed_line_start(ed_cur_line);
+    u16 e = ed_line_end_from_start(s);
+
+    ed_undo_group = 0;
+    if (ed_cur_col < (e - s)) {
+        ed_cur_col++;
+    } else if ((ed_cur_line + 1) < ed_line_count()) {
+        ed_cur_line++;
+        ed_cur_col = 0;
+    }
+}
+
+void ed_move_up(void) {
+    ed_undo_group = 0;
+    if (ed_cur_line > 0) {
+        ed_cur_line--;
+    }
+}
+
+void ed_move_down(void) {
+    ed_undo_group = 0;
+    if ((ed_cur_line + 1) < ed_line_count()) {
+        ed_cur_line++;
+    }
+}
+
+void ed_move_pgup(void) {
+    ed_undo_group = 0;
+    if (ed_cur_line >= ED_VIEW_ROWS) {
+        ed_cur_line = ed_cur_line - ED_VIEW_ROWS;
+    } else {
+        ed_cur_line = 0;
+    }
+}
+
+void ed_move_pgdn(void) {
+    u16 count = ed_line_count();
+
+    ed_undo_group = 0;
+    if ((ed_cur_line + ED_VIEW_ROWS) < count) {
+        ed_cur_line = ed_cur_line + ED_VIEW_ROWS;
+    } else if (count > 0) {
+        ed_cur_line = count - 1;
+    }
+}
+
+void ed_move_home(void) {
+    ed_undo_group = 0;
+    ed_cur_col = 0;
+}
+
+void ed_move_end(void) {
+    u16 s = ed_line_start(ed_cur_line);
+    u16 e = ed_line_end_from_start(s);
+
+    ed_undo_group = 0;
+    ed_cur_col = e - s;
+}
+
+void ed_cmd_goto_line(void) {
+    u16 i = 0;
+    u16 ch = 0;
+    u16 val = 0;
+    u16 count = ed_line_count();
+
+    ed_undo_group = 0;
+    if (ed_prompt_input("Goto line ($=last):", ed_prompt_buf, 16, 0, 0) == 0) {
+        return;
+    }
+    ch = getbyte(ed_prompt_buf, 0);
+    if (ch == 0) {
+        ed_status = "Cancelled";
+        return;
+    }
+    if (ch == '$') {
+        ed_cur_line = count - 1;
+        ed_cur_col = 0;
+        ed_status = "Jumped to last line";
+        return;
+    }
+    while (i < 16) {
+        ch = getbyte(ed_prompt_buf, i);
+        if (ch == 0) {
+            break;
+        }
+        if (ch < 48 || ch > 57) {
+            ed_status = "Invalid line number";
+            return;
+        }
+        val = (val * 10) + (ch - 48);
+        i++;
+    }
+    if (val == 0) {
+        val = 1;
+    }
+    if (val > count) {
+        val = count;
+    }
+    ed_cur_line = val - 1;
+    ed_cur_col = 0;
+    ed_status = "Jumped";
+}
+
+void ed_cmd_match_bracket(void) {
+    u16 pos = ed_cursor_offset();
+    u16 ch = 0;
+    u16 open_ch = 0;
+    u16 close_ch = 0;
+    u16 dir = 0;                       // 1 = forward, 0 = backward
+    u16 depth = 1;
+    u16 i = 0;
+    u16 c = 0;
+
+    ed_undo_group = 0;
+    if (pos >= ed_buf_len) {
+        ed_status = "Not on a bracket";
+        return;
+    }
+    ch = getbyte(ed_buf, pos);
+    if (ch == 40) {                    // '('
+        open_ch = 40;
+        close_ch = 41;
+        dir = 1;
+    } else if (ch == 41) {             // ')'
+        open_ch = 40;
+        close_ch = 41;
+        dir = 0;
+    } else if (ch == 91) {             // '['
+        open_ch = 91;
+        close_ch = 93;
+        dir = 1;
+    } else if (ch == 93) {             // ']'
+        open_ch = 91;
+        close_ch = 93;
+        dir = 0;
+    } else if (ch == 123) {            // '{'
+        open_ch = 123;
+        close_ch = 125;
+        dir = 1;
+    } else if (ch == 125) {            // '}'
+        open_ch = 123;
+        close_ch = 125;
+        dir = 0;
+    } else {
+        ed_status = "Not on a bracket";
+        return;
+    }
+
+    if (dir != 0) {
+        i = pos + 1;
+        while (i < ed_buf_len) {
+            c = getbyte(ed_buf, i);
+            if (c == open_ch) {
+                depth++;
+            } else if (c == close_ch) {
+                depth--;
+                if (depth == 0) {
+                    ed_set_cursor_from_offset(i);
+                    ed_status = "Matched bracket";
+                    return;
+                }
+            }
+            i++;
+        }
+    } else {
+        if (pos > 0) {
+            i = pos - 1;
+            while (true) {
+                c = getbyte(ed_buf, i);
+                if (c == close_ch) {
+                    depth++;
+                } else if (c == open_ch) {
+                    depth--;
+                    if (depth == 0) {
+                        ed_set_cursor_from_offset(i);
+                        ed_status = "Matched bracket";
+                        return;
+                    }
+                }
+                if (i == 0) {
+                    break;
+                }
+                i--;
+            }
+        }
+    }
+    ed_status = "Unmatched bracket";
+}
+
+u16 ed_tolower(u16 ch) {
+    if (ch >= 65 && ch <= 90) {
+        return ch + 32;
+    }
+    return ch;
+}
+
+u16 ed_str_len(u16 *s) {
+    u16 n = 0;
+
+    while (n < 62 && getbyte(s, n) != 0) {
+        n++;
+    }
+    return n;
+}
+
+u16 ed_match_at(u16 pos, u16 slen) {
+    u16 j = 0;
+    u16 a = 0;
+    u16 b = 0;
+
+    if ((pos + slen) > ed_buf_len) {
+        return 0;
+    }
+    while (j < slen) {
+        a = getbyte(ed_buf, pos + j);
+        b = getbyte(ed_search, j);
+        if (ed_search_icase != 0) {
+            if (ed_tolower(a) != ed_tolower(b)) {
+                return 0;
+            }
+        } else {
+            if (a != b) {
+                return 0;
+            }
+        }
+        j++;
+    }
+    return 1;
+}
+
+void ed_search_next(void) {
+    u16 slen = ed_str_len(ed_search);
+    u16 pos = ed_cursor_offset();
+    u16 i = 0;
+
+    ed_undo_group = 0;
+    if (slen == 0) {
+        ed_status = "No search pattern";
+        return;
+    }
+    if (ed_buf_len < slen) {
+        ed_status = "Not found";
+        return;
+    }
+
+    i = pos + 1;
+    while ((i + slen) <= ed_buf_len) {
+        if (ed_match_at(i, slen) != 0) {
+            ed_set_cursor_from_offset(i);
+            ed_status = "Found";
+            return;
+        }
+        i++;
+    }
+
+    i = 0;
+    while (i <= pos && (i + slen) <= ed_buf_len) {
+        if (ed_match_at(i, slen) != 0) {
+            ed_set_cursor_from_offset(i);
+            ed_status = "Found (wrapped to top)";
+            return;
+        }
+        i++;
+    }
+    ed_status = "Not found";
+}
+
+void ed_search_prev(void) {
+    u16 slen = ed_str_len(ed_search);
+    u16 pos = ed_cursor_offset();
+    u16 i = 0;
+
+    ed_undo_group = 0;
+    if (slen == 0) {
+        ed_status = "No search pattern";
+        return;
+    }
+    if (ed_buf_len < slen) {
+        ed_status = "Not found";
+        return;
+    }
+
+    if (pos > 0) {
+        i = pos - 1;
+        while (true) {
+            if (ed_match_at(i, slen) != 0) {
+                ed_set_cursor_from_offset(i);
+                ed_status = "Found";
+                return;
+            }
+            if (i == 0) {
+                break;
+            }
+            i--;
+        }
+    }
+
+    i = ed_buf_len - slen;
+    while (true) {
+        if (ed_match_at(i, slen) != 0) {
+            ed_set_cursor_from_offset(i);
+            ed_status = "Found (wrapped to bottom)";
+            return;
+        }
+        if (i <= pos) {
+            break;
+        }
+        i--;
+    }
+    ed_status = "Not found";
+}
+
+void ed_cmd_find(void) {
+    ed_undo_group = 0;
+    if (ed_prompt_input("Find (^] case):", ed_search, 62, 1, 1) == 0) {
+        return;
+    }
+    ed_search_next();
+}
+
+void ed_cmd_replace(void) {
+    u16 slen = 0;
+    u16 rlen = 0;
+    u16 pos = 0;
+    u16 i = 0;
+    u16 found = 0;
+    u16 replaced = 0;
+    u16 rep_all = 0;
+    u16 snap_taken = 0;
+    u16 do_rep = 0;
+    u16 key = 0;
+
+    ed_undo_group = 0;
+    if (ed_prompt_input("Replace find (^] case):", ed_search, 62, 1, 1) == 0) {
+        return;
+    }
+    slen = ed_str_len(ed_search);
+    if (slen == 0) {
+        ed_status = "Empty search pattern";
+        return;
+    }
+    if (ed_prompt_input("Replace with:", ed_replace, 62, 1, 0) == 0) {
+        return;
+    }
+    rlen = ed_str_len(ed_replace);
+    pos = ed_cursor_offset();
+
+    while ((pos + slen) <= ed_buf_len) {
+        found = 0;
+        i = pos;
+        while ((i + slen) <= ed_buf_len) {
+            if (ed_match_at(i, slen) != 0) {
+                found = 1;
+                break;
+            }
+            i++;
+        }
+        if (found == 0) {
+            break;
+        }
+
+        ed_set_cursor_from_offset(i);
+        do_rep = 0;
+
+        if (rep_all != 0) {
+            do_rep = 1;
+        } else {
+            ed_status = "";
+            ed_redraw();
+            ed_out_len = 0;
+            ed_out_goto(ED_STATUS_ROW, 1);
+            ed_out_rev();
+            ed_out_str(" Replace? (Y)es / (N)o / (A)ll / (Esc)Stop ");
+            ed_out_norm();
+            ed_out_clr_eol();
+            ed_out_goto(ED_VIEW_TOP_ROW + (ed_cur_line - ed_top_line),
+                        ed_gutter_cols() + (ed_cur_col - ed_left_col) + 1);
+            ed_out_show();
+            ed_out_flush();
+
+            while (true) {
+                key = term_get_key();
+                if (key == 'y' || key == 'Y') {
+                    do_rep = 1;
+                    break;
+                } else if (key == 'n' || key == 'N') {
+                    do_rep = 0;
+                    break;
+                } else if (key == 'a' || key == 'A') {
+                    rep_all = 1;
+                    do_rep = 1;
+                    break;
+                } else if (key == KEY_ESC || key == 'q' || key == 'Q') {
+                    if (replaced == 0) {
+                        ed_status = "Replace stopped";
+                    } else {
+                        ed_set_status_count("Replaced: ", replaced);
+                    }
+                    return;
+                }
+            }
+        }
+
+        if (do_rep != 0) {
+            if (((ed_buf_len - slen) + rlen) >= ED_BUF_BYTES) {
+                ed_status = "Buffer full (32K limit)";
+                return;
+            }
+            if (snap_taken == 0) {
+                ed_snapshot();
+                snap_taken = 1;
+            }
+            ed_fast_char = 0;
+            ed_delete_bytes(i, slen);
+            if (rlen > 0) {
+                ed_insert_bytes(i, ed_replace, rlen);
+            }
+            ed_dirty = 1;
+            replaced++;
+            ed_mark_dirty_line(ed_cur_line);
+            pos = i + rlen;
+            ed_set_cursor_from_offset(pos);
+        } else {
+            pos = i + 1;
+        }
+    }
+
+    if (replaced == 0) {
+        ed_status = "No matches replaced";
+    } else {
+        ed_set_status_count("Replaced: ", replaced);
+    }
+}
+
+void ed_cmd_toggle_icase(void) {
+    ed_undo_group = 0;
+    if (ed_search_icase == 0) {
+        ed_search_icase = 1;
+        ed_status = "Search: case-insensitive [i]";
+    } else {
+        ed_search_icase = 0;
+        ed_status = "Search: case-sensitive";
+    }
+}
+
+void ed_cmd_toggle_linenos(void) {
+    ed_undo_group = 0;
+    if (ed_show_linenos == 0) {
+        ed_show_linenos = 1;
+        ed_status = "Line numbers ON";
+    } else {
+        ed_show_linenos = 0;
+        ed_status = "Line numbers OFF";
+    }
+    ed_dirty_line = ED_DIRTY_ALL;
+}
+
+// ==============================================================================
+// Editing Operations
+// ==============================================================================
+
+void ed_insert_char(u16 ch) {
+    u16 pos = ed_cursor_offset();
+    u16 line_end = ed_line_end(ed_cur_line);
+    u16 at_eol = (pos == line_end);
+    u16 one[1];
+
+    ed_snapshot_typing();
+    setbyte(one, 0, ch);
+    if (ed_insert_bytes(pos, one, 1) != 0) {
+        return;
+    }
+    ed_cur_col++;
+    ed_dirty = 1;
+    ed_status = "";
+    ed_mark_dirty_line(ed_cur_line);
+
+    if (at_eol && (ed_cur_col - ed_left_col) < ed_text_cols() &&
+        ed_cur_line >= ed_top_line && ed_cur_line < (ed_top_line + ED_VIEW_ROWS)) {
+        ed_fast_char = ch;
+        ed_fast_row = ED_VIEW_TOP_ROW + (ed_cur_line - ed_top_line);
+        ed_fast_col = ed_gutter_cols() + (ed_cur_col - 1) - ed_left_col + 1;
+    } else {
+        ed_fast_char = 0;
+    }
+}
+
+void ed_insert_tab(void) {
+    u16 spaces = 4 - (ed_cur_col & 3);
+    u16 pos = ed_cursor_offset();
+    u16 sp[2];
+
+    ed_fast_char = 0;
+    ed_snapshot_typing();
+    setbyte(sp, 0, 32);
+    setbyte(sp, 1, 32);
+    setbyte(sp, 2, 32);
+    setbyte(sp, 3, 32);
+    if (ed_insert_bytes(pos, sp, spaces) != 0) {
+        return;
+    }
+    ed_cur_col = ed_cur_col + spaces;
+    ed_dirty = 1;
+    ed_status = "";
+    ed_mark_dirty_line(ed_cur_line);
+}
+
+// Auto-indent on Enter: copies leading spaces of current line up to cursor
+void ed_insert_newline(void) {
+    u16 line_start = ed_line_start(ed_cur_line);
+    u16 pos = ed_cursor_offset();
+    u16 line = ed_cur_line;
+    u16 indent = 0;
+    u16 i = 0;
+    u16 ind_buf[33];                   // '\n' + up to 64 leading spaces
+
+    while ((line_start + indent) < pos && indent < 64) {
+        if (getbyte(ed_buf, line_start + indent) != 32) {
+            break;
+        }
+        indent++;
+    }
+
+    ed_fast_char = 0;
+    ed_snapshot();
+    ed_undo_group = 0;
+
+    setbyte(ind_buf, 0, 10);
+    i = 0;
+    while (i < indent) {
+        setbyte(ind_buf, i + 1, 32);
+        i++;
+    }
+
+    if (ed_insert_bytes(pos, ind_buf, indent + 1) != 0) {
+        return;
+    }
+    ed_cur_line++;
+    ed_cur_col = indent;
+    ed_dirty = 1;
+    ed_status = "";
+    ed_mark_dirty_from(line);
+}
+
+void ed_backspace(void) {
+    u16 pos = ed_cursor_offset();
+    u16 deleted_ch = 0;
+
+    ed_fast_char = 0;
+    if (pos == 0) {
+        return;
+    }
+    deleted_ch = getbyte(ed_buf, pos - 1);
+    if (deleted_ch == 10) {
+        ed_snapshot();
+        ed_undo_group = 0;
+    } else {
+        ed_snapshot_typing();
+    }
+    ed_delete_bytes(pos - 1, 1);
+    ed_dirty = 1;
+    ed_status = "";
+    ed_set_cursor_from_offset(pos - 1);
+    if (deleted_ch == 10) {
+        ed_mark_dirty_from(ed_cur_line);
+    } else {
+        ed_mark_dirty_line(ed_cur_line);
+    }
+}
+
+void ed_delete_forward(void) {
+    u16 pos = ed_cursor_offset();
+    u16 deleted_ch = 0;
+
+    ed_fast_char = 0;
+    if (pos >= ed_buf_len) {
+        return;
+    }
+    deleted_ch = getbyte(ed_buf, pos);
+    if (deleted_ch == 10) {
+        ed_snapshot();
+        ed_undo_group = 0;
+    } else {
+        ed_snapshot_typing();
+    }
+    ed_delete_bytes(pos, 1);
+    ed_dirty = 1;
+    ed_status = "";
+    if (deleted_ch == 10) {
+        ed_mark_dirty_from(ed_cur_line);
+    } else {
+        ed_mark_dirty_line(ed_cur_line);
+    }
+}
+
+// Nano-style consecutive ^K: appends to ed_yank while ed_cut_chain == 1
+void ed_cut_line(void) {
+    u16 start = ed_line_start(ed_cur_line);
+    u16 end = ed_line_end_from_start(start);
+    u16 count = end - start;
+    u16 top_dirty = ed_cur_line;
+    u16 i = 0;
+    u16 truncated_yank = 0;
+
+    if (count == 0 && end >= ed_buf_len) {
+        return;
+    }
+
+    ed_fast_char = 0;
+    ed_undo_group = 0;
+    if (ed_cut_chain == 0) {
+        ed_snapshot();
+        ed_yank_len = 0;
+        ed_cut_chain = 1;
+    }
+
+    // Append line + '\n' to yank buffer
+    while (i < count) {
+        if (ed_yank_len < ED_YANK_BYTES) {
+            setbyte(ed_yank, ed_yank_len, getbyte(ed_buf, start + i));
+            ed_yank_len++;
+        } else {
+            truncated_yank = 1;
+        }
+        i++;
+    }
+    if (ed_yank_len < ED_YANK_BYTES) {
+        setbyte(ed_yank, ed_yank_len, 10);
+        ed_yank_len++;
+    } else {
+        truncated_yank = 1;
+    }
+
+    if (end < ed_buf_len) {
+        count++;                       // Include trailing '\n'
+    }
+    if (count > 0) {
+        ed_delete_bytes(start, count);
+        ed_dirty = 1;
+    }
+    if (ed_cur_line >= ed_line_count() && ed_cur_line > 0) {
+        ed_cur_line--;
+    }
+    ed_cur_col = 0;
+    ed_mark_dirty_from(top_dirty);
+    if (truncated_yank != 0) {
+        ed_status = "Cut (yank buffer 2K full)";
+    } else {
+        ed_status = "Line cut (^K again to append, ^U to paste)";
+    }
+}
+
+void ed_paste_line(void) {
+    u16 start = ed_line_start(ed_cur_line);
+    u16 one[1];
+
+    if (ed_yank_len == 0) {
+        ed_status = "Paste buffer empty";
+        return;
+    }
+    ed_fast_char = 0;
+    ed_snapshot();
+    ed_undo_group = 0;
+
+    if (ed_insert_bytes(start, ed_yank, ed_yank_len) != 0) {
+        return;
+    }
+    // Ensure pasted block ends with newline if yank filled up mid-line
+    if (getbyte(ed_yank, ed_yank_len - 1) != 10) {
+        setbyte(one, 0, 10);
+        ed_insert_bytes(start + ed_yank_len, one, 1);
+    }
+    ed_cur_col = 0;
+    ed_dirty = 1;
+    ed_mark_dirty_from(ed_cur_line);
+    ed_status = "Pasted";
+}
+
+// ==============================================================================
+// File Open / Quit Commands
+// ==============================================================================
+
+void ed_cmd_open(void) {
+    ed_undo_group = 0;
+    if (ed_confirm_discard() == 0) {
+        return;
+    }
+    if (ed_prompt_input("Open file:", ed_prompt_buf, 62, 0, 0) == 0) {
+        return;
+    }
+    if (getbyte(ed_prompt_buf, 0) == 0) {
+        ed_status = "Open cancelled";
+        return;
+    }
+    ed_copy_str(ed_filename, ed_prompt_buf, 62);
+    ed_load();
+    ed_dirty_line = ED_DIRTY_ALL;
+}
+
+void ed_cmd_quit(void) {
+    if (ed_confirm_discard() == 0) {
+        return;
+    }
+    term_reset();
+    term_clear();
+    term_cursor_show();
+    sys_exit(0);
+}
+
+// ==============================================================================
+// Key Dispatcher & Main Entry Point
+// ==============================================================================
+
+void ed_handle_key(u16 key) {
+    if (ed_help_mode != 0) {
+        ed_help_mode = 0;
+        ed_dirty_line = ED_DIRTY_ALL;
+        ed_status = "";
+        return;
+    }
+
+    // Any key other than ^K ends a consecutive-cut chain
+    if (key != CTRL_K) {
+        ed_cut_chain = 0;
+    }
+
+    if (key == KEY_UP) {
+        ed_move_up();
+    } else if (key == KEY_DOWN) {
+        ed_move_down();
+    } else if (key == KEY_LEFT) {
+        ed_move_left();
+    } else if (key == KEY_RIGHT) {
+        ed_move_right();
+    } else if (key == KEY_PGUP) {
+        ed_move_pgup();
+    } else if (key == KEY_PGDN) {
+        ed_move_pgdn();
+    } else if (key == KEY_HOME || key == CTRL_A) {
+        ed_move_home();
+    } else if (key == KEY_END || key == CTRL_E) {
+        ed_move_end();
+    } else if (key == KEY_BACKSPACE || key == 8) {
+        ed_backspace();
+    } else if (key == KEY_DELETE || key == CTRL_D) {
+        ed_delete_forward();
+    } else if (key == KEY_ENTER || key == 10) {
+        ed_insert_newline();
+    } else if (key == KEY_TAB) {
+        ed_insert_tab();
+    } else if (key == CTRL_S || key == KEY_F2) {
+        ed_do_save(0);
+    } else if (key == CTRL_W) {
+        ed_do_save(1);
+    } else if (key == CTRL_O || key == KEY_F3) {
+        ed_cmd_open();
+    } else if (key == CTRL_Q || key == KEY_F4) {
+        ed_cmd_quit();
+    } else if (key == CTRL_L) {
+        ed_cmd_goto_line();
+    } else if (key == CTRL_F) {
+        ed_cmd_find();
+    } else if (key == CTRL_G) {
+        ed_search_next();
+    } else if (key == CTRL_P) {
+        ed_search_prev();
+    } else if (key == CTRL_X) {
+        ed_cmd_replace();
+    } else if (key == CTRL_K) {
+        ed_cut_line();
+    } else if (key == CTRL_U) {
+        ed_paste_line();
+    } else if (key == CTRL_Z || key == CTRL_UNDERSCORE) {
+        ed_restore();
+    } else if (key == CTRL_N) {
+        ed_cmd_toggle_linenos();
+    } else if (key == CTRL_B) {
+        ed_cmd_match_bracket();
+    } else if (key == CTRL_RBRACKET) {
+        ed_cmd_toggle_icase();
+    } else if (key == CTRL_R) {
+        ed_dirty_line = ED_DIRTY_ALL;
+        ed_status = "Redrawn";
+    } else if (key == CTRL_T || key == KEY_F1) {
+        ed_help_mode = 1;
+    } else if (key >= 32 && key < 127) {
+        ed_insert_char(key);
+    }
+}
+
+void main(void) {
+    u16 key = 0;
+
+    setbyte(ed_filename, 0, 0);
+    setbyte(ed_search, 0, 0);
+    setbyte(ed_replace, 0, 0);
+    setbyte(ed_arg, 0, 0);
+
+    sys_getargs(ed_arg, 32);
+    if (sys_arg_is_help(ed_arg) != 0) {
+        sys_puts("Usage: edit [file]\r\n");
+        sys_puts("  Modeless full-screen ANSI text editor (nano-style).\r\n");
+        sys_puts("  ^S/F2 Save  ^O/F3 Open  ^Q/F4 Quit  ^W SaveAs  ^L Goto  ^T/F1 Help\r\n");
+        sys_puts("  ^F/^G/^P Find  ^X Replace  ^] Case  ^K/^U Cut/Paste  ^Z/^_ Undo  ^N Num  ^B Brk\r\n");
+        sys_exit(0);
+    }
+
+    ed_copy_trimmed_arg();
+    ed_load();
+    ed_dirty_line = ED_DIRTY_ALL;
+    ed_redraw();
+
+    while (true) {
+        key = term_poll_key();
+        if (key != KEY_NONE) {
+            ed_handle_key(key);
+            ed_redraw();
+        }
+    }
+}

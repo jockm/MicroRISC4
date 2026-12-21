@@ -1561,6 +1561,11 @@ generate-asic-node256: setup | $(ASIC_NODE256_BLD)
 		--mem-latency 2 \
 		--clk-mhz 2500 \
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
+		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
+		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
+		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
+		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
+		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",) \
 		$(if $(filter 1,$(ASIC_NODE256_TORUS)),--torus,) \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_NODE256_TOP)"
@@ -1618,7 +1623,7 @@ asap7-node256-tile-flow: generate-asic-node256
 	          "$(ASIC_BLD)/orfs/objects/asap7/mr4_node256_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/reports/asap7/mr4_node256_tile_asap7/base" \
 	          "$(ASIC_BLD)/orfs/results/asap7/mr4_node256_tile_asap7/base"
-	$(call run_orfs,/work/mr4/asic/mr4_node256_tile_asap7/config.mk,asap7,finish generate_abstract,,--clean-stale-docker)
+	$(call run_orfs,/work/mr4/asic/mr4_node256_tile_asap7/config.mk,asap7,finish generate_abstract,$(ASIC_SRAM_DIV),--clean-stale-docker)
 	@$(DOT_CLEAN_CMD)
 
 HELP_TEXT += $(NL)  make asap7-supertile16-flow   - Harden Level-1 7nm ASAP7 4x4 mr4_supertile_4x4 via ORFS Docker

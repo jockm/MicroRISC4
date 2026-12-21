@@ -16,10 +16,24 @@ export PLATFORM        = asap7
 
 export VERILOG_FILES   = $(MR4_REPO_ROOT)/build/asic_node256_asap7/mr4_mesh_tile_256.sv
 export SDC_FILE        = $(MR4_REPO_ROOT)/asic/mr4_fakeram/constraint.sdc
+export SRAM_DIV       ?= 1
+
+# Phase 5 Q.4: Clean multi-Vt selector (space-free for Windows Git Bash)
+ASAP7_VT_MODE ?= rvt
+ifeq ($(ASAP7_VT_MODE),mixed)
+  export ASAP7_USE_VT := RVT LVT SLVT
+else ifeq ($(ASAP7_VT_MODE),slvt)
+  export ASAP7_USE_VT := SLVT
+else ifeq ($(ASAP7_VT_MODE),lvt)
+  export ASAP7_USE_VT := LVT
+else
+  export ASAP7_USE_VT := RVT
+endif
 
 export SYNTH_MEMORY_MAX_BITS  ?= 4096
 export ABSTRACT_SOURCE        ?= 5_route
 export PLACE_DENSITY_LB_ADDON ?= 0.15
+export TNS_END_PERCENT        ?= 100
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
 # 400 ps = 2.50 GHz target on 7 nm ASAP7

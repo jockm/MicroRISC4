@@ -28,8 +28,21 @@ export ADDITIONAL_LEFS += $(MR4_ST_LEF)
 export ADDITIONAL_LIBS += $(MR4_ST_LIB)
 export ADDITIONAL_GDS  += $(MR4_ST_GDS)
 
+# Phase 5 Q.4: Clean multi-Vt selector (space-free for Windows Git Bash)
+ASAP7_VT_MODE ?= rvt
+ifeq ($(ASAP7_VT_MODE),mixed)
+  export ASAP7_USE_VT := RVT LVT SLVT
+else ifeq ($(ASAP7_VT_MODE),slvt)
+  export ASAP7_USE_VT := SLVT
+else ifeq ($(ASAP7_VT_MODE),lvt)
+  export ASAP7_USE_VT := LVT
+else
+  export ASAP7_USE_VT := RVT
+endif
+
 export CLOCK_PERIOD           ?= 500
 export PLACE_DENSITY_LB_ADDON ?= 0.15
+export TNS_END_PERCENT        ?= 100
 export MACRO_PLACE_HALO       ?= 4 4
 export MACRO_PLACE_CHANNEL    ?= 16 16
 export GDS_ALLOW_EMPTY        ?= fakeram.*

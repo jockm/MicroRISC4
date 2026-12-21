@@ -7,6 +7,18 @@ import subprocess
 import sys
 
 
+def to_container_path(path, container_root="/work/mr4"):
+    norm = path.replace("\\", "/")
+    marker = f"{container_root}/"
+    if marker in norm:
+        return container_root + "/" + norm.split(marker, 1)[1]
+    if norm.startswith(container_root):
+        return norm
+    if os.path.isabs(path) or (len(norm) >= 2 and norm[1] == ":"):
+        return norm
+    return f"{container_root}/{norm.lstrip('./')}"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run OpenROAD-flow-scripts (Docker or native)")
     parser.add_argument("--design-config", required=True)
@@ -24,9 +36,11 @@ def main():
     os.makedirs(args.work_home, exist_ok=True)
     cwd = os.getcwd()
 
+    docker_design_config = to_container_path(args.design_config)
+    docker_work_home = to_container_path(args.work_home)
     make_vars = [
-        f"DESIGN_CONFIG={args.design_config}",
-        f"WORK_HOME={args.work_home}",
+        f"DESIGN_CONFIG={docker_design_config}",
+        f"WORK_HOME={docker_work_home}",
         f"PLATFORM={args.platform}",
     ]
     if args.sram_div:

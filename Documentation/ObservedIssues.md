@@ -106,24 +106,7 @@ Ethernet, max cores, etc
 ### Mr4OS
 
 #### Non Modal Full Screen Editor
-The `vi` like editor `xi` is not everyone's cup of tea.  One day someone will write a proper gui editor using the ThinServer UI engine (perhaps a bit like xedit?), but until that time we need a more user friendly full screen editor.  Perhaps something `nano` like.  I *do not* mean we should try and clone the `nano editor` directly, but that we should use it as a model in the following ways:
-
-- Minimalist presentation
-- Includes it's own help
-- The commands are always visible on screen
-- Easy to jump to a specific line
-- Harder to make mistakes
-
-Like everything else we can assume an ansi terminal in terms of cursor and screen control, but also movement keys (up, down, left, right, page up, page down, etc).  Ideally it will allow editing of files that are at least 32K characters long.  A minimal command set would be:
-
-- Document navigation (as discussed)
-- Open file (ctrl-o)
-- Save file (ctrl-s)
-- Quit (ctrl-q)
-- Goto Line (ctrl-l)
-- Find (ctrl-f) with find next being ctrl-g and find prev being ctrl-shift-G
-
-But feel free to suggest more you think you can reasonable implement
+See the edit app in ParticleMan
 
 #### Possible Resident Compiler/Assembler Refactors
 Right now the built in `ASM.PRG` and `ACT4C.PRG` are single files that do everything.  However this carries some limits with it.  We should investigate if it might make sense to break these programs into multiple sub programs (`ASM_1.PRG`, `ASM_2.PRG`, etc; or `ACT4C_1.PRG`, `ACT4C_2.PRG`, etc) that have a master or shell program (`ASM.PRG`, `ACT4C.PRG`) that triggers each sub program (either writing temp files or using `spawn` and streaming the data between them).

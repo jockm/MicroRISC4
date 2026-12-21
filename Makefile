@@ -248,7 +248,7 @@ ASIC_NODE256_TOP       ?= mr4_node256_top
 ASIC_NODE256_TORUS     ?= 0
 
 define run_orfs
-	@$(PYTHON) $(TOOLS_DIR)/run_orfs.py \
+	@MSYS_NO_PATHCONV=1 $(PYTHON) $(TOOLS_DIR)/run_orfs.py \
 		--design-config "$(1)" \
 		--work-home "$(ASIC_BLD)/orfs" \
 		--platform "$(2)" \

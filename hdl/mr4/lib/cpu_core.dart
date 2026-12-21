@@ -1770,22 +1770,6 @@ class CpuCore extends Module {
         idIsCtrlFlow |
         (useBtb ? idInstPredTaken : Const(0));
 
-    // Register Usage Flags for Exact Load-Use & WAW Interlock
-    final idUsesR = (~idIllegalSlot1) &
-        (idIsPoke |
-            idIsPush |
-            idIsAdd |
-            idIsSub |
-            idIsOr |
-            idIsXor |
-            idIsAnd |
-            idIsJmpZ |
-            idIsJmpM);
-    final idUsesL = (~idIllegalSlot1) &
-        (~idIsLdImm4) &
-        (~idIsEret) &
-        (~idIsNop);
-
     // Balanced binary-tree OR for idNormalWbEn (4 OR levels instead of 14 serial!)
     final idWbGrp0 =
         (idIsLdReg & (~idIsEret) & (~idIsNop)) | idIsLdImm4 | idIsPop | idIsPush;
@@ -1803,13 +1787,48 @@ class CpuCore extends Module {
       Const(0, width: 2),
       mux(idWbUseRl, idRl, idRr),
     );
-    // Pre-decoded 4-bit one-hot register usage mask for 1-PFUMX loadHazard in EX
-    final idRegMask = [
-      for (var k = 3; k >= 0; k--)
-        (idUsesR & idRr.eq(Const(k, width: 2))) |
-            (idUsesL & idRl.eq(Const(k, width: 2))) |
-            (idWbEn & idWbIdx.eq(Const(k, width: 2))),
-    ].swizzle();
+    // Pre-decoded 4-bit one-hot register usage mask for 1-PFUMX loadHazard in EX.
+    // Computed directly per slot from `idWordQ` so late `idSlotQ` traverses strictly
+    // ONE 2:1 mux instead of `idByte -> opcode decode -> idNormalWbEn -> idWbIdx`.
+    Logic buildSlotRegMask(Logic byte, {required bool isSlot1}) {
+      final op = byte.slice(7, 4);
+      final rr = byte.slice(3, 2);
+      final rl = byte.slice(1, 0);
+      final isLdReg = op.eq(Const(MicroRISC4Constants.opLdReg, width: 4));
+      final isLdImm4 = op.eq(Const(MicroRISC4Constants.opLdImm4, width: 4));
+      final isSpecial =
+          op.eq(Const(MicroRISC4Constants.opJmpSpecial, width: 4));
+      final rrEqRl = rr.eq(rl);
+      final isNopOrEret = isLdReg & rrEqRl;
+      final isIllegalSlot1 =
+          isSlot1 ? (isSpecial & (rr[1] | rr[0])) : Const(0, width: 1);
+      final touchRr = (isLdReg & (~rrEqRl)) |
+          op.eq(Const(MicroRISC4Constants.opLdPoke, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opLdPredec, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opAdd, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opSub, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opOr, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opXor, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opAnd, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opJmpZ, width: 4)) |
+          op.eq(Const(MicroRISC4Constants.opJmpM, width: 4));
+      final touchRl = (~isLdImm4) & (~isNopOrEret) & (~isIllegalSlot1);
+      // Force R0 on LD_IMM4, LINK (sub=1), TRAP (sub=3), and slot-1 illegal trap.
+      final forceR0 =
+          isLdImm4 | (isSpecial & (isSlot1 ? (rr[1] | rr[0]) : rr[0]));
+      return [
+        for (var k = 3; k >= 0; k--)
+          (touchRr & rr.eq(Const(k, width: 2))) |
+              (touchRl & rl.eq(Const(k, width: 2))) |
+              (k == 0 ? forceR0 : Const(0, width: 1)),
+      ].swizzle();
+    }
+
+    final idRegMask = mux(
+      idSlotQ,
+      buildSlotRegMask(idWordQ.slice(15, 8), isSlot1: true),
+      buildSlotRegMask(idWordQ.slice(7, 0), isSlot1: false),
+    );
 
     // Stage 4 (RF/FWD) operand sources: pure FFs (rf*Q) in 7-stage mode, or ID wires in 4/5-stage!
     final rfRrSrc = use7Stage ? rfRrQ! : idRr;

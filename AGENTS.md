@@ -1,6 +1,11 @@
 # Project Rules & Commands
 
 - **Working Directory:** Always run commands from the repo root (`MicroRISC4`).
+- **Task Tracking (Token Hygiene):**
+  - Read ONLY `Documentation/ACTIVE.md` for current task state and scope.
+  - Never read `Documentation/ROADMAP.md` or `Documentation/Archived/*` unless explicitly instructed.
+  - Keep `Documentation/ACTIVE.md` under ~80 lines and scoped to one active step.
+  - On step completion, append a 2-3 line summary (step ID, commit hash, key result/metric) to `Documentation/Archived/Roadmap_Phase<N>_Log.md`; never paste raw terminal logs or full reports.
 - **Build & Test Priority:**
   1. Use root **`Makefile`** targets first (overrides go in git-ignored `local.mk`, copied from `local.mk.example`).
   2. Use **`./mbuild`** for standalone `.a4`/`.asm` builds instead of calling `tools/act4c.py`, `tools/mr4asm.py`, or `tools/mr4sim.py` directly.

@@ -74,9 +74,10 @@ else
   export ADDITIONAL_LEFS += $(FAKERAM45_LEF)
   export ADDITIONAL_LIBS += $(FAKERAM45_LIB)
 
-  # Tightened die: 2x fakeram45_1024x32 (152.19 x 107.80 um each = 32.8k um^2)
-  # + ~24.8k um^2 stdcells packed into one contiguous region to cut wire RC
-  # and Timing Repair Buffers (previously 1,733 bufs across 340x280 um core).
-  export DIE_AREA  ?= 0 0 340 230
-  export CORE_AREA ?= 8 8 332 222
+  # Tightened die with explicit side-by-side FakeRAM placement along the top
+  # edge (skips rtl_macro_placer's 44.8 um channel requirement / MPL-0003) and
+  # keeps one contiguous ~328x106 um stdcell region underneath.
+  export DIE_AREA            ?= 0 0 344 240
+  export CORE_AREA           ?= 8 8 336 232
+  export MACRO_PLACEMENT_TCL ?= $(MR4_FAKERAM_DIR)/macro_placement_nangate45.tcl
 endif

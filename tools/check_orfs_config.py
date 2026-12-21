@@ -335,7 +335,13 @@ def validate_config(cfg_path: str) -> Tuple[List[str], List[str], List[str]]:
         else:
             placed_names = [p[0] for p in placements]
             missing = sorted(set(all_bb_names) - set(placed_names))
-            extra = sorted(set(placed_names) - set(all_bb_names))
+            # Allow hierarchical dot-paths (e.g. flattened SRAM macros inside cpu_core)
+            # when the top-level module has no direct blackbox instances.
+            extra = (
+                []
+                if (not all_bb_names and all("." in n for n in placed_names))
+                else sorted(set(placed_names) - set(all_bb_names))
+            )
             if missing:
                 errors.append(f"MACRO_PLACEMENT_TCL missing blackbox instances: {', '.join(missing[:8])}")
             if extra:

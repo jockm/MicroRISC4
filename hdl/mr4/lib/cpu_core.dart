@@ -708,6 +708,8 @@ class CpuCore extends Module {
     final rfOpQ = use7Stage ? Logic(name: 'rf_op_q', width: 4) : null;
     final rfRrQ = use7Stage ? Logic(name: 'rf_rr_q', width: 2) : null;
     final rfRlQ = use7Stage ? Logic(name: 'rf_rl_q', width: 2) : null;
+    final rfRrOhQ = use7Stage ? Logic(name: 'rf_rr_oh_q', width: 4) : null;
+    final rfRlOhQ = use7Stage ? Logic(name: 'rf_rl_oh_q', width: 4) : null;
     final rfImm4Q = use7Stage ? Logic(name: 'rf_imm4_q', width: 4) : null;
     final rfImm8Q = use7Stage ? Logic(name: 'rf_imm8_q', width: 8) : null;
     final rfUseRegLAsAddAQ =
@@ -1837,27 +1839,31 @@ class CpuCore extends Module {
     final rfUseOneAsAddBSrc = use7Stage ? rfUseOneAsAddBQ! : idUseOneAsAddB;
     final rfArithSubSrc = use7Stage ? rfArithSubQ! : idArithSub;
 
-    // Balanced 4:1 Register-File Read Muxes + Pure-FF M->RF & WB->RF Bypass
-    Logic getReg(Logic idx) => mux(
-          idx[1],
-          mux(idx[0], r[3], r[2]),
-          mux(idx[0], r[1], r[0]),
-        );
+    // Flattened one-hot Register-File Read + Pure-FF M->RF & WB->RF Bypass
+    // Removes serial `getReg(4:1) -> WB mux -> M mux -> useOne mux -> sub xor`
+    // and breaks up `rf_rl_q[0]` fanout via pre-decoded one-hot `rfRlOhQ`/`rfRrOhQ`.
+    Logic readRfFlat(Logic idx, Logic? oh) {
+      final eqM = use5Stage ? (mFwdValid & mWbIdxQ!.eq(idx)) : Const(0);
+      final eqWb = (~eqM) & wbFwdValid & wbWbIdxQ.eq(idx);
+      final fromRf = (~eqM) & (~eqWb);
+      final sel0 = fromRf & (oh != null ? oh[0] : ((~idx[1]) & (~idx[0])));
+      final sel1 = fromRf & (oh != null ? oh[1] : ((~idx[1]) & idx[0]));
+      final sel2 = fromRf & (oh != null ? oh[2] : (idx[1] & (~idx[0])));
+      final sel3 = fromRf & (oh != null ? oh[3] : (idx[1] & idx[0]));
+      final rfVal = (mask16(sel0) & r[0]) |
+          (mask16(sel1) & r[1]) |
+          (mask16(sel2) & r[2]) |
+          (mask16(sel3) & r[3]);
+      final wbTerm = mask16(eqWb) & wbDataQ;
+      return use5Stage ? ((mask16(eqM) & mDataQ!) | wbTerm | rfVal) : (wbTerm | rfVal);
+    }
     Logic getShadowReg(Logic idx) => mux(
           idx[1],
           mux(idx[0], shadowR[3], shadowR[2]),
           mux(idx[0], shadowR[1], shadowR[0]),
         );
-    final rfRegRWb =
-        mux(wbFwdValid & wbWbIdxQ.eq(rfRrSrc), wbDataQ, getReg(rfRrSrc));
-    final rfRegLWb =
-        mux(wbFwdValid & wbWbIdxQ.eq(rfRlSrc), wbDataQ, getReg(rfRlSrc));
-    final rfRegR = use5Stage
-        ? mux(mFwdValid & mWbIdxQ!.eq(rfRrSrc), mDataQ!, rfRegRWb)
-        : rfRegRWb;
-    final rfRegL = use5Stage
-        ? mux(mFwdValid & mWbIdxQ!.eq(rfRlSrc), mDataQ!, rfRegLWb)
-        : rfRegLWb;
+    final rfRegR = readRfFlat(rfRrSrc, rfRrOhQ);
+    final rfRegL = readRfFlat(rfRlSrc, rfRlOhQ);
     final rfShadowLWb = config.enableShadowRegs
         ? mux(wbValidQ & wbXchgQ & wbWbIdxQ.eq(rfRlSrc), wbShadowDataQ,
             getShadowReg(rfRlSrc))
@@ -1870,8 +1876,15 @@ class CpuCore extends Module {
     // Pre-selected adder operands & pure-FF forwarding flags latched into RF/EX
     final rfAddA = mux(rfUseRegLAsAddASrc, rfRegL, rfRegR);
     final rfAddAIdx = mux(rfUseRegLAsAddASrc, rfRlSrc, rfRrSrc);
-    final rfAddBRaw = mux(rfUseOneAsAddBSrc, Const(1, width: 16), rfRegL);
-    final rfAddB = mux(rfArithSubSrc, ~rfAddBRaw, rfAddBRaw);
+    // Flat parallel select removes serial `rfUseOneAsAddBSrc` mux before `~`.
+    final rfAddBConstOne = mux(
+      rfArithSubSrc,
+      Const(0xFFFE, width: 16),
+      Const(0x0001, width: 16),
+    );
+    final rfAddB = (mask16((~rfUseOneAsAddBSrc) & (~rfArithSubSrc)) & rfRegL) |
+        (mask16((~rfUseOneAsAddBSrc) & rfArithSubSrc) & (~rfRegL)) |
+        (mask16(rfUseOneAsAddBSrc) & rfAddBConstOne);
     final rfFwdR = nextWbEn & nextWbIdx.eq(rfRrSrc);
     final rfFwdL = nextWbEn & nextWbIdx.eq(rfRlSrc);
     final rfFwdShadowL = nextWbXchg & nextWbIdx.eq(rfRlSrc);
@@ -2204,6 +2217,8 @@ class CpuCore extends Module {
       if (use7Stage) rfOpQ!: Const(0, width: 4),
       if (use7Stage) rfRrQ!: Const(0, width: 2),
       if (use7Stage) rfRlQ!: Const(0, width: 2),
+      if (use7Stage) rfRrOhQ!: Const(0, width: 4),
+      if (use7Stage) rfRlOhQ!: Const(0, width: 4),
       if (use7Stage) rfUseRegLAsAddAQ!: Const(0, width: 1),
       if (use7Stage) rfUseOneAsAddBQ!: Const(0, width: 1),
       if (use7Stage) rfArithSubQ!: Const(0, width: 1),
@@ -2792,6 +2807,12 @@ class CpuCore extends Module {
           rfOpQ! < idOp,
           rfRrQ! < idRr,
           rfRlQ! < idRl,
+          rfRrOhQ! < [
+            for (var k = 3; k >= 0; k--) idRr.eq(Const(k, width: 2)),
+          ].swizzle(),
+          rfRlOhQ! < [
+            for (var k = 3; k >= 0; k--) idRl.eq(Const(k, width: 2)),
+          ].swizzle(),
           rfUseRegLAsAddAQ! < idUseRegLAsAddA,
           rfUseOneAsAddBQ! < idUseOneAsAddB,
           rfArithSubQ! < idArithSub,

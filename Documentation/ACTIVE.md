@@ -3,9 +3,9 @@
 ## Remaining Tasks
 
 ### 1. Q.3a-revisit: Nangate 45 nm >= 2.1 GHz
-- Goal: Re-run `nangate45` with `b031dac` + dual-slot `idRegMask` pre-decode (`cpu_core.dart`) to clear 2.1-2.5 GHz.
-- Latest run (`CLOCK_PERIOD=0.45`, `sramDiv=4`): 1.838 GHz (`wns=-0.09`, `tns=-14.45`, 0 DRC, `sram_clk` MET +0.65 ns); critical path was `id_slot_q -> rf_reg_mask_q[1]` (`0.69 ns` arrival).
-- Next: Fix applied (dual-slot `buildSlotRegMask` + `mux(idSlotQ, ...)` in `hdl/mr4/lib/cpu_core.dart`; `asic-fakeram-check`/`sim` & `orfs-preflight` PASS). Re-run `asic-fakeram-flow` on Docker host to measure new Fmax.
+- Goal: Re-run `nangate45` with `b031dac` + ID/RF flattening (`cpu_core.dart`) to clear 2.1-2.5 GHz.
+- Latest run (`CLOCK_PERIOD=0.45`, `sramDiv=4`): 1.844 GHz (`wns=-0.09`, `tns=-15.98`, 57,709 um^2, 0 DRC, `sram_clk` MET +0.69 ns); `id_slot_q -> rf_reg_mask_q[1]` cleared, new crit path `rf_rl_q[0] -> ex_add_b_q[0]` (`0.71 ns`).
+- Next: Fix applied (`rfRrOhQ`/`rfRlOhQ` + flat one-hot `readRfFlat` & parallel `rfAddB` in `hdl/mr4/lib/cpu_core.dart`; `asic-fakeram-check`/`sim` & pipeline tests PASS). Re-run `asic-fakeram-flow` on Docker host.
 
 ### 2. Q.4: 256-Core ASAP7 7 nm Node Timing Closure
 - Goal: Port Q.1-Q.3 improvements (8-stage, `sramDiv=3`, multi-Vt, `TNS_END_PERCENT=100`) + pipelined inter-supertile hops into `generate_asic_node256.dart` to close at >= 2.5-3.5 GHz.

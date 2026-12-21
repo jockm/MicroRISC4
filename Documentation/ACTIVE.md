@@ -2,10 +2,9 @@
 
 ## Remaining Tasks
 
-### 1. Q.3a-revisit: Nangate 45 nm >= 2.1 GHz
-- Goal: Clear 2.1-2.5 GHz on `nangate45` (`b031dac` + ID/RF/L0-tag/PA-addr wins banked).
-- Latest run (`CLOCK_PERIOD=0.45`, `sramDiv=4`): 1.898 GHz (peak **1.956 GHz**, `wns=-0.08`, `tns=-14.31`, 57,638 um^2, 1,733 repair bufs, 0 DRC); crit paths ping-pong across 5 stages at ~0.51-0.54 ns (physical/floorplan ceiling).
-- Next: Tightened `nangate45` floorplan in `asic/mr4_fakeram/config.mk` (`DIE_AREA=0 0 340 230`, `CORE_AREA=8 8 332 222`, `PLACE_DENSITY_LB_ADDON=0.25`, tighter macro halo/channel; `orfs-preflight` PASS). Re-run `asic-fakeram-flow` to test physical ceiling vs moving to Q.4.
+### 1. Q.3a-revisit: Nangate 45 nm >= 2.1 GHz (Closed at Physical Ceiling)
+- Best run (`CLOCK_PERIOD=0.45`, `sramDiv=4`, `61%` util): **1.956 GHz** (`wns=-0.06`, `tns=-8.67`, 57,460 um^2, 0 DRC, `VDD` 1.18%, `VSS` 0.95%, `sram_clk` MET +0.65 ns).
+- Tight-die test (`344x240`, `79%` util, explicit top-edge macros): 1.858 GHz (`wns=-0.09`, `tns=-13.11`, 57,944 um^2, 0 DRC, route 48s→74s), confirming ~1.96 GHz is the single-Vt Nangate45 physical ceiling. RTL wins carried forward to Q.4.
 
 ### 2. Q.4: 256-Core ASAP7 7 nm Node Timing Closure
 - Goal: Port Q.1-Q.3 improvements (8-stage, `sramDiv=3`, multi-Vt, `TNS_END_PERCENT=100`) + pipelined inter-supertile hops into `generate_asic_node256.dart` to close at >= 2.5-3.5 GHz.

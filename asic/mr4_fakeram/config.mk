@@ -63,9 +63,9 @@ ifeq ($(PLATFORM),asap7)
 else
   # Nangate45 uses nanoseconds: 1.0 ns = 1.0 GHz target
   export CLOCK_PERIOD           ?= 1.0
-  export PLACE_DENSITY_LB_ADDON ?= 0.25
-  export MACRO_PLACE_HALO       ?= 4 4
-  export MACRO_PLACE_CHANNEL    ?= 8 8
+  export PLACE_DENSITY_LB_ADDON ?= 0.15
+  export MACRO_PLACE_HALO       ?= 5 5
+  export MACRO_PLACE_CHANNEL    ?= 15 15
 
   FAKERAM45_LEF := $(abspath $(firstword $(shell find platforms/nangate45 -name "fakeram45_1024x32.lef" 2>/dev/null | sort)))
   FAKERAM45_LIB := $(abspath $(firstword $(shell find platforms/nangate45 -name "fakeram45_1024x32.lib" 2>/dev/null | sort)))
@@ -74,10 +74,8 @@ else
   export ADDITIONAL_LEFS += $(FAKERAM45_LEF)
   export ADDITIONAL_LIBS += $(FAKERAM45_LIB)
 
-  # Tightened die with explicit side-by-side FakeRAM placement along the top
-  # edge (skips rtl_macro_placer's 44.8 um channel requirement / MPL-0003) and
-  # keeps one contiguous ~328x106 um stdcell region underneath.
-  export DIE_AREA            ?= 0 0 344 240
-  export CORE_AREA           ?= 8 8 336 232
-  export MACRO_PLACEMENT_TCL ?= $(MR4_FAKERAM_DIR)/macro_placement_nangate45.tcl
+  # 2x fakeram45_1024x32 (152.19 x 107.80 um each = 32.8k um^2) + ~25k um^2 stdcells
+  # (61% utilization gave peak 1.956 GHz / 48s route; 344x240 @ 79% congested route to 74s / 1.858 GHz).
+  export DIE_AREA  ?= 0 0 360 300
+  export CORE_AREA ?= 10 10 350 290
 endif

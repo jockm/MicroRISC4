@@ -735,6 +735,8 @@ class CpuCore extends Module {
     final rfRlQ = use7Stage ? Logic(name: 'rf_rl_q', width: 2) : null;
     final rfRrOhQ = use7Stage ? Logic(name: 'rf_rr_oh_q', width: 4) : null;
     final rfRlOhQ = use7Stage ? Logic(name: 'rf_rl_oh_q', width: 4) : null;
+    final rfAddAIdxQ = use7Stage ? Logic(name: 'rf_add_a_idx_q', width: 2) : null;
+    final rfAddAOhQ = use7Stage ? Logic(name: 'rf_add_a_oh_q', width: 4) : null;
     final rfImm4Q = use7Stage ? Logic(name: 'rf_imm4_q', width: 4) : null;
     final rfImm8Q = use7Stage ? Logic(name: 'rf_imm8_q', width: 8) : null;
     final rfUseRegLAsAddAQ =
@@ -1899,8 +1901,14 @@ class CpuCore extends Module {
         : rfShadowLWb;
 
     // Pre-selected adder operands & pure-FF forwarding flags latched into RF/EX
-    final rfAddA = mux(rfUseRegLAsAddASrc, rfRegL, rfRegR);
-    final rfAddAIdx = mux(rfUseRegLAsAddASrc, rfRlSrc, rfRrSrc);
+    // In 7/8-stage mode, `rfAddAIdxQ`/`rfAddAOhQ` are registered in ID->RF so
+    // `rfAddA` reads in parallel with `rfRegR`/`rfRegL` (zero post-RF mux!).
+    final rfAddAIdx = use7Stage
+        ? rfAddAIdxQ!
+        : mux(rfUseRegLAsAddASrc, rfRlSrc, rfRrSrc);
+    final rfAddA = use7Stage
+        ? readRfFlat(rfAddAIdxQ!, rfAddAOhQ)
+        : mux(rfUseRegLAsAddASrc, rfRegL, rfRegR);
     // Flat parallel select removes serial `rfUseOneAsAddBSrc` mux before `~`.
     final rfAddBConstOne = mux(
       rfArithSubSrc,
@@ -2247,6 +2255,8 @@ class CpuCore extends Module {
       if (use7Stage) rfRlQ!: Const(0, width: 2),
       if (use7Stage) rfRrOhQ!: Const(0, width: 4),
       if (use7Stage) rfRlOhQ!: Const(0, width: 4),
+      if (use7Stage) rfAddAIdxQ!: Const(0, width: 2),
+      if (use7Stage) rfAddAOhQ!: Const(0, width: 4),
       if (use7Stage) rfUseRegLAsAddAQ!: Const(0, width: 1),
       if (use7Stage) rfUseOneAsAddBQ!: Const(0, width: 1),
       if (use7Stage) rfArithSubQ!: Const(0, width: 1),
@@ -2840,6 +2850,11 @@ class CpuCore extends Module {
           ].swizzle(),
           rfRlOhQ! < [
             for (var k = 3; k >= 0; k--) idRl.eq(Const(k, width: 2)),
+          ].swizzle(),
+          rfAddAIdxQ! < mux(idUseRegLAsAddA, idRl, idRr),
+          rfAddAOhQ! < [
+            for (var k = 3; k >= 0; k--)
+              mux(idUseRegLAsAddA, idRl, idRr).eq(Const(k, width: 2)),
           ].swizzle(),
           rfUseRegLAsAddAQ! < idUseRegLAsAddA,
           rfUseOneAsAddBQ! < idUseOneAsAddB,

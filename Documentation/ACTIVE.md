@@ -4,8 +4,8 @@
 
 ### 1. Q.3a-revisit: Nangate 45 nm >= 2.1 GHz
 - Goal: Re-run `nangate45` with `b031dac` + ID/RF/L0-tag/PA-addr optimizations to clear 2.1-2.5 GHz.
-- Latest run (`CLOCK_PERIOD=0.45`, `sramDiv=4`): **1.956 GHz** (`wns=-0.06`, `tns=-8.67`, 57,460 um^2, 2,425 FFs, 0 DRC, `sram_clk` MET +0.65 ns); crit path `port_a_addr[1] -> l0_bank_q_1[12]` (`0.66 ns`).
-- Next: Fix applied (`KeepConstSyncReg` `ram_pa_addr` mirror isolating `ram.portAAddr` from `cpu_core.port_a_addr` in `hdl/mr4/lib/cpu_core.dart`; `asic-fakeram-check`/`sim` & tests PASS). Re-run `asic-fakeram-flow` on Docker host.
+- Latest run (`CLOCK_PERIOD=0.45`, `sramDiv=4`): 1.931 GHz (peak **1.956 GHz**, `wns=-0.07`, `tns=-9.44`, 57,160 um^2, 68.8 mW, 0 DRC, `sram_clk` MET +0.66 ns); `port_a_addr[1]` cleared, new crit path `rf_rl_q[0] -> ex_add_a_q[3]` (`0.68 ns`).
+- Next: Fix applied (`rfAddAIdxQ`/`rfAddAOhQ` registered in ID->RF + parallel `readRfFlat` for `rfAddA` in `hdl/mr4/lib/cpu_core.dart`; `asic-fakeram-check`/`sim` & tests PASS). Re-run `asic-fakeram-flow` on Docker host.
 
 ### 2. Q.4: 256-Core ASAP7 7 nm Node Timing Closure
 - Goal: Port Q.1-Q.3 improvements (8-stage, `sramDiv=3`, multi-Vt, `TNS_END_PERCENT=100`) + pipelined inter-supertile hops into `generate_asic_node256.dart` to close at >= 2.5-3.5 GHz.

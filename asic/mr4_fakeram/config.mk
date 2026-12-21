@@ -23,7 +23,6 @@ export SDC_FILE        = $(MR4_FAKERAM_DIR)/constraint.sdc
 export SRAM_DIV       ?= 1
 
 export SYNTH_MEMORY_MAX_BITS  ?= 4096
-export PLACE_DENSITY_LB_ADDON ?= 0.15
 export TNS_END_PERCENT        ?= 100
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
@@ -45,7 +44,8 @@ ifeq ($(PLATFORM),asap7)
   endif
 
   # ASAP7 uses picoseconds in ORFS: 350 ps = 2.86 GHz target
-  export CLOCK_PERIOD        ?= 350
+  export CLOCK_PERIOD           ?= 350
+  export PLACE_DENSITY_LB_ADDON ?= 0.15
   export MACRO_PLACE_HALO    ?= 2 2
   export MACRO_PLACE_CHANNEL ?= 6 6
 
@@ -62,9 +62,10 @@ ifeq ($(PLATFORM),asap7)
 
 else
   # Nangate45 uses nanoseconds: 1.0 ns = 1.0 GHz target
-  export CLOCK_PERIOD        ?= 1.0
-  export MACRO_PLACE_HALO    ?= 5 5
-  export MACRO_PLACE_CHANNEL ?= 15 15
+  export CLOCK_PERIOD           ?= 1.0
+  export PLACE_DENSITY_LB_ADDON ?= 0.25
+  export MACRO_PLACE_HALO       ?= 4 4
+  export MACRO_PLACE_CHANNEL    ?= 8 8
 
   FAKERAM45_LEF := $(abspath $(firstword $(shell find platforms/nangate45 -name "fakeram45_1024x32.lef" 2>/dev/null | sort)))
   FAKERAM45_LIB := $(abspath $(firstword $(shell find platforms/nangate45 -name "fakeram45_1024x32.lib" 2>/dev/null | sort)))
@@ -73,7 +74,9 @@ else
   export ADDITIONAL_LEFS += $(FAKERAM45_LEF)
   export ADDITIONAL_LIBS += $(FAKERAM45_LIB)
 
-  # 2x fakeram45_1024x32 (152.19 x 107.80 um each = 32.8k um^2) + ~8k um^2 stdcells
-  export DIE_AREA  ?= 0 0 360 300
-  export CORE_AREA ?= 10 10 350 290
+  # Tightened die: 2x fakeram45_1024x32 (152.19 x 107.80 um each = 32.8k um^2)
+  # + ~24.8k um^2 stdcells packed into one contiguous region to cut wire RC
+  # and Timing Repair Buffers (previously 1,733 bufs across 340x280 um core).
+  export DIE_AREA  ?= 0 0 340 230
+  export CORE_AREA ?= 8 8 332 222
 endif

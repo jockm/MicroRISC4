@@ -478,12 +478,37 @@ class CpuCore extends Module {
         config.enableVec ? mux(vecDmaEn!, vecDmaWe!, ramBWe) : ramBWe;
     final effRamBEn = config.enableVec ? (ramBEn | vecDmaEn!) : ramBEn;
 
+    // Fanout-isolated mirror register (KeepConstSyncReg) for main RAM / L0
+    // banked data RAM reads so `port_a_addr[1]` never drives both the 4×16-bit
+    // L0 read muxes and BTB/PC-incrementer/control logic on the same FF pin.
+    final useRamPortAAddrMirror = use7Stage &&
+        useBtb &&
+        !useExtCache &&
+        config.sramDiv > 1 &&
+        config.memReadLatency == 2 &&
+        config.memoryTarget != MemoryTarget.fpgaEcp5;
+    final ramPortAAddrNextSig = useRamPortAAddrMirror
+        ? Logic(name: 'ram_port_a_addr_next', width: addrHigh + 1)
+        : null;
+    final ramPortAAddrReg = useRamPortAAddrMirror
+        ? KeepConstSyncReg(
+            clk: clk,
+            reset: resetActive,
+            d: ramPortAAddrNextSig!,
+            width: addrHigh + 1,
+            resetValue: config.trapTableBase & ((1 << (addrHigh + 1)) - 1),
+            name: '${name}_ram_pa_addr',
+          )
+        : null;
+
     // Instantiate Target-Selectable Main Memory (ECP5 BRAM, ASIC 2P/1P SRAM, or Flop + Boot ROM)
     ram = MemoryFactory.createMainRam(
       target: config.memoryTarget,
       clk: clk,
       reset: resetActive,
-      portAAddr: portAAddr.slice(addrHigh, 0),
+      portAAddr: ramPortAAddrReg != null
+          ? ramPortAAddrReg.q
+          : portAAddr.slice(addrHigh, 0),
       portAEn:
           portACancelSig != null ? (portAEn & (~portACancelSig)) : portAEn,
       portAFlush: portAFlushSig,
@@ -1941,6 +1966,9 @@ class CpuCore extends Module {
       final nonStallNext = mux(hasRedirect | portAEn, preTarget, portAAddr);
       final stallHoldNext = mux(hasRedirect, preTarget, portAAddr);
       fastPortANext = mux(ramPortAStall, stallHoldNext, nonStallNext);
+      if (ramPortAAddrNextSig != null) {
+        ramPortAAddrNextSig <= fastPortANext.slice(addrHigh, 0);
+      }
     }
 
     if (useFastAsicBtb) {

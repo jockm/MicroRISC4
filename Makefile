@@ -171,7 +171,8 @@ ORFS_ROOT              ?= $(HOME)/OpenROAD-flow-scripts
 ORFS_TARGET            ?= finish
 ORFS_EXTRA_ARGS         = $(if $(CLOCK_PERIOD),CLOCK_PERIOD="$(CLOCK_PERIOD)",) \
                           $(if $(CORE_UTILIZATION),CORE_UTILIZATION="$(CORE_UTILIZATION)",) \
-                          $(if $(SYNTH_MOCK_LARGE_MEMORIES),SYNTH_MOCK_LARGE_MEMORIES="$(SYNTH_MOCK_LARGE_MEMORIES)",)
+                          $(if $(SYNTH_MOCK_LARGE_MEMORIES),SYNTH_MOCK_LARGE_MEMORIES="$(SYNTH_MOCK_LARGE_MEMORIES)",) \
+                          $(if $(ASAP7_VT_MODE),ASAP7_VT_MODE="$(ASAP7_VT_MODE)",)
 
 # Hierarchical Multi-Core ASIC Tile & Cluster settings (Track D.4)
 ASIC_TILE_BLD          := $(BUILD_DIR)/asic_tile

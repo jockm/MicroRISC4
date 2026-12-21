@@ -457,22 +457,20 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
     final bWriteSram = portBEn & portBWe;
     final portBReq = portBEn & (~bDoneQ);
 
-    // Phase 5 Q.1h: When readLatency == 2, split L0 tag/valid lookup across BOTH
-    // pipeline stages (matching the 2-stage banked L0 data RAM & Boot ROM!):
-    //   Stage 1: 4 (or 2) tiny sub-bank tag/valid muxes (2 gates from port_a_addr!)
-    //   Stage 2: 4:1 (or 2:1) mux + 7-bit tag compare -> l0_busy_q & a_miss_replay_q
-    // Completely eliminates port_a_addr from the tag comparator & l0_busy_q!
+    // Phase 5 Q.1h / Q.3a: When readLatency == 2, split L0 tag/valid lookup across
+    // BOTH pipeline stages (matching the 2-stage banked L0 data RAM & Boot ROM!):
+    //   Stage 1: compare each line tag against pure-FF `portAAddr` in parallel +
+    //            tiny sub-bank mux -> 4 (or 2) 1-bit `l0_hit_bank_q` FFs (-40 FFs!).
+    //   Stage 2: 4:1 (or 2:1) 1-bit mux -> `l0_busy_q` / `a_miss_replay_q` / `a_tag_s1_valid_q`.
     final usePipelinedL0Tag = readLatency == 2;
-    final List<Logic> l0TagBankR = <Logic>[];
-    final List<Logic> l0ValBankR = <Logic>[];
-    final List<Logic> l0TagBankQ = <Logic>[];
-    final List<Logic> l0ValBankQ = <Logic>[];
+    final List<Logic> l0HitBankR = <Logic>[];
+    final List<Logic> l0HitBankQ = <Logic>[];
     Logic? aTagS1SelR;
     Logic? aTagS1SelQ;
-    Logic? aTagS1TagQ;
     Logic? aTagS1AddrQ;
     Logic? aTagS1ValidQ;
     Logic? aTagS1BWriteQ;
+    Logic? aTagS1NextValid;
     late final Logic aNewMiss;
 
     if (usePipelinedL0Tag) {
@@ -484,38 +482,38 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
       aTagS1SelR = aL0Idx.slice(l0LineAw - 1, tagSubAw);
 
       aTagS1SelQ = Logic(name: 'a_tag_s1_sel_q', width: tagBankBits);
-      aTagS1TagQ = Logic(name: 'a_tag_s1_tag_q', width: l0TagW);
       aTagS1AddrQ = Logic(name: 'a_tag_s1_addr_q', width: addrWidth);
       aTagS1ValidQ = Logic(name: 'a_tag_s1_valid_q');
       aTagS1BWriteQ = Logic(name: 'a_tag_s1_bwr_q');
       aTagS1SelQ.put(0);
-      aTagS1TagQ.put(0);
       aTagS1AddrQ.put(0);
       aTagS1ValidQ.put(0);
       aTagS1BWriteQ.put(0);
 
+      final l0HitVec = <Logic>[
+        for (var i = 0; i < l0Lines; i++) l0Valid[i] & l0Tag[i].eq(aL0Tag),
+      ];
       for (var b = 0; b < numTagBanks; b++) {
         final lo = b * tagSubSize;
         final hi = lo + tagSubSize;
-        l0TagBankR.add(_muxTree(tagSubIdx, l0Tag.sublist(lo, hi)));
-        l0ValBankR.add(_muxTree(tagSubIdx, l0Valid.sublist(lo, hi)));
-        final tq = Logic(name: 'l0_tag_bank_q_$b', width: l0TagW);
-        final vq = Logic(name: 'l0_val_bank_q_$b');
-        tq.put(0);
-        vq.put(0);
-        l0TagBankQ.add(tq);
-        l0ValBankQ.add(vq);
+        l0HitBankR.add(_muxTree(tagSubIdx, l0HitVec.sublist(lo, hi)));
+        final hq = Logic(name: 'l0_hit_bank_q_$b');
+        hq.put(0);
+        l0HitBankQ.add(hq);
       }
 
-      final selL0ValidS2 = _muxTree(aTagS1SelQ, l0ValBankQ);
-      final selL0TagS2 = _muxTree(aTagS1SelQ, l0TagBankQ);
-      final aL0HitRawS2 = selL0ValidS2 & selL0TagS2.eq(aTagS1TagQ);
+      final aL0HitRawS2 = _muxTree(aTagS1SelQ, l0HitBankQ);
       final aL0HitSafeS2 = aL0HitRawS2 & (~aTagS1BWriteQ) & (~bWriteSram);
       aNewMiss = aTagS1ValidQ &
           (~portAFlushIn) &
           (~l0BusyQ) &
           (~aMissReplayQ) &
           (~aL0HitSafeS2);
+      // Fold `~aNewMiss` into `aTagS1ValidQ` directly to drop redundant gates.
+      aTagS1NextValid = portAEn &
+          (~portAFlushIn) &
+          (~l0BusyQ) &
+          ((~aTagS1ValidQ) | aMissReplayQ | aL0HitSafeS2);
     } else {
       // Single-cycle (readLatency == 1) L0 tag check
       final selL0Valid = _muxTree(aL0Idx, l0Valid);
@@ -546,12 +544,9 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
         if (aRdataQ2 != null) aRdataQ2 < aRdataQ1,
       ],
       if (usePipelinedL0Tag) ...[
-        for (var b = 0; b < l0TagBankQ.length; b++) ...[
-          l0TagBankQ[b] < l0TagBankR[b],
-          l0ValBankQ[b] < l0ValBankR[b],
-        ],
+        for (var b = 0; b < l0HitBankQ.length; b++)
+          l0HitBankQ[b] < l0HitBankR[b],
         aTagS1SelQ! < aTagS1SelR!,
-        aTagS1TagQ! < aL0Tag,
         aTagS1AddrQ! < portAAddr,
         aTagS1BWriteQ! < bWriteSram,
       ],
@@ -586,8 +581,7 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
 
       // Default clear 1-cycle Port B completion pulse & Port A replay pulse
       bDoneQ < 0,
-      if (usePipelinedL0Tag)
-        aTagS1ValidQ! < (portAEn & (~portAFlushIn) & (~l0BusyQ) & (~aNewMiss)),
+      if (usePipelinedL0Tag) aTagS1ValidQ! < aTagS1NextValid!,
       aMissReplayQ < aNewMiss,
       If(l0RefillFire, then: [
         l0BusyQ < 0,

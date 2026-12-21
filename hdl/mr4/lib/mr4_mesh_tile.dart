@@ -242,6 +242,8 @@ class Mr4MeshTile extends Module {
       sramMacroName: baseCfg.sramMacroName,
       sramPdk: baseCfg.sramPdk,
       sramInterleaved: baseCfg.sramInterleaved,
+      sramDiv: baseCfg.sramDiv,
+      l0BufferWords: baseCfg.l0BufferWords,
       clkFreqMhz: baseCfg.clkFreqMhz,
       cpuVersionMajor: baseCfg.cpuVersionMajor,
       cpuVersionMinor: baseCfg.cpuVersionMinor,

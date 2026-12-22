@@ -302,6 +302,79 @@ class Mr4Supertile4x4 extends Module {
       }
     }
 
+    // Connect a tile output port to a perimeter port, optionally inserting a
+    // 1-deep RegisteredNocHop skid buffer inside Level-1 `mr4_supertile_4x4`
+    // so Level-2 `mr4_node256_top` stays purely wire-only (zero CTS skew!).
+    void connectPerimeterHop({
+      required String name,
+      required Logic outValid,
+      required Logic outType,
+      required Logic outSrc,
+      required Logic outDst,
+      required Logic outPayload,
+      required Logic senderOutReady,
+      required Logic extOutReady,
+      required Logic extOutValid,
+      required Logic extOutType,
+      required Logic extOutSrc,
+      required Logic extOutDst,
+      required Logic extOutPayload,
+    }) {
+      if (pipelineNocHops) {
+        final hop = RegisteredNocHop(
+          clk: clk,
+          reset: sysReset,
+          inValid: outValid,
+          inType: outType,
+          inSrcCore: outSrc,
+          inDstCore: outDst,
+          inPayload: outPayload,
+          coreIdWidth: coreIdWidth,
+          outReady: extOutReady,
+          name: name,
+          definitionName: 'mr4_supertile_noc_hop',
+        );
+        extOutValid <= hop.output('outValid');
+        extOutType <= hop.output('outType');
+        extOutSrc <= hop.output('outSrcCore');
+        extOutDst <= hop.output('outDstCore');
+        extOutPayload <= hop.output('outPayload');
+        senderOutReady <= hop.output('inReady');
+      } else {
+        extOutValid <= outValid;
+        extOutType <= outType;
+        extOutSrc <= outSrc;
+        extOutDst <= outDst;
+        extOutPayload <= outPayload;
+        senderOutReady <= extOutReady;
+      }
+    }
+
+    void connectPerimeterBw({
+      required String name,
+      required Logic inValid,
+      required Logic inData,
+      required Logic outValid,
+      required Logic outData,
+    }) {
+      if (pipelineNocHops) {
+        final vReg = Logic(name: '${name}_v');
+        final dReg = Logic(name: '${name}_d', width: dw);
+        Sequential(clk, reset: sysReset, resetValues: {
+          vReg: 0,
+          dReg: 0,
+        }, [
+          vReg < inValid,
+          dReg < inData,
+        ]);
+        outValid <= vReg;
+        outData <= dReg;
+      } else {
+        outValid <= inValid;
+        outData <= inData;
+      }
+    }
+
     for (var ty = 0; ty < subRows; ty++) {
       for (var tx = 0; tx < subCols; tx++) {
         final i = idx(tx, ty);
@@ -320,7 +393,7 @@ class Mr4Supertile4x4 extends Module {
         final tnInS = (ty == 0) ? nIS[tx] : tS[idx(tx, ty - 1)].src;
         final tnInD = (ty == 0) ? nID[tx] : tS[idx(tx, ty - 1)].dst;
         final tnInP = (ty == 0) ? nIP[tx] : tS[idx(tx, ty - 1)].payload;
-        final tnOutR = (ty == 0) ? nOR[tx] : tnOutRWire[i];
+        final tnOutR = tnOutRWire[i];
 
         // South port: external if ty == 3, else internal North output of (tx, ty+1)
         final tsInV = (ty == subRows - 1) ? sIV[tx] : tN[idx(tx, ty + 1)].valid;
@@ -328,7 +401,7 @@ class Mr4Supertile4x4 extends Module {
         final tsInS = (ty == subRows - 1) ? sIS[tx] : tN[idx(tx, ty + 1)].src;
         final tsInD = (ty == subRows - 1) ? sID[tx] : tN[idx(tx, ty + 1)].dst;
         final tsInP = (ty == subRows - 1) ? sIP[tx] : tN[idx(tx, ty + 1)].payload;
-        final tsOutR = (ty == subRows - 1) ? sOR[tx] : tsOutRWire[i];
+        final tsOutR = tsOutRWire[i];
 
         // East port: external if tx == 3, else internal West output of (tx+1, ty)
         final teInV = (tx == subCols - 1) ? eIV[ty] : tW[idx(tx + 1, ty)].valid;
@@ -336,7 +409,7 @@ class Mr4Supertile4x4 extends Module {
         final teInS = (tx == subCols - 1) ? eIS[ty] : tW[idx(tx + 1, ty)].src;
         final teInD = (tx == subCols - 1) ? eID[ty] : tW[idx(tx + 1, ty)].dst;
         final teInP = (tx == subCols - 1) ? eIP[ty] : tW[idx(tx + 1, ty)].payload;
-        final teOutR = (tx == subCols - 1) ? eOR[ty] : teOutRWire[i];
+        final teOutR = teOutRWire[i];
 
         // West port: external if tx == 0, else internal East output of (tx-1, ty)
         final twInV = (tx == 0) ? wIV[ty] : tE[idx(tx - 1, ty)].valid;
@@ -344,7 +417,7 @@ class Mr4Supertile4x4 extends Module {
         final twInS = (tx == 0) ? wIS[ty] : tE[idx(tx - 1, ty)].src;
         final twInD = (tx == 0) ? wID[ty] : tE[idx(tx - 1, ty)].dst;
         final twInP = (tx == 0) ? wIP[ty] : tE[idx(tx - 1, ty)].payload;
-        final twOutR = (tx == 0) ? wOR[ty] : twOutRWire[i];
+        final twOutR = twOutRWire[i];
 
         // Boot Broadcast Wave inputs
         final tbwWInV = (tx == 0) ? bwWIV[ty] : bwEOutV[idx(tx - 1, ty)];
@@ -533,11 +606,21 @@ class Mr4Supertile4x4 extends Module {
         // Wire internal bundles + perimeter outputs
         if (ty == 0) {
           nIR[tx] <= nInReady;
-          nOV[tx] <= nOutValid;
-          nOT[tx] <= nOutType;
-          nOS[tx] <= nOutSrc;
-          nOD[tx] <= nOutDst;
-          nOP[tx] <= nOutPayload;
+          connectPerimeterHop(
+            name: 'phop_n_$tx',
+            outValid: nOutValid,
+            outType: nOutType,
+            outSrc: nOutSrc,
+            outDst: nOutDst,
+            outPayload: nOutPayload,
+            senderOutReady: tnOutRWire[i],
+            extOutReady: nOR[tx],
+            extOutValid: nOV[tx],
+            extOutType: nOT[tx],
+            extOutSrc: nOS[tx],
+            extOutDst: nOD[tx],
+            extOutPayload: nOP[tx],
+          );
         } else {
           tS[idx(tx, ty - 1)].ready <= nInReady;
           connectInternalHop(
@@ -554,13 +637,28 @@ class Mr4Supertile4x4 extends Module {
 
         if (ty == subRows - 1) {
           sIR[tx] <= sInReady;
-          sOV[tx] <= sOutValid;
-          sOT[tx] <= sOutType;
-          sOS[tx] <= sOutSrc;
-          sOD[tx] <= sOutDst;
-          sOP[tx] <= sOutPayload;
-          bwSOV[tx] <= tileBwSV;
-          bwSOD[tx] <= tileBwSD;
+          connectPerimeterHop(
+            name: 'phop_s_$tx',
+            outValid: sOutValid,
+            outType: sOutType,
+            outSrc: sOutSrc,
+            outDst: sOutDst,
+            outPayload: sOutPayload,
+            senderOutReady: tsOutRWire[i],
+            extOutReady: sOR[tx],
+            extOutValid: sOV[tx],
+            extOutType: sOT[tx],
+            extOutSrc: sOS[tx],
+            extOutDst: sOD[tx],
+            extOutPayload: sOP[tx],
+          );
+          connectPerimeterBw(
+            name: 'pbw_s_$tx',
+            inValid: tileBwSV,
+            inData: tileBwSD,
+            outValid: bwSOV[tx],
+            outData: bwSOD[tx],
+          );
         } else {
           tN[idx(tx, ty + 1)].ready <= sInReady;
           connectInternalHop(
@@ -579,13 +677,28 @@ class Mr4Supertile4x4 extends Module {
 
         if (tx == subCols - 1) {
           eIR[ty] <= eInReady;
-          eOV[ty] <= eOutValid;
-          eOT[ty] <= eOutType;
-          eOS[ty] <= eOutSrc;
-          eOD[ty] <= eOutDst;
-          eOP[ty] <= eOutPayload;
-          bwEOV[ty] <= tileBwEV;
-          bwEOD[ty] <= tileBwED;
+          connectPerimeterHop(
+            name: 'phop_e_$ty',
+            outValid: eOutValid,
+            outType: eOutType,
+            outSrc: eOutSrc,
+            outDst: eOutDst,
+            outPayload: eOutPayload,
+            senderOutReady: teOutRWire[i],
+            extOutReady: eOR[ty],
+            extOutValid: eOV[ty],
+            extOutType: eOT[ty],
+            extOutSrc: eOS[ty],
+            extOutDst: eOD[ty],
+            extOutPayload: eOP[ty],
+          );
+          connectPerimeterBw(
+            name: 'pbw_e_$ty',
+            inValid: tileBwEV,
+            inData: tileBwED,
+            outValid: bwEOV[ty],
+            outData: bwEOD[ty],
+          );
         } else {
           tW[idx(tx + 1, ty)].ready <= eInReady;
           connectInternalHop(
@@ -604,11 +717,21 @@ class Mr4Supertile4x4 extends Module {
 
         if (tx == 0) {
           wIR[ty] <= wInReady;
-          wOV[ty] <= wOutValid;
-          wOT[ty] <= wOutType;
-          wOS[ty] <= wOutSrc;
-          wOD[ty] <= wOutDst;
-          wOP[ty] <= wOutPayload;
+          connectPerimeterHop(
+            name: 'phop_w_$ty',
+            outValid: wOutValid,
+            outType: wOutType,
+            outSrc: wOutSrc,
+            outDst: wOutDst,
+            outPayload: wOutPayload,
+            senderOutReady: twOutRWire[i],
+            extOutReady: wOR[ty],
+            extOutValid: wOV[ty],
+            extOutType: wOT[ty],
+            extOutSrc: wOS[ty],
+            extOutDst: wOD[ty],
+            extOutPayload: wOP[ty],
+          );
         } else {
           tE[idx(tx - 1, ty)].ready <= wInReady;
           connectInternalHop(
@@ -894,7 +1017,6 @@ class Mr4Node256 extends Module {
     final one1 = Const(1);
     final zeroId = Const(0, width: coreIdWidth);
     final zeroP = Const(0, width: dw);
-    final sysReset = ~sysRstN;
 
     final stNOutR = List.generate(
       totalSt,
@@ -913,6 +1035,9 @@ class Mr4Node256 extends Module {
       (i) => List.generate(lanes, (k) => Logic(name: 'st_${i}_w${k}_or')),
     );
 
+    // Phase 6 (6.5d): Inter-supertile skid buffers & boot-wave FFs live
+    // INSIDE Level-1 `Mr4Supertile4x4`, keeping Level-2 `Mr4Node256` purely
+    // wire-only (zero loose top-level NoC FFs -> zero macro-vs-FF CTS skew!).
     void connectStHop({
       required String name,
       required bool active,
@@ -924,34 +1049,12 @@ class Mr4Node256 extends Module {
       required Logic senderOutReady,
       required _LinkBundle bundle,
     }) {
-      if (pipelineNocHops && active) {
-        final hop = RegisteredNocHop(
-          clk: clk,
-          reset: sysReset,
-          inValid: outValid,
-          inType: outType,
-          inSrcCore: outSrc,
-          inDstCore: outDst,
-          inPayload: outPayload,
-          coreIdWidth: coreIdWidth,
-          outReady: bundle.ready,
-          name: name,
-          definitionName: 'mr4_node256_noc_hop',
-        );
-        bundle.valid <= hop.output('outValid');
-        bundle.type <= hop.output('outType');
-        bundle.src <= hop.output('outSrcCore');
-        bundle.dst <= hop.output('outDstCore');
-        bundle.payload <= hop.output('outPayload');
-        senderOutReady <= hop.output('inReady');
-      } else {
-        bundle.valid <= outValid;
-        bundle.type <= outType;
-        bundle.src <= outSrc;
-        bundle.dst <= outDst;
-        bundle.payload <= outPayload;
-        if (active) senderOutReady <= bundle.ready;
-      }
+      bundle.valid <= outValid;
+      bundle.type <= outType;
+      bundle.src <= outSrc;
+      bundle.dst <= outDst;
+      bundle.payload <= outPayload;
+      if (active) senderOutReady <= bundle.ready;
     }
 
     void connectStBw({
@@ -961,22 +1064,8 @@ class Mr4Node256 extends Module {
       required Logic outValid,
       required Logic outData,
     }) {
-      if (pipelineNocHops) {
-        final vReg = Logic(name: '${name}_v');
-        final dReg = Logic(name: '${name}_d', width: dw);
-        Sequential(clk, reset: sysReset, resetValues: {
-          vReg: 0,
-          dReg: 0,
-        }, [
-          vReg < inValid,
-          dReg < inData,
-        ]);
-        outValid <= vReg;
-        outData <= dReg;
-      } else {
-        outValid <= inValid;
-        outData <= inData;
-      }
+      outValid <= inValid;
+      outData <= inData;
     }
 
     for (var sy = 0; sy < stRows; sy++) {

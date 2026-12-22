@@ -23,8 +23,11 @@ set_clock_uncertainty -hold  $clk_uncertainty_hold  [get_clocks core_clk]
 set_clock_transition         $clk_slew              [get_clocks core_clk]
 
 set non_clk_inputs [lsearch -inline -all -not -exact [all_inputs] $clk_port]
-set in_delay_max   [expr {$clk_period * 0.45}]
-set in_delay_min   [expr {$clk_period * 0.35}]
+# Account for propagated macro CTS clock latency (~15% period skew budget)
+# across adjacent 520 x 1000 um `mr4_supertile_4x4` boundaries.
+set macro_cts_latency [expr {$clk_period * 0.15}]
+set in_delay_max      [expr {$clk_period * 0.35 + $macro_cts_latency}]
+set in_delay_min      [expr {$clk_period * 0.25 + $macro_cts_latency}]
 
 if {[llength $non_clk_inputs] > 0} {
     set_input_delay  -clock core_clk -max $in_delay_max $non_clk_inputs

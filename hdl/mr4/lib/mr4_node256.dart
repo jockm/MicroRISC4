@@ -17,6 +17,7 @@ import 'package:rohd/rohd.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
 import 'mr4_mesh_tile.dart';
+import 'noc_cache_wrapper.dart';
 
 class _LinkBundle {
   final Logic valid;
@@ -50,6 +51,7 @@ class Mr4Supertile4x4 extends Module {
 
   final bool torus;
   final bool pipelineRouter;
+  final bool pipelineNocHops;
   final bool useTileBlackbox;
   final String tileModuleName;
 
@@ -91,6 +93,7 @@ class Mr4Supertile4x4 extends Module {
     required List<Logic> bwWInData,
     this.torus = false,
     this.pipelineRouter = true,
+    this.pipelineNocHops = false,
     this.useTileBlackbox = true,
     this.tileModuleName = 'mr4_mesh_tile_256',
     int nocFifoDepth = 16,
@@ -251,6 +254,52 @@ class Mr4Supertile4x4 extends Module {
         List.generate(total, (i) => Logic(name: 'tbw_${i}_s_d', width: dw));
 
     final one1 = Const(1);
+    final sysReset = ~rstN;
+    final tnOutRWire = List.generate(total, (i) => Logic(name: 't_${i}_n_or'));
+    final tsOutRWire = List.generate(total, (i) => Logic(name: 't_${i}_s_or'));
+    final teOutRWire = List.generate(total, (i) => Logic(name: 't_${i}_e_or'));
+    final twOutRWire = List.generate(total, (i) => Logic(name: 't_${i}_w_or'));
+
+    // Connect a tile output port to an internal link bundle, optionally
+    // inserting a 1-deep RegisteredNocHop skid buffer for FF-to-FF closure.
+    void connectInternalHop({
+      required String name,
+      required Logic outValid,
+      required Logic outType,
+      required Logic outSrc,
+      required Logic outDst,
+      required Logic outPayload,
+      required Logic senderOutReady,
+      required _LinkBundle bundle,
+    }) {
+      if (pipelineNocHops) {
+        final hop = RegisteredNocHop(
+          clk: clk,
+          reset: sysReset,
+          inValid: outValid,
+          inType: outType,
+          inSrcCore: outSrc,
+          inDstCore: outDst,
+          inPayload: outPayload,
+          coreIdWidth: coreIdWidth,
+          outReady: bundle.ready,
+          name: name,
+        );
+        bundle.valid <= hop.output('outValid');
+        bundle.type <= hop.output('outType');
+        bundle.src <= hop.output('outSrcCore');
+        bundle.dst <= hop.output('outDstCore');
+        bundle.payload <= hop.output('outPayload');
+        senderOutReady <= hop.output('inReady');
+      } else {
+        bundle.valid <= outValid;
+        bundle.type <= outType;
+        bundle.src <= outSrc;
+        bundle.dst <= outDst;
+        bundle.payload <= outPayload;
+        senderOutReady <= bundle.ready;
+      }
+    }
 
     for (var ty = 0; ty < subRows; ty++) {
       for (var tx = 0; tx < subCols; tx++) {
@@ -270,7 +319,7 @@ class Mr4Supertile4x4 extends Module {
         final tnInS = (ty == 0) ? nIS[tx] : tS[idx(tx, ty - 1)].src;
         final tnInD = (ty == 0) ? nID[tx] : tS[idx(tx, ty - 1)].dst;
         final tnInP = (ty == 0) ? nIP[tx] : tS[idx(tx, ty - 1)].payload;
-        final tnOutR = (ty == 0) ? nOR[tx] : tN[i].ready;
+        final tnOutR = (ty == 0) ? nOR[tx] : tnOutRWire[i];
 
         // South port: external if ty == 3, else internal North output of (tx, ty+1)
         final tsInV = (ty == subRows - 1) ? sIV[tx] : tN[idx(tx, ty + 1)].valid;
@@ -278,7 +327,7 @@ class Mr4Supertile4x4 extends Module {
         final tsInS = (ty == subRows - 1) ? sIS[tx] : tN[idx(tx, ty + 1)].src;
         final tsInD = (ty == subRows - 1) ? sID[tx] : tN[idx(tx, ty + 1)].dst;
         final tsInP = (ty == subRows - 1) ? sIP[tx] : tN[idx(tx, ty + 1)].payload;
-        final tsOutR = (ty == subRows - 1) ? sOR[tx] : tS[i].ready;
+        final tsOutR = (ty == subRows - 1) ? sOR[tx] : tsOutRWire[i];
 
         // East port: external if tx == 3, else internal West output of (tx+1, ty)
         final teInV = (tx == subCols - 1) ? eIV[ty] : tW[idx(tx + 1, ty)].valid;
@@ -286,7 +335,7 @@ class Mr4Supertile4x4 extends Module {
         final teInS = (tx == subCols - 1) ? eIS[ty] : tW[idx(tx + 1, ty)].src;
         final teInD = (tx == subCols - 1) ? eID[ty] : tW[idx(tx + 1, ty)].dst;
         final teInP = (tx == subCols - 1) ? eIP[ty] : tW[idx(tx + 1, ty)].payload;
-        final teOutR = (tx == subCols - 1) ? eOR[ty] : tE[i].ready;
+        final teOutR = (tx == subCols - 1) ? eOR[ty] : teOutRWire[i];
 
         // West port: external if tx == 0, else internal East output of (tx-1, ty)
         final twInV = (tx == 0) ? wIV[ty] : tE[idx(tx - 1, ty)].valid;
@@ -294,7 +343,7 @@ class Mr4Supertile4x4 extends Module {
         final twInS = (tx == 0) ? wIS[ty] : tE[idx(tx - 1, ty)].src;
         final twInD = (tx == 0) ? wID[ty] : tE[idx(tx - 1, ty)].dst;
         final twInP = (tx == 0) ? wIP[ty] : tE[idx(tx - 1, ty)].payload;
-        final twOutR = (tx == 0) ? wOR[ty] : tW[i].ready;
+        final twOutR = (tx == 0) ? wOR[ty] : twOutRWire[i];
 
         // Boot Broadcast Wave inputs
         final tbwWInV = (tx == 0) ? bwWIV[ty] : bwEOutV[idx(tx - 1, ty)];
@@ -490,11 +539,16 @@ class Mr4Supertile4x4 extends Module {
           nOP[tx] <= nOutPayload;
         } else {
           tS[idx(tx, ty - 1)].ready <= nInReady;
-          tN[i].valid <= nOutValid;
-          tN[i].type <= nOutType;
-          tN[i].src <= nOutSrc;
-          tN[i].dst <= nOutDst;
-          tN[i].payload <= nOutPayload;
+          connectInternalHop(
+            name: 'thop_n_${tx}_$ty',
+            outValid: nOutValid,
+            outType: nOutType,
+            outSrc: nOutSrc,
+            outDst: nOutDst,
+            outPayload: nOutPayload,
+            senderOutReady: tnOutRWire[i],
+            bundle: tN[i],
+          );
         }
 
         if (ty == subRows - 1) {
@@ -508,11 +562,16 @@ class Mr4Supertile4x4 extends Module {
           bwSOD[tx] <= tileBwSD;
         } else {
           tN[idx(tx, ty + 1)].ready <= sInReady;
-          tS[i].valid <= sOutValid;
-          tS[i].type <= sOutType;
-          tS[i].src <= sOutSrc;
-          tS[i].dst <= sOutDst;
-          tS[i].payload <= sOutPayload;
+          connectInternalHop(
+            name: 'thop_s_${tx}_$ty',
+            outValid: sOutValid,
+            outType: sOutType,
+            outSrc: sOutSrc,
+            outDst: sOutDst,
+            outPayload: sOutPayload,
+            senderOutReady: tsOutRWire[i],
+            bundle: tS[i],
+          );
           bwSOutV[i] <= tileBwSV;
           bwSOutD[i] <= tileBwSD;
         }
@@ -528,11 +587,16 @@ class Mr4Supertile4x4 extends Module {
           bwEOD[ty] <= tileBwED;
         } else {
           tW[idx(tx + 1, ty)].ready <= eInReady;
-          tE[i].valid <= eOutValid;
-          tE[i].type <= eOutType;
-          tE[i].src <= eOutSrc;
-          tE[i].dst <= eOutDst;
-          tE[i].payload <= eOutPayload;
+          connectInternalHop(
+            name: 'thop_e_${tx}_$ty',
+            outValid: eOutValid,
+            outType: eOutType,
+            outSrc: eOutSrc,
+            outDst: eOutDst,
+            outPayload: eOutPayload,
+            senderOutReady: teOutRWire[i],
+            bundle: tE[i],
+          );
           bwEOutV[i] <= tileBwEV;
           bwEOutD[i] <= tileBwED;
         }
@@ -546,11 +610,16 @@ class Mr4Supertile4x4 extends Module {
           wOP[ty] <= wOutPayload;
         } else {
           tE[idx(tx - 1, ty)].ready <= wInReady;
-          tW[i].valid <= wOutValid;
-          tW[i].type <= wOutType;
-          tW[i].src <= wOutSrc;
-          tW[i].dst <= wOutDst;
-          tW[i].payload <= wOutPayload;
+          connectInternalHop(
+            name: 'thop_w_${tx}_$ty',
+            outValid: wOutValid,
+            outType: wOutType,
+            outSrc: wOutSrc,
+            outDst: wOutDst,
+            outPayload: wOutPayload,
+            senderOutReady: twOutRWire[i],
+            bundle: tW[i],
+          );
         }
 
         if (tx == 0 && ty == 0) {
@@ -754,12 +823,14 @@ class Mr4Node256 extends Module {
   static const int coreIdWidth = 8;
 
   final bool torus;
+  final bool pipelineNocHops;
 
   Mr4Node256({
     required Logic clk,
     required Logic rstN,
     required Logic uartRxd,
     this.torus = false,
+    this.pipelineNocHops = false,
     super.name = 'mr4_node256_top',
   }) {
     const dw = MicroRISC4Constants.dataWidth;
@@ -822,6 +893,89 @@ class Mr4Node256 extends Module {
     final one1 = Const(1);
     final zeroId = Const(0, width: coreIdWidth);
     final zeroP = Const(0, width: dw);
+    final sysReset = ~sysRstN;
+
+    final stNOutR = List.generate(
+      totalSt,
+      (i) => List.generate(lanes, (k) => Logic(name: 'st_${i}_n${k}_or')),
+    );
+    final stSOutR = List.generate(
+      totalSt,
+      (i) => List.generate(lanes, (k) => Logic(name: 'st_${i}_s${k}_or')),
+    );
+    final stEOutR = List.generate(
+      totalSt,
+      (i) => List.generate(lanes, (k) => Logic(name: 'st_${i}_e${k}_or')),
+    );
+    final stWOutR = List.generate(
+      totalSt,
+      (i) => List.generate(lanes, (k) => Logic(name: 'st_${i}_w${k}_or')),
+    );
+
+    void connectStHop({
+      required String name,
+      required bool active,
+      required Logic outValid,
+      required Logic outType,
+      required Logic outSrc,
+      required Logic outDst,
+      required Logic outPayload,
+      required Logic senderOutReady,
+      required _LinkBundle bundle,
+    }) {
+      if (pipelineNocHops && active) {
+        final hop = RegisteredNocHop(
+          clk: clk,
+          reset: sysReset,
+          inValid: outValid,
+          inType: outType,
+          inSrcCore: outSrc,
+          inDstCore: outDst,
+          inPayload: outPayload,
+          coreIdWidth: coreIdWidth,
+          outReady: bundle.ready,
+          name: name,
+        );
+        bundle.valid <= hop.output('outValid');
+        bundle.type <= hop.output('outType');
+        bundle.src <= hop.output('outSrcCore');
+        bundle.dst <= hop.output('outDstCore');
+        bundle.payload <= hop.output('outPayload');
+        senderOutReady <= hop.output('inReady');
+      } else {
+        bundle.valid <= outValid;
+        bundle.type <= outType;
+        bundle.src <= outSrc;
+        bundle.dst <= outDst;
+        bundle.payload <= outPayload;
+        if (active) senderOutReady <= bundle.ready;
+      }
+    }
+
+    void connectStBw({
+      required String name,
+      required Logic inValid,
+      required Logic inData,
+      required Logic outValid,
+      required Logic outData,
+    }) {
+      if (pipelineNocHops) {
+        final vReg = Logic(name: '${name}_v');
+        final dReg = Logic(name: '${name}_d', width: dw);
+        Sequential(clk, reset: sysReset, resetValues: {
+          vReg: 0,
+          dReg: 0,
+        }, [
+          vReg < inValid,
+          dReg < inData,
+        ]);
+        outValid <= vReg;
+        outData <= dReg;
+      } else {
+        outValid <= inValid;
+        outData <= inData;
+      }
+    }
 
     for (var sy = 0; sy < stRows; sy++) {
       for (var sx = 0; sx < stCols; sx++) {
@@ -847,25 +1001,25 @@ class Mr4Node256 extends Module {
           nInSrc: List.generate(lanes, (k) => hasN ? stS[nNbr][k].src : zeroId),
           nInDst: List.generate(lanes, (k) => hasN ? stS[nNbr][k].dst : zeroId),
           nInPayload: List.generate(lanes, (k) => hasN ? stS[nNbr][k].payload : zeroP),
-          nOutReady: List.generate(lanes, (k) => hasN ? stN[i][k].ready : one1),
+          nOutReady: List.generate(lanes, (k) => hasN ? stNOutR[i][k] : one1),
           sInValid: List.generate(lanes, (k) => hasS ? stN[sNbr][k].valid : zero1),
           sInType: List.generate(lanes, (k) => hasS ? stN[sNbr][k].type : zero1),
           sInSrc: List.generate(lanes, (k) => hasS ? stN[sNbr][k].src : zeroId),
           sInDst: List.generate(lanes, (k) => hasS ? stN[sNbr][k].dst : zeroId),
           sInPayload: List.generate(lanes, (k) => hasS ? stN[sNbr][k].payload : zeroP),
-          sOutReady: List.generate(lanes, (k) => hasS ? stS[i][k].ready : one1),
+          sOutReady: List.generate(lanes, (k) => hasS ? stSOutR[i][k] : one1),
           eInValid: List.generate(lanes, (k) => hasE ? stW[eNbr][k].valid : zero1),
           eInType: List.generate(lanes, (k) => hasE ? stW[eNbr][k].type : zero1),
           eInSrc: List.generate(lanes, (k) => hasE ? stW[eNbr][k].src : zeroId),
           eInDst: List.generate(lanes, (k) => hasE ? stW[eNbr][k].dst : zeroId),
           eInPayload: List.generate(lanes, (k) => hasE ? stW[eNbr][k].payload : zeroP),
-          eOutReady: List.generate(lanes, (k) => hasE ? stE[i][k].ready : one1),
+          eOutReady: List.generate(lanes, (k) => hasE ? stEOutR[i][k] : one1),
           wInValid: List.generate(lanes, (k) => hasW ? stE[wNbr][k].valid : zero1),
           wInType: List.generate(lanes, (k) => hasW ? stE[wNbr][k].type : zero1),
           wInSrc: List.generate(lanes, (k) => hasW ? stE[wNbr][k].src : zeroId),
           wInDst: List.generate(lanes, (k) => hasW ? stE[wNbr][k].dst : zeroId),
           wInPayload: List.generate(lanes, (k) => hasW ? stE[wNbr][k].payload : zeroP),
-          wOutReady: List.generate(lanes, (k) => hasW ? stW[i][k].ready : one1),
+          wOutReady: List.generate(lanes, (k) => hasW ? stWOutR[i][k] : one1),
           // Boot Broadcast Wave NEVER wraps around outer chip boundaries
           bwNInValid: List.generate(
               lanes, (k) => (sy > 0) ? stBwSOutV[stIdx(sx, sy - 1)][k] : zero1),
@@ -884,34 +1038,65 @@ class Mr4Node256 extends Module {
           if (hasE) stW[eNbr][k].ready <= bb.port('e', k, 'in_ready');
           if (hasW) stE[wNbr][k].ready <= bb.port('w', k, 'in_ready');
 
-          stN[i][k].valid <= bb.port('n', k, 'out_valid');
-          stN[i][k].type <= bb.port('n', k, 'out_type');
-          stN[i][k].src <= bb.port('n', k, 'out_src');
-          stN[i][k].dst <= bb.port('n', k, 'out_dst');
-          stN[i][k].payload <= bb.port('n', k, 'out_payload');
+          connectStHop(
+            name: 'sthop_n_${sx}_${sy}_$k',
+            active: hasN,
+            outValid: bb.port('n', k, 'out_valid'),
+            outType: bb.port('n', k, 'out_type'),
+            outSrc: bb.port('n', k, 'out_src'),
+            outDst: bb.port('n', k, 'out_dst'),
+            outPayload: bb.port('n', k, 'out_payload'),
+            senderOutReady: stNOutR[i][k],
+            bundle: stN[i][k],
+          );
+          connectStHop(
+            name: 'sthop_s_${sx}_${sy}_$k',
+            active: hasS,
+            outValid: bb.port('s', k, 'out_valid'),
+            outType: bb.port('s', k, 'out_type'),
+            outSrc: bb.port('s', k, 'out_src'),
+            outDst: bb.port('s', k, 'out_dst'),
+            outPayload: bb.port('s', k, 'out_payload'),
+            senderOutReady: stSOutR[i][k],
+            bundle: stS[i][k],
+          );
+          connectStHop(
+            name: 'sthop_e_${sx}_${sy}_$k',
+            active: hasE,
+            outValid: bb.port('e', k, 'out_valid'),
+            outType: bb.port('e', k, 'out_type'),
+            outSrc: bb.port('e', k, 'out_src'),
+            outDst: bb.port('e', k, 'out_dst'),
+            outPayload: bb.port('e', k, 'out_payload'),
+            senderOutReady: stEOutR[i][k],
+            bundle: stE[i][k],
+          );
+          connectStHop(
+            name: 'sthop_w_${sx}_${sy}_$k',
+            active: hasW,
+            outValid: bb.port('w', k, 'out_valid'),
+            outType: bb.port('w', k, 'out_type'),
+            outSrc: bb.port('w', k, 'out_src'),
+            outDst: bb.port('w', k, 'out_dst'),
+            outPayload: bb.port('w', k, 'out_payload'),
+            senderOutReady: stWOutR[i][k],
+            bundle: stW[i][k],
+          );
 
-          stS[i][k].valid <= bb.port('s', k, 'out_valid');
-          stS[i][k].type <= bb.port('s', k, 'out_type');
-          stS[i][k].src <= bb.port('s', k, 'out_src');
-          stS[i][k].dst <= bb.port('s', k, 'out_dst');
-          stS[i][k].payload <= bb.port('s', k, 'out_payload');
-
-          stE[i][k].valid <= bb.port('e', k, 'out_valid');
-          stE[i][k].type <= bb.port('e', k, 'out_type');
-          stE[i][k].src <= bb.port('e', k, 'out_src');
-          stE[i][k].dst <= bb.port('e', k, 'out_dst');
-          stE[i][k].payload <= bb.port('e', k, 'out_payload');
-
-          stW[i][k].valid <= bb.port('w', k, 'out_valid');
-          stW[i][k].type <= bb.port('w', k, 'out_type');
-          stW[i][k].src <= bb.port('w', k, 'out_src');
-          stW[i][k].dst <= bb.port('w', k, 'out_dst');
-          stW[i][k].payload <= bb.port('w', k, 'out_payload');
-
-          stBwSOutV[i][k] <= bb.bwSOutValid(k);
-          stBwSOutD[i][k] <= bb.bwSOutData(k);
-          stBwEOutV[i][k] <= bb.bwEOutValid(k);
-          stBwEOutD[i][k] <= bb.bwEOutData(k);
+          connectStBw(
+            name: 'stbw_s_${sx}_${sy}_$k',
+            inValid: bb.bwSOutValid(k),
+            inData: bb.bwSOutData(k),
+            outValid: stBwSOutV[i][k],
+            outData: stBwSOutD[i][k],
+          );
+          connectStBw(
+            name: 'stbw_e_${sx}_${sy}_$k',
+            inValid: bb.bwEOutValid(k),
+            inData: bb.bwEOutData(k),
+            outValid: stBwEOutV[i][k],
+            outData: stBwEOutD[i][k],
+          );
         }
 
         if (sx == 0 && sy == 0) {

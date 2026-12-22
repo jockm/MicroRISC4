@@ -1568,6 +1568,7 @@ generate-asic-node256: setup | $(ASIC_NODE256_BLD)
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \
 		$(if $(filter-out 1,$(ASIC_SRAM_DIV)),--sram-div "$(ASIC_SRAM_DIV)" --l0-words "$(ASIC_L0_WORDS)",) \
 		$(if $(filter 1,$(ASIC_NODE256_TORUS)),--torus,) \
+		$(if $(filter 1,$(ASIC_NODE256_PIPE_HOPS)),--pipeline-noc-hops,) \
 		--noc-fifo-depth "$(ASIC_TILE_NOC_FIFO)" \
 		--top-name "$(ASIC_NODE256_TOP)"
 	@$(DOT_CLEAN_CMD)

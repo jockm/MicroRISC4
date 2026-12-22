@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.5a — Registered Skid Buffers (Inter-Tile & Inter-Supertile)
-- Goal: Reuse the 1-deep registered skid-buffer pattern from `hdl/mr4/lib/mesh_router.dart` on both inter-tile NoC links inside `Mr4Supertile4x4` and inter-supertile NoC links + boot-wave outputs inside `Mr4Node256` (`hdl/mr4/lib/mr4_node256.dart`), gated behind `--pipeline-noc-hops` in `generate_asic_node256.dart` / `Makefile`.
-- Verify: `make asic-node256-check`, `make asic-node256-verilator`, `make test-rohd`.
+## Current Step: 6.5c — Verilator Check & 3-Level ASAP7 ORFS Run (Docker Host)
+- Goal: Run `make asic-node256-verilator ASIC_NODE256_PIPE_HOPS=1` locally, then run `asap7-node256-tile-flow`, `asap7-supertile16-flow`, and `asap7-node256-flow` (`ASIC_NODE256_PIPE_HOPS=1 ASAP7_VT_MODE=mixed`, ~2.5 h / ~27.5 GB RAM) on the Docker host to verify >=2.5 GHz, 0 DRC, IR <5%.
+- Verify: `make asic-node256-verilator ASIC_NODE256_PIPE_HOPS=1`, ORFS timing/DRC/IR summary recorded.
 
 ## Upcoming Phase 6 Queue
 1. **6.5** 256-core ASAP7 inter-tile + inter-supertile skid buffers & PDN closure (>=2.5 GHz, 0 DRC, IR <5%)

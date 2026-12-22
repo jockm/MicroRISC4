@@ -29,6 +29,7 @@ void main(List<String> args) async {
   var clkFreqMhz = 2500;
   var torus = false;
   var pipelineRouter = true;
+  var pipelineNocHops = false;
   var nocFifoDepth = 16;
   var topName = 'mr4_node256_top';
   int? uartDivisor;
@@ -63,6 +64,8 @@ void main(List<String> args) async {
       torus = true;
     } else if (args[i] == '--no-pipeline-router') {
       pipelineRouter = false;
+    } else if (args[i] == '--pipeline-noc-hops') {
+      pipelineNocHops = true;
     } else if (args[i] == '--noc-fifo-depth' && i + 1 < args.length) {
       nocFifoDepth = int.tryParse(args[++i]) ?? nocFifoDepth;
     } else if (args[i] == '--top-name' && i + 1 < args.length) {
@@ -249,6 +252,7 @@ void main(List<String> args) async {
     bwWInData: List.generate(4, (k) => Logic(name: 'bw_w${k}_in_data', width: 16)),
     torus: torus,
     pipelineRouter: pipelineRouter,
+    pipelineNocHops: pipelineNocHops,
     useTileBlackbox: true,
     tileModuleName: 'mr4_mesh_tile_256',
   );
@@ -263,6 +267,7 @@ void main(List<String> args) async {
     rstN: Logic(name: 'rst_n'),
     uartRxd: Logic(name: 'uart_rxd'),
     torus: torus,
+    pipelineNocHops: pipelineNocHops,
     name: topName,
   );
   await nodeTop.build();

@@ -14,3 +14,4 @@ dependencies:
 dev_dependencies:
   test: ^1.24.0
   lints: ^6.1.0
+  rohd_vf: ^0.7.0

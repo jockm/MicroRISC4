@@ -70,23 +70,22 @@ With Phase 5 we have reached a realistic level of performance, and a more mature
 
 ### MR4 Core, etc
 
+#### 256-Core ASAP7 7 nm Inter-Supertile Pipelining & PDN Closure
+
+- **Context (Phase 5 Q.4 baseline, 0 DRC, `mixed` Vt, 8-stage, `BTB=16`, `sramDiv=3`):**
+  - `mr4_node256_tile_asap7` (Level 0, 1 core): **2,809.57 MHz** (internal FF→FF MET > 2,857 MHz, `sram_clk` MET +191.25 ps, VDD IR 0.78%, VSS IR 0.75%).
+  - `mr4_supertile16_asap7` (Level 1, 16 cores): **~2.0 GHz** real internal tile→tile (`u_tile_0_2 -> u_tile_0_1`, `-138.16 ps` @ 360 ps; reported 1,141.93 MHz reflects ideal-vs-propagated SDC clock latency on `n0_out_payload[9]`).
+  - `mr4_node256_asap7` (Level 2, 256 cores, 9.15 mm², 1 MB SRAM): **1,327.94 MHz** (`wns=-393.05 ps`, 93% util, avg IR VDD 1.0% / VSS 0.8%, worst-case hotspot VDD 27.80% / VSS 43.21%).
+- **Root Cause:** Local CPU and single-tile router already close > 2.86 GHz. Frequency drops at Levels 1 and 2 because adjacent macro boundaries (`mr4_mesh_tile_256` and `mr4_supertile_4x4`) are wired combinationally across 24–32 µm channels with no pipeline register slice, and coarse `M8`/`M9` PDN straps create localized IR hotspots at 9.15 mm².
+- **Work Items:**
+  1. Add a 1-deep registered skid buffer (reuse pattern from `hdl/mr4/lib/mesh_router.dart`) on inter-supertile NoC links (`valid`/`type`/`src`/`dst`/`payload`/`ready`) and boot-wave outputs in `hdl/mr4/lib/mr4_node256.dart` (gated by an opt-in flag, e.g. `--pipeline-inter-supertile`, to preserve existing tests). Optionally register inter-tile hops inside `Mr4Supertile4x4` as well.
+  2. Tighten `asic/mr4_supertile16_asap7/constraint.sdc` I/O delay constraints to account for propagated macro clock latency instead of ideal `0 ps` pads.
+  3. Densify `M8`/`M9` straps / bump grid in `asic/mr4_node256_asap7/pdn_asap7.tcl` to eliminate the worst-case VDD/VSS IR hotspots.
+  4. Verify protocol equivalence (no dropped/duplicated flits under backpressure) via `make asic-node256-check` and Verilator simulation (`make asic-node256-verilator`), then re-run `asap7-node256-flow` (~2.5 h / ~27.5 GB RAM).
+- **Target:** Level-2 `mr4_node256_asap7` ≥ **2.5 GHz**, **0 DRC**, worst-case VDD/VSS IR drop **< 5%**.
+- 
 #### New Floating Point Types
 We should explore BF16, Posits, and LNS floating point types either as replacements for FP16, or more likely as an additional type(s). In addition we should add FP8x2 and thus FP8 as an option. Question: should we make vector and matrix size configurable?
-
-#### Sleep
-We need the ability to put a core to sleep and be woken up by a trap.  This way they don't draw power when sitting idle waiting for a program
-
-#### Explore Event Driven Sleep
-Allowing parts of the core to sleep until they are activated.  This could be very useful for low power operation.
-
-#### Power Consumption
-We now run very fast, but we are power hungry.  64K cores can fit in the size of a credit card but needs 5000A at 0.77v 1.8v.  We need to explore making power consumption lower.  It's hard to establish a goal here but I would like a version of a cluster that can run with passive cooling only from a USB3.x Power Bank if at all possible.
-
-So we need to investigate low power options, including turning off parts of the core not in use.
-
-#### Memory Conveyer
-See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
-
 
 #### Make Sure We Are Using ROHD To The Fullest
 
@@ -105,9 +104,6 @@ Ethernet, max cores, etc
 
 ### Mr4OS
 
-#### Non Modal Full Screen Editor
-See the edit app in ParticleMan
-
 #### Possible Resident Compiler/Assembler Refactors
 Right now the built in `ASM.PRG` and `ACT4C.PRG` are single files that do everything.  However this carries some limits with it.  We should investigate if it might make sense to break these programs into multiple sub programs (`ASM_1.PRG`, `ASM_2.PRG`, etc; or `ACT4C_1.PRG`, `ACT4C_2.PRG`, etc) that have a master or shell program (`ASM.PRG`, `ACT4C.PRG`) that triggers each sub program (either writing temp files or using `spawn` and streaming the data between them).
 
@@ -115,15 +111,41 @@ This has the potential to allow for bigger programs, more symbols, or the like t
 
 I am not sure if we need this or not, but I would like to explore/discuss if it would be useful or not.
 
-### Overall
-
-#### Code Cleanup
+### Code Cleanup
 No Magic Numbers! Proper constants everywhere! All os relateded constants in sys.a4.  Function level comments, code level where appropraite. Nice modular functions where possible.
-
 
 ---
 
 ## Where do we go from here? (Phase 7)
+
+This is a pretty accomplished system and OS, but it is power hungry. It is time to focus on power consumption
+
+### MR4 Core, etc
+
+#### Sleep
+We need the ability to put a core to sleep and be woken up by a trap.  This way they don't draw power when sitting idle waiting for a program
+
+#### Explore Event Driven Sleep
+Allowing parts of the core to sleep until they are activated.  This could be very useful for low power operation.
+
+#### Power Consumption
+We now run very fast, but we are power hungry.  64K cores can fit in the size of a credit card but needs 5000A at 0.77v 1.8v.  We need to explore making power consumption lower.  It's hard to establish a goal here but I would like a version of a cluster that can run with passive cooling only from a USB3.x Power Bank if at all possible.
+
+So we need to investigate low power options, including turning off parts of the core not in use.
+
+#### Memory Conveyer
+See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
+
+#### Port to Pano G2
+Ethernet, max cores, etc
+
+---
+
+## Where do we go from here? (Phase 8)
+
+#### Memory Conveyer
+See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
+
 
 At this point we have reached a point of completion where I want to start talking about it in public.  It needs hand some hand written things:
 

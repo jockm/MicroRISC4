@@ -52,6 +52,12 @@ const u16 ERR_EMPTY     = 0x0001;
 const u16 ERR_IO        = 0x0002;
 const u16 ERR_EOF       = 0x0003;
 const u16 ERR_BUSY      = 0x0004;
+const u16 ERR_UNKNOWN   = 0xFFFF;
+
+const u16 EXIT_OK       = 0;
+const u16 EXIT_ERR      = 1;
+
+const u16 SYS_BUF_WORDS = 256;
 
 const u16 STDIO_CON     = 0xFFFF;
 const u16 DUP2_STDIN    = 0;
@@ -63,7 +69,9 @@ const u16 O_RDONLY      = 0;
 const u16 O_WRONLY      = 1;
 const u16 O_APPEND      = 2;
 
-const u16 DIRENTRY_WORDS = 19;
+const u16 DIRENTRY_WORDS   = 19;
+const u16 PROC_ENTRY_WORDS = 10;
+const u16 SYSTIME_WORDS    = 6;
 
 type DirEntry {
     u16 attr;
@@ -292,7 +300,7 @@ u16 sys_opendir(u16 *path, u16 *out_fd) {
 
 u16 sys_readdir(u16 dir_fd, DirEntry *ent) {
     _sys_p1 = ent;
-    _sys_p2 = 19;
+    _sys_p2 = DIRENTRY_WORDS;
     _sys_p3 = dir_fd;
     asm {
         LOAD16  R0, __sys_p1
@@ -362,7 +370,7 @@ u16 sys_write(u16 fd, u16 *src_buf, u16 byte_len, u16 *out_written) {
     _sys_p1 = src_buf;
     _sys_p2 = (byte_len + 1) >> 1;
     if (_sys_p2 > 256) {
-        _sys_p2 = 256;
+        _sys_p2 = SYS_BUF_WORDS;
         byte_len = 512;
     }
     _sys_p3 = (byte_len << 4) | (fd & 0x000F);
@@ -484,7 +492,7 @@ u16 sys_read(u16 fd, u16 *dst_buf, u16 max_words, u16 *out_words) {
 
 u16 sys_ps(u16 idx, ProcEntry *out_proc) {
     _sys_p1 = out_proc;
-    _sys_p2 = 10;
+    _sys_p2 = PROC_ENTRY_WORDS;
     _sys_p3 = idx;
     asm {
         LOAD16  R0, __sys_p1
@@ -589,7 +597,7 @@ u16 sys_stat(u16 *path, DirEntry *out_ent) {
         return _sys_r1;
     }
     _sys_p1 = out_ent;
-    _sys_p2 = 19;
+    _sys_p2 = DIRENTRY_WORDS;
     asm {
         LOAD16  R0, __sys_p1
         LD      R1, (R0)
@@ -628,7 +636,7 @@ u16 sys_getcwd(u16 *dst_buf, u16 max_words) {
 
 u16 sys_time(SysTime *out_time) {
     _sys_p1 = out_time;
-    _sys_p2 = 6;
+    _sys_p2 = SYSTIME_WORDS;
     asm {
         LOAD16  R0, __sys_p1
         LD      R1, (R0)

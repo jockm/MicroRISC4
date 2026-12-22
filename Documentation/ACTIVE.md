@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.2a — OS Constant Consolidation
-- Goal: Audit `mr4src/act4/os/*.a4` and `mr4src/act4/apps/*.a4` for hardcoded syscall IDs, MMIO addresses, buffer sizes, and exit codes; move shared OS constants into `mr4src/act4/lib/sys.a4`.
-- Verify: `make apps`, `make test-os`, `make test-act4c`.
+## Current Step: 6.2b — HDL Hygiene, `make analyze` Warnings & `_f16_min` Fix
+- Goal: Fix the pre-existing `test/fpu16_accelerator_test.dart` failure (`_f16_min` undefined symbol in `mr4asm`), clear the 30 `make analyze` warnings in `hdl/mr4/` (and optionally `swizzle`→`concat` infos if low-risk).
+- Verify: `make analyze`, `make test-rohd`, `make test-fp16`, `make asic-node256-check`.
 
 ## Upcoming Phase 6 Queue
 1. **6.2** Code cleanup, constants into `sys.a4`, `make analyze` warnings & `_f16_min` fix

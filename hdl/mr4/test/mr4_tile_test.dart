@@ -262,7 +262,7 @@ void main() {
       config: tileCfg,
     );
     await tile.build();
-    final tileSv = tile.generateSynth();
+    final tileSv = tile.dumpSystemVerilog();
 
     expect(tileSv, contains('module mr4_tile'));
     expect(tileSv, contains('mr4_sram_dp_2048x16'));
@@ -281,7 +281,7 @@ void main() {
       name: 'mr4_quad_top',
     );
     await hierTop.build();
-    final hierSv = hierTop.generateSynth();
+    final hierSv = hierTop.dumpSystemVerilog();
 
     expect(hierSv, contains('module mr4_quad_top'));
     expect(hierSv, contains('(* blackbox *)'));

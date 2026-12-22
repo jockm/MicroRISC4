@@ -111,7 +111,7 @@ void main() {
       await cpu.build();
 
       // Verify clean ASIC SystemVerilog generation (zero FPGA attributes / zero $readmemh)
-      final sv = cpu.generateSynth();
+      final sv = cpu.dumpSystemVerilog();
       expect(sv, isNot(contains('ram_style')),
           reason: 'ASIC RTL must not emit FPGA (* ram_style *) attributes');
       expect(sv, isNot(contains(r'$readmemh')),
@@ -176,7 +176,7 @@ void main() {
 
     await cpu.build();
 
-    final sv = cpu.generateSynth();
+    final sv = cpu.dumpSystemVerilog();
     expect(sv, isNot(contains('ram_style')));
     expect(sv, isNot(contains(r'$readmemh')));
     expect(sv, isNot(contains('blackbox')),
@@ -218,7 +218,7 @@ void main() {
       memoryTarget: MemoryTarget.asicSram,
     );
     await ic.build();
-    final icSv = ic.generateSynth();
+    final icSv = ic.dumpSystemVerilog();
     expect(icSv, isNot(contains('ram_style')));
     expect(icSv, contains('module mr4_sram_sp_128x16'));
 
@@ -238,7 +238,7 @@ void main() {
       memoryTarget: MemoryTarget.asicFlop,
     );
     await dc.build();
-    final dcSv = dc.generateSynth();
+    final dcSv = dc.dumpSystemVerilog();
     expect(dcSv, isNot(contains('ram_style')));
     expect(dcSv, isNot(contains('blackbox')));
 
@@ -260,7 +260,7 @@ void main() {
       memoryTarget: MemoryTarget.asicSram,
     );
     await ni.build();
-    final niSv = ni.generateSynth();
+    final niSv = ni.dumpSystemVerilog();
     expect(niSv, isNot(contains('ram_style')));
   });
 }

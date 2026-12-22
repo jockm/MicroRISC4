@@ -246,7 +246,7 @@ void main() {
       ),
     );
     await cpu.build();
-    final sv = cpu.generateSynth();
+    final sv = cpu.dumpSystemVerilog();
     expect(sv, contains('module KoggeStoneAdder16'));
     expect(sv, contains('module PrefixIncrementer16'));
     expect(sv, contains('ex_fwd_add_b_none_q'));

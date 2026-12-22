@@ -241,7 +241,7 @@ void main() {
     expect(top.outputs.keys.toSet(),
         containsAll(['uo_out', 'uio_out', 'uio_oe']));
 
-    final sv = top.generateSynth();
+    final sv = top.dumpSystemVerilog();
     expect(sv, contains('module tt_um_mr4'));
     expect(sv, isNot(contains('EHXPLLL')));
     expect(sv, isNot(contains('ODDRX1F')));

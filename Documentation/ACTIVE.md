@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.1a — ROHD Dependency Audit & Upgrade
-- Goal: Upgrade `rohd` (`0.6.11 → 0.7.x`), `rohd_hcl` (`0.2.1 → 0.3.x`), `rohd_vf` (`0.6.0 → 0.7.x`), and `rohd_cosim` (`0.3.0 → 0.4.x`) in `hdl/mr4/pubspec.yaml`, fixing any breaking API changes.
-- Verify: `make analyze`, `make test-rohd`, `make asic-fakeram-check`, `make asic-node256-check`.
+## Current Step: 6.1b — Memory Simulation & Tooling Evaluation
+- Goal: Benchmark pure-ROHD memory simulation speed vs Icarus/Verilator co-sim; check whether compiled `iverilog` fallbacks are still needed and evaluate debugger / waveform viewer ergonomics.
+- Verify: `make test-rohd`, benchmark numbers recorded in decision memo.
 
 ## Upcoming Phase 6 Queue
 1. **6.1** ROHD / `rohd_hcl` / `rohd_vf` audit & memory sim benchmark

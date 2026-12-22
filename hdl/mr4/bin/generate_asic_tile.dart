@@ -175,7 +175,7 @@ void main(List<String> args) async {
     uartDivisor: uartDivisor,
   );
   await singleTile.build();
-  final tileSv = singleTile.generateSynth();
+  final tileSv = singleTile.dumpSystemVerilog();
   final tileFile = File('${dir.path}/mr4_tile.sv');
   await tileFile.writeAsString(tileSv);
 
@@ -192,7 +192,7 @@ void main(List<String> args) async {
     name: topName,
   );
   await hierCluster.build();
-  final hierSv = hierCluster.generateSynth();
+  final hierSv = hierCluster.dumpSystemVerilog();
   final hierFile = File('${dir.path}/$topName.sv');
   await hierFile.writeAsString(hierSv);
 
@@ -209,7 +209,7 @@ void main(List<String> args) async {
     name: topName,
   );
   await simCluster.build();
-  final simSv = simCluster.generateSynth();
+  final simSv = simCluster.dumpSystemVerilog();
   final simFile = File('${dir.path}/${topName}_sim.sv');
   await simFile.writeAsString(simSv);
 

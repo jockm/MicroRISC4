@@ -98,7 +98,7 @@ class Mr4TinyTop extends Module {
 
     final cpuRxData = [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
     final cpuTxStatus =
-        mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
+        mux<Logic>(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     // QSPI <-> CpuCore external bus wires
     final icReqReady = Logic(name: 'ic_req_ready');

@@ -409,7 +409,7 @@ void main() {
     await qspi.build();
 
     // Check ASIC cleanliness of QspiMemController SV
-    final sv = qspi.generateSynth();
+    final sv = qspi.dumpSystemVerilog();
     expect(sv, isNot(contains('EHXPLLL')));
     expect(sv, isNot(contains('ODDRX1F')));
     expect(sv, isNot(contains('ram_style')));

@@ -62,7 +62,7 @@ void main() {
       await top.build();
 
       // Verify generated ASIC RTL is 100% free of FPGA primitives & $readmemh
-      final sv = top.generateSynth();
+      final sv = top.dumpSystemVerilog();
       expect(sv, contains('module mr4_asic_top'));
       expect(sv, contains('module mr4_sram_dp_2048x16'));
       expect(sv, contains('spi_sck'));
@@ -120,7 +120,7 @@ void main() {
     );
     await top.build();
 
-    final sv = top.generateSynth();
+    final sv = top.dumpSystemVerilog();
     expect(sv, contains('module mr4_asic_top'));
     expect(sv, isNot(contains('blackbox')));
     expect(sv, isNot(contains('EHXPLLL')));

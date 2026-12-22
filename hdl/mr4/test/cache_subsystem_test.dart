@@ -852,7 +852,7 @@ void main() {
           initialMemory: const {0x0100: 0x0000},
         );
         await top.build();
-        final sv = top.generateSynth();
+        final sv = top.dumpSystemVerilog();
         expect(sv, contains('FREQUENCY_PIN_CLKOS="$mhz"'));
         if (mhz > 48) {
           expect(sv, contains('FREQUENCY_PIN_CLKOS2="$mhz"'));

@@ -183,7 +183,7 @@ class QspiMemController extends Module {
     sdOeOut <= mux(
       isCmd,
       Const(0xD, width: 4), // 4'b1101: SD0=MOSI, SD1=HiZ, SD2=/WP=1, SD3=/HOLD=1
-      mux(isAddr | isWrite, Const(0xF, width: 4), Const(0, width: 4)),
+      mux<Logic>(isAddr | isWrite, Const(0xF, width: 4), Const(0, width: 4)),
     );
 
     // Helper: 24-bit byte address from 16-bit word address ({7'b0, word_addr, 1'b0})
@@ -246,7 +246,7 @@ class QspiMemController extends Module {
             activeIsWriteQ < dcWe,
             // Writes always go to PSRAM (CS1); reads respect use_flash
             activeIsFlashQ < (flashSel & (~dcWe)),
-            cmdShiftQ < mux(
+            cmdShiftQ < mux<Logic>(
               dcWe,
               Const(cmdQuadWrite, width: 8),
               Const(cmdQuadRead, width: 8),
@@ -334,7 +334,7 @@ class QspiMemController extends Module {
           ], orElse: [
             sckQ < 0,
             If(cntQ.eq(Const(0, width: 4)), then: [
-              cntQ < mux(
+              cntQ < mux<Logic>(
                 activeIsIcQ,
                 Const(compactCache ? 7 : 15, width: 4), // 2w=8 nibs or 4w=16 nibs
                 Const(3, width: 4), // 1 word = 4 nibbles

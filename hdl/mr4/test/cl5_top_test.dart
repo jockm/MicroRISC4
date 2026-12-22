@@ -214,7 +214,7 @@ void main() {
       expect(top.inputs.keys.toSet(), equals({'clk_25mhz', 'uart_rxd'}));
       expect(top.outputs.keys.toSet(), equals({'uart_txd'}));
 
-      final sv = top.generateSynth();
+      final sv = top.dumpSystemVerilog();
       expect(sv, contains('module Cl5Top'));
       expect(sv, contains('cl5_noc_fabric'));
       expect(sv, contains('uart_txd'));
@@ -380,7 +380,7 @@ void main() {
         await Simulator.endSimulation();
       }
 
-      final sv = top.generateSynth();
+      final sv = top.dumpSystemVerilog();
       expect(sv, contains('cl5_sdram_cluster'));
       expect(sv, contains('output logic [10:0] sdram_a'));
       expect(sv, contains('inout wire [15:0] sdram_d'));

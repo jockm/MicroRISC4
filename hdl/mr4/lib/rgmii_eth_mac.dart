@@ -392,7 +392,7 @@ class EthMacCore extends Module {
     for (var i = 0; i < 8; i++) {
       final lsb = c[0] ^ byteIn[i];
       c = [Const(0), c.slice(31, 1)].swizzle() ^
-          mux(lsb, Const(0xEDB88320, width: 32), Const(0, width: 32));
+          mux<Logic>(lsb, Const(0xEDB88320, width: 32), Const(0, width: 32));
     }
     return c;
   }
@@ -844,7 +844,7 @@ class EthMacCore extends Module {
         ),
       ),
     );
-    final txPreByte = mux(
+    final txPreByte = mux<Logic>(
       txIdxQ.eq(Const(7, width: 11)),
       Const(0xD5, width: 8),
       Const(0x55, width: 8),

@@ -307,7 +307,7 @@ void main() {
         ),
       );
       await top.build();
-      final sv = top.generateSynth();
+      final sv = top.dumpSystemVerilog();
       expect(sv, contains('RM_IHPSG13_1P_1024x16_c2_bm_bist'));
       expect(sv, contains('sram_clk_q'));
       expect(sv, contains('l0_valid_0'));

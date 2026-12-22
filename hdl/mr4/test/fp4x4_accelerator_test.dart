@@ -479,7 +479,7 @@ void main() {
         portBEn: Logic(name: 'en'),
       );
       await svMod.build();
-      final sv = svMod.generateSynth();
+      final sv = svMod.dumpSystemVerilog();
       expect(sv, isNot(contains('EHXPLLL')));
       expect(sv, isNot(contains('ODDRX1F')));
       expect(sv, isNot(contains('ram_style')));

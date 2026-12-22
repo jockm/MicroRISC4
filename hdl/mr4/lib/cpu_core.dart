@@ -1910,7 +1910,7 @@ class CpuCore extends Module {
         ? readRfFlat(rfAddAIdxQ!, rfAddAOhQ)
         : mux(rfUseRegLAsAddASrc, rfRegL, rfRegR);
     // Flat parallel select removes serial `rfUseOneAsAddBSrc` mux before `~`.
-    final rfAddBConstOne = mux(
+    final rfAddBConstOne = mux<Logic>(
       rfArithSubSrc,
       Const(0xFFFE, width: 16),
       Const(0x0001, width: 16),
@@ -2536,7 +2536,7 @@ class CpuCore extends Module {
               If(btbUpdTaken, then: [
                 btbValid[k] < 1,
                 btbCnt[k] <
-                    mux(
+                    mux<Logic>(
                       btbUpdPredTaken,
                       Const(3, width: 2), // saturate to strong taken (2'b11)
                       Const(2, width: 2), // allocate / promote to weak taken (2'b10)
@@ -2544,7 +2544,7 @@ class CpuCore extends Module {
               ], orElse: [
                 If(btbUpdPredTaken, then: [
                   btbCnt[k] <
-                      mux(
+                      mux<Logic>(
                         btbCnt[k].eq(Const(3, width: 2)),
                         Const(2, width: 2), // 11 -> 10 (keeps loop re-entry predicted!)
                         Const(1, width: 2), // 10 -> 01 (demote to weak not-taken)

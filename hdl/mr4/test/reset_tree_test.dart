@@ -47,7 +47,7 @@ void main() {
       await dut.build();
 
       // Verify SV has 4 keep-preserved mr4_reset_repeater instances and no group repeaters
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(
         RegExp(r'\bmr4_reset_repeater\s+rst_tree_core_\d+').allMatches(sv).length,
         equals(4),
@@ -100,7 +100,7 @@ void main() {
       await dut.build();
 
       // 2 group repeaters (16 / 8) + 16 leaf repeaters = 18 instances
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(
         RegExp(r'\bmr4_reset_repeater\s+rst_tree_grp_\d+').allMatches(sv).length,
         equals(2),
@@ -167,7 +167,7 @@ void main() {
         workerMemWords: 2048,
       );
       await top.build();
-      final sv = top.generateSynth();
+      final sv = top.dumpSystemVerilog();
       expect(
         RegExp(r'\bmr4_reset_repeater\s+ulx3s_rst_core_\d+').allMatches(sv).length,
         equals(8),

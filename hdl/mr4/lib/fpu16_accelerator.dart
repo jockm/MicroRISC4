@@ -197,8 +197,8 @@ class Fpu16Accelerator extends Module {
     final cmpGt = (~anyNaN) & (~cmpEq) & (~cmpLt);
     final fcmpRes = [Const(0, width: 12), anyNaN, cmpGt, cmpEq, cmpLt].swizzle();
 
-    final fminZero = mux(aSign | bSignRaw, Const(0x8000, width: 16), Const(0, width: 16));
-    final fmaxZero = mux(aSign & bSignRaw, Const(0x8000, width: 16), Const(0, width: 16));
+    final fminZero = mux<Logic>(aSign | bSignRaw, Const(0x8000, width: 16), Const(0, width: 16));
+    final fmaxZero = mux<Logic>(aSign & bSignRaw, Const(0x8000, width: 16), Const(0, width: 16));
     final fminRes = mux(
       aIsNaN & bIsNaN,
       Const(qNaN, width: 16),
@@ -510,7 +510,7 @@ class Fpu16Accelerator extends Module {
                   resQ < Const(qNaN, width: 16),
                   flagsQ <
                       (baseFlags |
-                          mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                          mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                               Const(0, width: 5))),
                   busyQ < 0,
                 ], orElse: [
@@ -547,7 +547,7 @@ class Fpu16Accelerator extends Module {
                   resQ < Const(qNaN, width: 16),
                   flagsQ <
                       (baseFlags |
-                          mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                          mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                               Const(0, width: 5))),
                   busyQ < 0,
                 ], orElse: [
@@ -562,7 +562,7 @@ class Fpu16Accelerator extends Module {
                       resQ < [aSign ^ bSignRaw, Const(31, width: 5), Const(0, width: 10)].swizzle(),
                       flagsQ <
                           (baseFlags |
-                              mux(aIsInf, Const(0, width: 5),
+                              mux<Logic>(aIsInf, Const(0, width: 5),
                                   Const(flagDz, width: 5))),
                       busyQ < 0,
                     ], orElse: [
@@ -594,7 +594,7 @@ class Fpu16Accelerator extends Module {
                   resQ < Const(qNaN, width: 16),
                   flagsQ <
                       (baseFlags |
-                          mux(aIsSNaN, Const(flagNv, width: 5),
+                          mux<Logic>(aIsSNaN, Const(flagNv, width: 5),
                               Const(0, width: 5))),
                   busyQ < 0,
                 ], orElse: [
@@ -665,7 +665,7 @@ class Fpu16Accelerator extends Module {
                 resQ < fcmpRes,
                 flagsQ <
                     (baseFlags |
-                        mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                        mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                             Const(0, width: 5))),
                 busyQ < 0,
               ]),
@@ -681,7 +681,7 @@ class Fpu16Accelerator extends Module {
                 resQ < fminRes,
                 flagsQ <
                     (baseFlags |
-                        mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                        mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                             Const(0, width: 5))),
                 busyQ < 0,
               ]),
@@ -689,7 +689,7 @@ class Fpu16Accelerator extends Module {
                 resQ < fmaxRes,
                 flagsQ <
                     (baseFlags |
-                        mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                        mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                             Const(0, width: 5))),
                 busyQ < 0,
               ]),
@@ -842,8 +842,8 @@ class Fpu16Accelerator extends Module {
               resQ <
                   mux(
                     ftoiSigned,
-                    mux(aSign, Const(0x8000, width: 16), Const(0x7FFF, width: 16)),
-                    mux(aSign, Const(0x0000, width: 16), Const(0xFFFF, width: 16)),
+                    mux<Logic>(aSign, Const(0x8000, width: 16), Const(0x7FFF, width: 16)),
+                    mux<Logic>(aSign, Const(0x0000, width: 16), Const(0xFFFF, width: 16)),
                   ),
               flagsQ < (flagsQ | Const(flagNv, width: 5)),
             ], orElse: [
@@ -1007,7 +1007,7 @@ class Fpu16Accelerator extends Module {
           resQ < Const(qNaN, width: 16),
           flagsQ <
               (baseFlags |
-                  mux(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                  mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
                       Const(0, width: 5))),
           busyQ < 0,
         ], orElse: [

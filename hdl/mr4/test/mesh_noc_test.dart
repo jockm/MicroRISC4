@@ -559,7 +559,7 @@ void main() {
         name: 'mr4_mesh16_top',
       );
       await cluster.build();
-      final sv = cluster.generateSynth();
+      final sv = cluster.dumpSystemVerilog();
 
       expect(
         RegExp(r'\bmr4_mesh_tile\s+u_tile_\d+_\d+').allMatches(sv).length,
@@ -592,7 +592,7 @@ void main() {
         ),
       );
       await tile.build();
-      final sv = tile.generateSynth();
+      final sv = tile.dumpSystemVerilog();
       expect(sv.contains('module mr4_mesh_tile'), isTrue);
       expect(sv.contains('fakeram7_2048x39'), isTrue);
       expect(sv.contains('EHXPLLL'), isFalse);
@@ -793,7 +793,7 @@ void main() {
         ),
       );
       await tile.build();
-      final sv = tile.generateSynth();
+      final sv = tile.dumpSystemVerilog();
       expect(sv, contains('module mr4_mesh_tile'));
       expect(sv, contains('out_buf_n'));
       expect(sv, contains('out_buf_s'));

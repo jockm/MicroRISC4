@@ -220,7 +220,7 @@ void main() {
         name: 'mr4_mesh_tile_256',
       );
       await tile.build();
-      final tileSv = tile.generateSynth();
+      final tileSv = tile.dumpSystemVerilog();
       expect(tileSv, contains('module mr4_mesh_tile_256'));
       expect(tileSv, contains('bw_e_out_valid'));
       expect(tileSv, contains('bw_s_out_data'));
@@ -264,7 +264,7 @@ void main() {
         useTileBlackbox: true,
       );
       await st.build();
-      final stSv = st.generateSynth();
+      final stSv = st.dumpSystemVerilog();
       expect(stSv, contains('module mr4_supertile_4x4'));
       expect(stSv, contains('`ifndef MR4_HIER_SIM'));
       for (var y = 0; y < 4; y++) {
@@ -280,7 +280,7 @@ void main() {
         torus: false,
       );
       await top.build();
-      final topSv = top.generateSynth();
+      final topSv = top.dumpSystemVerilog();
       expect(topSv, contains('module mr4_node256_top'));
       expect(topSv, contains('`ifndef MR4_HIER_SIM'));
       for (var sy = 0; sy < 4; sy++) {

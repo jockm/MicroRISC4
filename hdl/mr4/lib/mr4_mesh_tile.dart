@@ -210,7 +210,7 @@ class Mr4MeshTile extends Module {
 
     final cpuRxData = [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
     final cpuTxStatus =
-        mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
+        mux<Logic>(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     final nocRdataBus = Logic(name: 'noc_rdata_bus', width: 16);
     final nocTrapReq = Logic(name: 'noc_trap_req');

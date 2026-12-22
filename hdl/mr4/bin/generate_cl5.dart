@@ -169,7 +169,7 @@ void main(List<String> args) async {
   await top.build();
 
   print('Synthesizing to SystemVerilog...');
-  final generatedSv = top.generateSynth();
+  final generatedSv = top.dumpSystemVerilog();
 
   final dir = Directory(outDir);
   if (!dir.existsSync()) {

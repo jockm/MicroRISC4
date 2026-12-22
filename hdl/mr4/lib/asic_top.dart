@@ -80,7 +80,7 @@ class AsicTop extends Module {
     final txBusyLatch = Logic(name: 'tx_busy_latch');
 
     final cpuRxData = [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
-    final cpuTxStatus = mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
+    final cpuTxStatus = mux<Logic>(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     // Explicitly tie off unused optional interfaces (no SDRAM/NoC on single-core AsicTop)
     final effectiveConfig = CpuConfig(

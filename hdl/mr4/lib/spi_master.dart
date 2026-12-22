@@ -81,7 +81,7 @@ class SpiMaster extends Module {
     final txShift = Logic(name: 'tx_shift', width: 8);
     final rxShift = Logic(name: 'rx_shift', width: 8);
 
-    final halfDiv = mux(
+    final halfDiv = mux<Logic>(
       regFastClk,
       Const(fastHalfDiv, width: 8),
       Const(slowHalfDiv, width: 8),

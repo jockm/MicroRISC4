@@ -7,9 +7,9 @@ environment:
   sdk: '>=3.0.0 <4.0.0'
 
 dependencies:
-  rohd: ^0.6.2
-  rohd_hcl: any
-  rohd_cosim: ^0.3.0
+  rohd: ^0.7.7
+  rohd_hcl: ^0.3.5
+  rohd_cosim: ^0.4.0
 
 dev_dependencies:
   test: ^1.24.0

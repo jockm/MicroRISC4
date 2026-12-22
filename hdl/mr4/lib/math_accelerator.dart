@@ -226,7 +226,7 @@ class MathAccelerator extends Module {
     Logic sraStage(Logic v, int shift, Logic sel) {
       final shifted = [
         Const(0, width: shift) |
-            mux(v[31], Const((1 << shift) - 1, width: shift),
+            mux<Logic>(v[31], Const((1 << shift) - 1, width: shift),
                 Const(0, width: shift)),
         v.slice(31, shift),
       ].swizzle();

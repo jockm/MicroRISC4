@@ -463,7 +463,7 @@ _add_next:
     await dut.build();
 
     // Verify ASIC-clean SystemVerilog with two 512x16 1P macro banks and zero FPGA primitives
-    final sv = dut.generateSynth();
+    final sv = dut.dumpSystemVerilog();
     expect(sv, contains('mr4_sram_sp_512x16'));
     expect(sv, isNot(contains('EHXPLLL')));
     expect(sv, isNot(contains('ODDRX1F')));
@@ -526,7 +526,7 @@ _add_next:
       ),
     );
     await dut.build();
-    final sv = dut.generateSynth();
+    final sv = dut.dumpSystemVerilog();
     expect(sv, contains('module mr4_ihp_sram_sp_1024x16'));
     expect(sv, contains('RM_IHPSG13_1P_1024x16_c2_bm_bist'));
     expect(sv, contains(".A_DLY       (1'b1)"));
@@ -566,7 +566,7 @@ _add_next:
         ),
       );
       await dut.build();
-      final sv = dut.generateSynth();
+      final sv = dut.dumpSystemVerilog();
       expect(sv, contains('module mr4_sky130_sram_dp_${depth}x16'));
       expect(sv, contains('sky130_sram_2kbyte_1rw1r_32x512_8'));
       expect(sv, contains("port_b_addr[0] ? 4'b1100 : 4'b0011"));
@@ -602,7 +602,7 @@ _add_next:
       ),
     );
     await ng45.build();
-    final sv45 = ng45.generateSynth();
+    final sv45 = ng45.dumpSystemVerilog();
     expect(sv45, contains('module mr4_fakeram45_sp_1024x16'));
     expect(sv45, contains('fakeram45_1024x32'));
     expect(sv45, contains("32'h0000_FFFF"));
@@ -627,7 +627,7 @@ _add_next:
       ),
     );
     await a7.build();
-    final sv7 = a7.generateSynth();
+    final sv7 = a7.dumpSystemVerilog();
     expect(sv7, contains('module mr4_fakeram7_sp_2048x16'));
     expect(sv7, contains('fakeram7_2048x39'));
   });

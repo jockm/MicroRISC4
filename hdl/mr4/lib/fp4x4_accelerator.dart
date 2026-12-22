@@ -408,7 +408,7 @@ class Fp4x4Accelerator extends Module {
               mux(
                 abs15.lt(Const(0x4300, width: 15)),
                 Const(5, width: 3),
-                mux(
+                mux<Logic>(
                   abs15.lte(Const(0x4500, width: 15)),
                   Const(6, width: 3),
                   Const(7, width: 3),
@@ -566,7 +566,7 @@ class Fp4x4Accelerator extends Module {
       mux(
         canNorm,
         exp6Norm,
-        mux(subCarryToNorm, Const(1, width: 6), Const(0, width: 6)),
+        mux<Logic>(subCarryToNorm, Const(1, width: 6), Const(0, width: 6)),
       ),
     );
 

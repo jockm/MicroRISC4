@@ -295,7 +295,7 @@ class Mr4MeshRouter extends Module {
       final nextPtr = Logic(name: 'rr_next_${dirNames[outIdx]}', width: ptrWidth);
       Combinational([
         nextPtr < rrPtr,
-        IfBlock([
+        If.block([
           Iff(grants[0], [nextPtr < Const(1 % k, width: ptrWidth)]),
           for (var c = 1; c < k; c++)
             ElseIf(grants[c], [
@@ -315,7 +315,7 @@ class Mr4MeshRouter extends Module {
         selSc < Const(0, width: coreIdWidth),
         selDc < Const(0, width: coreIdWidth),
         selP < Const(0, width: dw),
-        IfBlock([
+        If.block([
           Iff(grants[0], [
             selT < srcT[cands[0]],
             selSc < srcSc[cands[0]],

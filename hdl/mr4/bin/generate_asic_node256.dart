@@ -208,7 +208,7 @@ void main(List<String> args) async {
     name: 'mr4_mesh_tile_256',
   );
   await singleTile.build();
-  final tileSv = singleTile.generateSynth();
+  final tileSv = singleTile.dumpSystemVerilog();
   final tileFile = File('${dir.path}/mr4_mesh_tile_256.sv');
   await tileFile.writeAsString(tileSv);
 
@@ -253,7 +253,7 @@ void main(List<String> args) async {
     tileModuleName: 'mr4_mesh_tile_256',
   );
   await supertile.build();
-  final stSv = supertile.generateSynth();
+  final stSv = supertile.dumpSystemVerilog();
   final stFile = File('${dir.path}/mr4_supertile_4x4.sv');
   await stFile.writeAsString(stSv);
 
@@ -266,7 +266,7 @@ void main(List<String> args) async {
     name: topName,
   );
   await nodeTop.build();
-  final topSv = nodeTop.generateSynth();
+  final topSv = nodeTop.dumpSystemVerilog();
   final topFile = File('${dir.path}/$topName.sv');
   await topFile.writeAsString(topSv);
 
@@ -314,7 +314,7 @@ void main(List<String> args) async {
       definitionName: rtrName,
     );
     await rtr.build();
-    final rtrSv = rtr.generateSynth();
+    final rtrSv = rtr.dumpSystemVerilog();
     await File('${dir.path}/$rtrName.sv').writeAsString(rtrSv);
   }
 

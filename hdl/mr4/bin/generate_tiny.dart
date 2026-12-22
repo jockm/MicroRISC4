@@ -72,7 +72,7 @@ void main(List<String> args) async {
   await top.build();
 
   print('Synthesizing Tiny Tapeout SystemVerilog...');
-  final sv = top.generateSynth();
+  final sv = top.dumpSystemVerilog();
 
   final dir = Directory(outDir);
   if (!dir.existsSync()) {

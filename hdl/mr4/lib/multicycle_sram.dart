@@ -611,7 +611,7 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
               sramWeQ < portBWe,
               sramEnQ < 1,
               ownerQ <
-                  mux(
+                  mux<Logic>(
                     portBWe,
                     Const(_ownerBWrite, width: 2),
                     Const(_ownerBRead, width: 2),

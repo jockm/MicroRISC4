@@ -113,7 +113,7 @@ class Mr4Tile extends Module {
 
     final cpuRxData = [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
     final cpuTxStatus =
-        mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
+        mux<Logic>(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     // Late-bound NoC feedback wires into CpuCore
     final nocRdataBus = Logic(name: 'noc_rdata_bus', width: 16);

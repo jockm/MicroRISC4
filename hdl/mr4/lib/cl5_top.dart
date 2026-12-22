@@ -225,7 +225,7 @@ class Cl5Top extends Module {
     final mboxTrapVecConst = Const(mboxTrapVec & 0x0F, width: 4);
 
     cpuRxData <= [uartRxValid, Const(0, width: 7), uartRxdLatch].swizzle();
-    cpuTxStatus <= mux(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
+    cpuTxStatus <= mux<Logic>(txBusyLatch, Const(1, width: 16), Const(0, width: 16));
 
     // Core 0: Primary UART / Monitor / OS core
     final core0ExtCache =

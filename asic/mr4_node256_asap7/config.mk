@@ -47,9 +47,10 @@ export MACRO_PLACE_HALO       ?= 4 4
 export MACRO_PLACE_CHANNEL    ?= 16 16
 export GDS_ALLOW_EMPTY        ?= fakeram.*
 
-# 4x4 grid of 520 x 1000 um supertiles + 24/32 um routing channels = 2200 x 4160 um (9.15 mm^2)
-export DIE_AREA              ?= 0 0 2200 4160
-export CORE_AREA             ?= 16 16 2184 4144
+# 4x4 grid of 520 x 1000 um supertiles + 48/64 um routing channels = 2272 x 4256 um (9.67 mm^2)
+# (2x wider channels than Phase 5 to give 192 RegisteredNocHop skid buffers routing headroom)
+export DIE_AREA              ?= 0 0 2272 4256
+export CORE_AREA             ?= 16 16 2256 4240
 # Unlock M8 (H) and M9 (V) above Level-1 supertile M1-M7 obstructions (ASAP7 defaults to M7)
 export MAX_ROUTING_LAYER       = M9
 export MAX_CLK_ROUTING_LAYER   = M9

@@ -17,6 +17,8 @@ class CpuConfig {
   final bool enableMathAccel;
   final bool enableFpu;
   final bool enableFp4;
+  final bool enableFp8;
+  final bool enableBf16;
   final bool enableVec;
   final bool enableEth;
   final bool enableSpi;
@@ -61,6 +63,8 @@ class CpuConfig {
     this.enableMathAccel = false,
     this.enableFpu = false,
     this.enableFp4 = false,
+    this.enableFp8 = false,
+    this.enableBf16 = false,
     this.enableVec = false,
     this.enableEth = false,
     this.enableSpi = false,
@@ -122,6 +126,8 @@ class CpuConfig {
       (enableSdramCache ? MicroRISC4Constants.capSdramCache : 0) |
       (isPipelined ? MicroRISC4Constants.capPipelined : 0) |
       (enableFp4 ? MicroRISC4Constants.capFp4 : 0) |
+      (enableFp8 ? MicroRISC4Constants.capFp8 : 0) |
+      (enableBf16 ? MicroRISC4Constants.capBf16 : 0) |
       (enableVec ? MicroRISC4Constants.capVec : 0) |
       (enableEth ? MicroRISC4Constants.capEth : 0);
 

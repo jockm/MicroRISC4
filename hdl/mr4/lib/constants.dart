@@ -37,6 +37,8 @@ abstract class MicroRISC4Constants {
   static const int capFp4          = 1 << 11; // 0x0800: OCP MXFP4 (E2M1) fp4x4 SIMD & dot-product unit @ 0x0038-0x003C
   static const int capVec          = 1 << 12; // 0x1000: SRAM-Streaming Vector Engine (fp4x4 & f16 DMA) @ 0x0040-0x0047
   static const int capEth          = 1 << 13; // 0x2000: Hardware Ethernet MAC (RGMII + MDIO) @ 0x0048-0x004F
+  static const int capFp8          = 1 << 14; // 0x4000: OCP FP8 (E4M3FN/E5M2) fp8x2 SIMD & dot @ 0x0050-0x0054
+  static const int capBf16         = 1 << 15; // 0x8000: Brain Float16 (BF16) IEEE RNE unit @ 0x0058-0x005C
 
   // Lean Direct-Addressed NoC Ring & Doorbell MMIO Registers (0x0020-0x002A)
   static const int addrNocTxData    = 0x0020; // W: send 16-bit DATA word to dstCore
@@ -86,6 +88,20 @@ abstract class MicroRISC4Constants {
   static const int addrEthMac1      = 0x004D; // R/W: MAC bytes [3:2] LE (reset 0x3452)
   static const int addrEthMac2      = 0x004E; // R/W: MAC bytes [5:4] LE (reset 0x0100)
   static const int addrEthMdio      = 0x004F; // W: {mdio_oe@2, mdio_o@1, mdc@0}; R: {mdio_i@15, 12'b0, oe, o, mdc}
+
+  // OCP FP8 (E4M3FN / E5M2) 2-Lane SIMD & Dot-Product Accelerator MMIO (0x0050-0x0054, CPU_CAPS.b14)
+  static const int addrFp8A         = 0x0050; // R/W: Packed fp8x2 operand A (or f16 for convert/pack)
+  static const int addrFp8B         = 0x0051; // R/W: Packed fp8x2 operand B (or lane selector [0])
+  static const int addrFp8CmdStat   = 0x0052; // W: {fmt@6, lane@4, cmd[3:0]}; R: {15'b0, busy}
+  static const int addrFp8Res       = 0x0053; // R:   16-bit result (fp8x2, scalar fp8, or f16)
+  static const int addrFp8Acc       = 0x0054; // R/W: Running IEEE-754 f16 accumulator for DOT_ACC
+
+  // Brain Float16 (BF16) Accelerator MMIO (0x0058-0x005C, CPU_CAPS.b15)
+  static const int addrBf16A        = 0x0058; // R/W: Operand A (bf16 or int16/uint16)
+  static const int addrBf16B        = 0x0059; // R/W: Operand B (bf16)
+  static const int addrBf16CmdStat  = 0x005A; // W: {clr_flags@15, cmd[3:0]}; R: {10'b0, flags[4:0], busy}
+  static const int addrBf16Res      = 0x005B; // R:   16-bit result
+  static const int addrBf16Flags    = 0x005C; // R/W: sticky flags {NV, DZ, OF, UF, NX}
 
   // Primary Opcodes (Bits [7:4])
   static const int opLdReg      = 0x0;

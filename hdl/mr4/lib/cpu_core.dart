@@ -10,6 +10,8 @@ import 'constants.dart';
 import 'cpu_config.dart';
 import 'fpu16_accelerator.dart';
 import 'fp4x4_accelerator.dart';
+import 'fp8x2_accelerator.dart';
+import 'bf16_accelerator.dart';
 import 'vector_engine.dart';
 import 'math_accelerator.dart';
 import 'memory_factory.dart';
@@ -309,6 +311,42 @@ class CpuCore extends Module {
     final isFp4Match =
         (config.enableFp4 && fp4Match != null) ? fp4Match : Const(0);
 
+    // OCP FP8 (E4M3FN / E5M2) 2-Lane SIMD & Dot-Product Unit (0x0050-0x0054)
+    Logic? fp8Rdata;
+    Logic? fp8Match;
+    if (config.enableFp8) {
+      final fp8Unit = Fp8x2Accelerator(
+        clk: clk,
+        rstN: rstN,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+      );
+      fp8Rdata = fp8Unit.rdata;
+      fp8Match = fp8Unit.match;
+    }
+    final isFp8Match =
+        (config.enableFp8 && fp8Match != null) ? fp8Match : Const(0);
+
+    // Brain Float16 (BF16) Coprocessor (0x0058-0x005C)
+    Logic? bf16Rdata;
+    Logic? bf16Match;
+    if (config.enableBf16) {
+      final bf16Unit = Bf16Accelerator(
+        clk: clk,
+        rstN: rstN,
+        portBAddr: portBAddr,
+        portBWdata: portBWdata,
+        portBWe: portBWe,
+        portBEn: portBEn,
+      );
+      bf16Rdata = bf16Unit.rdata;
+      bf16Match = bf16Unit.match;
+    }
+    final isBf16Match =
+        (config.enableBf16 && bf16Match != null) ? bf16Match : Const(0);
+
     // SRAM-Streaming Vector Engine Conditional Instantiation (0x0040-0x0047)
     Logic? vecRdata;
     Logic? vecMatch;
@@ -442,6 +480,18 @@ class CpuCore extends Module {
         effMmio = effMmio |
             addr.slice(15, 3).eq(Const(
                 (MicroRISC4Constants.addrEthCtrlStat >> 3) & 0x1FFF,
+                width: 13));
+      }
+      if (config.enableFp8) {
+        effMmio = effMmio |
+            addr.slice(15, 3).eq(Const(
+                (MicroRISC4Constants.addrFp8A >> 3) & 0x1FFF,
+                width: 13));
+      }
+      if (config.enableBf16) {
+        effMmio = effMmio |
+            addr.slice(15, 3).eq(Const(
+                (MicroRISC4Constants.addrBf16A >> 3) & 0x1FFF,
                 width: 13));
       }
       return effMmio;
@@ -597,18 +647,26 @@ class CpuCore extends Module {
                         isFp4Match,
                         fp4Rdata ?? Const(0, width: 16),
                         mux(
-                          isVecMatch,
-                          vecRdata ?? Const(0, width: 16),
+                          isFp8Match,
+                          fp8Rdata ?? Const(0, width: 16),
                           mux(
-                            isSpiMatch,
-                            spiRdata ?? Const(0, width: 16),
+                            isBf16Match,
+                            bf16Rdata ?? Const(0, width: 16),
                             mux(
-                              isNocMatch,
-                              nocRdataIn,
+                              isVecMatch,
+                              vecRdata ?? Const(0, width: 16),
                               mux(
-                                isEthMatch,
-                                ethRdataIn,
-                                Const(0, width: 16),
+                                isSpiMatch,
+                                spiRdata ?? Const(0, width: 16),
+                                mux(
+                                  isNocMatch,
+                                  nocRdataIn,
+                                  mux(
+                                    isEthMatch,
+                                    ethRdataIn,
+                                    Const(0, width: 16),
+                                  ),
+                                ),
                               ),
                             ),
                           ),

@@ -67,6 +67,8 @@ CAP_PIPELINED    = 1 << 10
 CAP_FP4          = 1 << 11
 CAP_VEC          = 1 << 12
 CAP_ETH          = 1 << 13
+CAP_FP8          = 1 << 14
+CAP_BF16         = 1 << 15
 ADDR_ETH_CTRL_STAT = 0x0048
 ADDR_ETH_RX_LEN    = 0x0049
 ADDR_ETH_DATA      = 0x004A
@@ -1538,6 +1540,16 @@ class MicroRISC4Sim:
         self.fp4_b = 0
         self.fp4_res = 0
         self.fp4_acc = 0
+        self.enable_fp8 = False
+        self.fp8_a = 0
+        self.fp8_b = 0
+        self.fp8_res = 0
+        self.fp8_acc = 0
+        self.enable_bf16 = False
+        self.bf16_a = 0
+        self.bf16_b = 0
+        self.bf16_res = 0
+        self.bf16_flags = 0
         self.enable_vec = False
         self.vec_dst = 0
         self.vec_src_a = 0
@@ -2025,6 +2037,376 @@ class MicroRISC4Sim:
         res, _ = self._fp16_norm_round(big_s, big_e, r_sig)
         return res
 
+    @staticmethod
+    def _fp8_to_f16_bits(byte: int, fmt: int) -> int:
+        b = byte & 0xFF
+        s = (b >> 7) & 1
+        if fmt == 1:  # OCP E5M2
+            e = (b >> 2) & 0x1F
+            m = b & 0x3
+            if e == 31 and m != 0:
+                return (s << 15) | 0x7E00
+            return (s << 15) | (e << 10) | (m << 8)
+        # OCP E4M3FN
+        e = (b >> 3) & 0xF
+        m = b & 0x7
+        if e == 0xF and m == 0x7:
+            return (s << 15) | 0x7E00
+        if e == 0 and m == 0:
+            return s << 15
+        if e == 0:
+            mag = m
+            shift = 0
+            while (mag & 0x8) == 0:
+                mag <<= 1
+                shift += 1
+            return (s << 15) | ((9 - shift) << 10) | ((mag & 0x7) << 7)
+        return (s << 15) | ((e + 8) << 10) | (m << 7)
+
+    @staticmethod
+    def _f16_bits_to_double(bits: int) -> float:
+        u = bits & 0xFFFF
+        s = (u >> 15) & 1
+        e = (u >> 10) & 0x1F
+        m = u & 0x3FF
+        sign = -1.0 if s else 1.0
+        if e == 0:
+            return sign * (2.0 ** -14) * (m / 1024.0)
+        if e == 31:
+            return sign * float("inf") if m == 0 else float("nan")
+        return sign * (2.0 ** (e - 15)) * (1.0 + m / 1024.0)
+
+    @staticmethod
+    def _double_to_f16_bits(x: float) -> int:
+        import math
+        if math.isnan(x):
+            return 0x7E00
+        s = 1 if math.copysign(1.0, x) < 0 else 0
+        ax = abs(x)
+        if math.isinf(ax):
+            return (s << 15) | 0x7C00
+        if ax == 0.0:
+            return s << 15
+        if ax < (2.0 ** -14):
+            scaled = ax * (2.0 ** 24)
+            mant = int(math.floor(scaled))
+            frac = scaled - mant
+            if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+                mant += 1
+            if mant >= 1024:
+                return (s << 15) | (1 << 10)
+            return (s << 15) | mant
+        exp = 0
+        norm = ax
+        while norm >= 2.0:
+            norm *= 0.5
+            exp += 1
+        while norm < 1.0:
+            norm *= 2.0
+            exp -= 1
+        biased = exp + 15
+        if biased >= 31:
+            return (s << 15) | 0x7C00
+        scaled = (norm - 1.0) * 1024.0
+        mant = int(math.floor(scaled))
+        frac = scaled - mant
+        if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+            mant += 1
+            if mant == 1024:
+                mant = 0
+                biased += 1
+                if biased >= 31:
+                    return (s << 15) | 0x7C00
+        return (s << 15) | (biased << 10) | mant
+
+    @classmethod
+    def _f16_to_fp8_bits(cls, f16: int, fmt: int) -> int:
+        import math
+        u = f16 & 0xFFFF
+        s = (u >> 15) & 1
+        e = (u >> 10) & 0x1F
+        m = u & 0x3FF
+        if fmt == 1:  # E5M2
+            if e == 31:
+                return (s << 7) | (0x7E if m != 0 else 0x7C)
+            top = (e << 2) | (m >> 8)
+            rem = m & 0xFF
+            rounded = top + (1 if (rem > 0x80 or (rem == 0x80 and (top & 1) == 1)) else 0)
+            return (s << 7) | 0x7C if rounded >= (31 << 2) else (s << 7) | rounded
+        # E4M3FN
+        if e == 31:
+            return (s << 7) | (0x7F if m != 0 else 0x7E)
+        val = abs(cls._f16_bits_to_double(u))
+        if val == 0.0:
+            return s << 7
+        if val >= 448.0:
+            return (s << 7) | 0x7E
+        if val < (2.0 ** -6):
+            scaled = val * (2.0 ** 9)
+            mant = int(math.floor(scaled))
+            frac = scaled - mant
+            if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+                mant += 1
+            return (s << 7) | (1 << 3) if mant >= 8 else (s << 7) | mant
+        exp = 0
+        norm = val
+        while norm >= 2.0:
+            norm *= 0.5
+            exp += 1
+        while norm < 1.0:
+            norm *= 2.0
+            exp -= 1
+        biased = exp + 7
+        scaled = (norm - 1.0) * 8.0
+        mant = int(math.floor(scaled))
+        frac = scaled - mant
+        if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+            mant += 1
+            if mant == 8:
+                mant = 0
+                biased += 1
+        if biased > 15 or (biased == 15 and mant >= 7):
+            return (s << 7) | 0x7E
+        return (s << 7) | (biased << 3) | mant
+
+    def _exec_fp8_cmd(self, cmd_word: int):
+        """Exact mirror of hardware Fp8x2Accelerator (0x0050-0x0054, OCP E4M3FN/E5M2)."""
+        cmd = cmd_word & 0x0F
+        lane = (cmd_word >> 4) & 0x01
+        fmt = (cmd_word >> 6) & 0x01
+        a = self.fp8_a & 0xFFFF
+        b = self.fp8_b & 0xFFFF
+        a0, a1 = a & 0xFF, (a >> 8) & 0xFF
+        b0, b1 = b & 0xFF, (b >> 8) & 0xFF
+        qnan = 0x7E if fmt == 1 else 0x7F
+
+        def is_nan(x: int) -> bool:
+            return (((x >> 2) & 0x1F) == 31 and (x & 3) != 0) if fmt == 1 else (((x >> 3) & 0xF) == 15 and (x & 7) == 7)
+
+        def binop(x: int, y: int, fn) -> int:
+            if is_nan(x) or is_nan(y):
+                return qnan
+            r = fn(self._f16_bits_to_double(self._fp8_to_f16_bits(x, fmt)),
+                   self._f16_bits_to_double(self._fp8_to_f16_bits(y, fmt)))
+            return self._f16_to_fp8_bits(self._double_to_f16_bits(r), fmt)
+
+        def minmax(x: int, y: int, want_max: bool) -> int:
+            if is_nan(x) and is_nan(y):
+                return qnan
+            if is_nan(x):
+                return y
+            if is_nan(y):
+                return x
+            fx = self._f16_bits_to_double(self._fp8_to_f16_bits(x, fmt))
+            fy = self._f16_bits_to_double(self._fp8_to_f16_bits(y, fmt))
+            if fx == 0.0 and fy == 0.0:
+                if want_max:
+                    return x if (x & 0x80) == 0 else y
+                return x if (x & 0x80) != 0 else y
+            return x if (fx >= fy if want_max else fx <= fy) else y
+
+        if cmd == 0x0:
+            self.fp8_res = (binop(a1, b1, lambda x, y: x + y) << 8) | binop(a0, b0, lambda x, y: x + y)
+        elif cmd == 0x1:
+            self.fp8_res = (binop(a1, b1, lambda x, y: x - y) << 8) | binop(a0, b0, lambda x, y: x - y)
+        elif cmd == 0x2:
+            self.fp8_res = (binop(a1, b1, lambda x, y: x * y) << 8) | binop(a0, b0, lambda x, y: x * y)
+        elif cmd == 0x3:
+            self.fp8_res = (minmax(a1, b1, False) << 8) | minmax(a0, b0, False)
+        elif cmd == 0x4:
+            self.fp8_res = (minmax(a1, b1, True) << 8) | minmax(a0, b0, True)
+        elif cmd == 0x5:
+            self.fp8_res = ((a1 & 0x7F) << 8) | (a0 & 0x7F)
+        elif cmd == 0x6:
+            self.fp8_res = (((a1 ^ 0x80) & 0xFF) << 8) | ((a0 ^ 0x80) & 0xFF)
+        elif cmd in (0x7, 0x8):
+            d0 = self._f16_bits_to_double(self._fp8_to_f16_bits(a0, fmt)) * self._f16_bits_to_double(self._fp8_to_f16_bits(b0, fmt))
+            d1 = self._f16_bits_to_double(self._fp8_to_f16_bits(a1, fmt)) * self._f16_bits_to_double(self._fp8_to_f16_bits(b1, fmt))
+            base = self._f16_bits_to_double(self.fp8_acc) if cmd == 0x8 else 0.0
+            res = self._double_to_f16_bits(base + d0 + d1)
+            self.fp8_res = res
+            if cmd == 0x8:
+                self.fp8_acc = res
+        elif cmd == 0x9:
+            self.fp8_res = self._f16_to_fp8_bits(a, fmt)
+        elif cmd == 0xA:
+            self.fp8_res = self._fp8_to_f16_bits(a1 if (b & 1) else a0, fmt)
+        elif cmd == 0xB:
+            q = self._f16_to_fp8_bits(a, fmt)
+            self.fp8_res = ((q << 8) | (self.fp8_res & 0x00FF)) if lane else q
+        elif cmd == 0xC:
+            self.fp8_res = a1 if (b & 1) else a0
+
+    @staticmethod
+    def _bf16_bits_to_double(bits: int) -> float:
+        u = bits & 0xFFFF
+        s = (u >> 15) & 1
+        e = (u >> 7) & 0xFF
+        m = u & 0x7F
+        sign = -1.0 if s else 1.0
+        if e == 0:
+            return sign * (2.0 ** -126) * (m / 128.0)
+        if e == 255:
+            return sign * float("inf") if m == 0 else float("nan")
+        return sign * (2.0 ** (e - 127)) * (1.0 + m / 128.0)
+
+    @staticmethod
+    def _double_to_bf16_bits(x: float):
+        import math
+        if math.isnan(x):
+            return 0x7FC0, 0
+        s = 1 if math.copysign(1.0, x) < 0 else 0
+        ax = abs(x)
+        if math.isinf(ax):
+            return (s << 15) | 0x7F80, 0
+        if ax == 0.0:
+            return s << 15, 0
+        flags = 0
+        if ax < (2.0 ** -126):
+            scaled = ax * (2.0 ** 133)
+            mant = int(math.floor(scaled))
+            frac = scaled - mant
+            if frac != 0.0:
+                flags |= 0x3  # NX | UF
+            if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+                mant += 1
+            if mant >= 128:
+                return (s << 15) | (1 << 7), flags
+            return (s << 15) | mant, flags
+        exp = 0
+        norm = ax
+        while norm >= 2.0:
+            norm *= 0.5
+            exp += 1
+        while norm < 1.0:
+            norm *= 2.0
+            exp -= 1
+        biased = exp + 127
+        if biased >= 255:
+            return (s << 15) | 0x7F80, 0x5  # OF | NX
+        scaled = (norm - 1.0) * 128.0
+        mant = int(math.floor(scaled))
+        frac = scaled - mant
+        if frac != 0.0:
+            flags |= 0x1  # NX
+        if frac > 0.5 or (frac == 0.5 and (mant & 1) == 1):
+            mant += 1
+            if mant == 128:
+                mant = 0
+                biased += 1
+                if biased >= 255:
+                    return (s << 15) | 0x7F80, 0x5  # OF | NX
+        return (s << 15) | (biased << 7) | mant, flags
+
+    def _exec_bf16_cmd(self, cmd_word: int):
+        """Exact mirror of hardware Bf16Accelerator (0x0058-0x005C, RNE)."""
+        import math
+        cmd = cmd_word & 0x0F
+        if cmd_word & 0x8000:
+            self.bf16_flags = 0
+        ua, ub = self.bf16_a & 0xFFFF, self.bf16_b & 0xFFFF
+        fa, fb = self._bf16_bits_to_double(ua), self._bf16_bits_to_double(ub)
+        is_nan = lambda u: (((u >> 7) & 0xFF) == 255 and (u & 0x7F) != 0)
+        is_inf = lambda u: (((u >> 7) & 0xFF) == 255 and (u & 0x7F) == 0)
+        is_zero = lambda u: (u & 0x7FFF) == 0
+        nf = 0
+        if cmd == 0x0:
+            if is_nan(ua) or is_nan(ub):
+                res = 0x7FC0
+            elif is_inf(ua) and is_inf(ub) and ((ua ^ ub) & 0x8000) != 0:
+                res, nf = 0x7FC0, 0x10
+            else:
+                res, nf = self._double_to_bf16_bits(fa + fb)
+        elif cmd == 0x1:
+            if is_nan(ua) or is_nan(ub):
+                res = 0x7FC0
+            elif is_inf(ua) and is_inf(ub) and ((ua ^ ub) & 0x8000) == 0:
+                res, nf = 0x7FC0, 0x10
+            else:
+                res, nf = self._double_to_bf16_bits(fa - fb)
+        elif cmd == 0x2:
+            if is_nan(ua) or is_nan(ub):
+                res = 0x7FC0
+            elif (is_inf(ua) and is_zero(ub)) or (is_zero(ua) and is_inf(ub)):
+                res, nf = 0x7FC0, 0x10
+            else:
+                res, nf = self._double_to_bf16_bits(fa * fb)
+        elif cmd == 0x3:
+            if is_nan(ua) or is_nan(ub):
+                res = 0x7FC0
+            elif (is_zero(ua) and is_zero(ub)) or (is_inf(ua) and is_inf(ub)):
+                res, nf = 0x7FC0, 0x10
+            elif is_zero(ub):
+                res, nf = ((ua ^ ub) & 0x8000) | 0x7F80, 0x8
+            else:
+                res, nf = self._double_to_bf16_bits(fa / fb)
+        elif cmd == 0x4:
+            if is_nan(ua):
+                res = 0x7FC0
+            elif fa < 0.0:
+                res, nf = 0x7FC0, 0x10
+            else:
+                res, nf = self._double_to_bf16_bits(math.sqrt(fa))
+        elif cmd == 0x5:
+            signed = ua - 0x10000 if ua >= 0x8000 else ua
+            res, nf = self._double_to_bf16_bits(float(signed))
+        elif cmd == 0x6:
+            res, nf = self._double_to_bf16_bits(float(ua))
+        elif cmd == 0x7:
+            if is_nan(ua):
+                res, nf = 0x7FFF, 0x10
+            elif fa >= 32767.0:
+                res, nf = 0x7FFF, (0x10 if fa > 32767.0 else 0)
+            elif fa <= -32768.0:
+                res, nf = 0x8000, (0x10 if fa < -32768.0 else 0)
+            else:
+                iv = int(math.trunc(fa))
+                res, nf = iv & 0xFFFF, (0x1 if float(iv) != fa else 0)
+        elif cmd == 0x8:
+            if is_nan(ua) or fa < 0.0:
+                res, nf = 0, 0x10
+            elif fa >= 65535.0:
+                res, nf = 0xFFFF, (0x10 if fa > 65535.0 else 0)
+            else:
+                uv = int(math.trunc(fa))
+                res, nf = uv & 0xFFFF, (0x1 if float(uv) != fa else 0)
+        elif cmd == 0x9:
+            res = 0x8 if (is_nan(ua) or is_nan(ub)) else (0x1 if fa < fb else (0x2 if fa == fb else 0x4))
+        elif cmd == 0xA:
+            res = ua & 0x7FFF
+        elif cmd == 0xB:
+            res = ua ^ 0x8000
+        elif cmd == 0xC:
+            if is_nan(ua) and is_nan(ub):
+                res = 0x7FC0
+            elif is_nan(ua):
+                res = ub
+            elif is_nan(ub):
+                res = ua
+            elif fa == 0.0 and fb == 0.0:
+                res = ua if (ua & 0x8000) != 0 else ub
+            else:
+                res = ua if fa <= fb else ub
+        elif cmd == 0xD:
+            if is_nan(ua) and is_nan(ub):
+                res = 0x7FC0
+            elif is_nan(ua):
+                res = ub
+            elif is_nan(ub):
+                res = ua
+            elif fa == 0.0 and fb == 0.0:
+                res = ua if (ua & 0x8000) == 0 else ub
+            else:
+                res = ua if fa >= fb else ub
+        elif cmd == 0xE:
+            res, nf = self._double_to_bf16_bits(self._f16_bits_to_double(ua))
+        elif cmd == 0xF:
+            res = self._double_to_f16_bits(fa)
+        else:
+            res = 0
+        self.bf16_res = res & 0xFFFF
+        self.bf16_flags = (self.bf16_flags | nf) & 0x1F
+
     def _exec_fp4_cmd(self, cmd_word: int):
         """Exact mirror of hardware Fp4x4Accelerator (0x0038-0x003C, OCP MXFP4 E2M1)."""
         MAG2 = (0, 1, 2, 3, 4, 6, 8, 12)
@@ -2353,6 +2735,28 @@ class MicroRISC4Sim:
                 return self.fp4_res & WORD_MASK
             if addr == 0x003C:
                 return self.fp4_acc & WORD_MASK
+        if self.enable_fp8 and 0x0050 <= addr <= 0x0054:
+            if addr == 0x0050:
+                return self.fp8_a & WORD_MASK
+            if addr == 0x0051:
+                return self.fp8_b & WORD_MASK
+            if addr == 0x0052:
+                return 0x0000
+            if addr == 0x0053:
+                return self.fp8_res & WORD_MASK
+            if addr == 0x0054:
+                return self.fp8_acc & WORD_MASK
+        if self.enable_bf16 and 0x0058 <= addr <= 0x005C:
+            if addr == 0x0058:
+                return self.bf16_a & WORD_MASK
+            if addr == 0x0059:
+                return self.bf16_b & WORD_MASK
+            if addr == 0x005A:
+                return (self.bf16_flags & 0x1F) << 1
+            if addr == 0x005B:
+                return self.bf16_res & WORD_MASK
+            if addr == 0x005C:
+                return self.bf16_flags & 0x1F
         if self.enable_vec and 0x0040 <= addr <= 0x0047:
             if addr == 0x0040:
                 return self.vec_dst & WORD_MASK
@@ -2386,6 +2790,10 @@ class MicroRISC4Sim:
                 caps |= CAP_FPU
             if getattr(self, "enable_fp4", False):
                 caps |= CAP_FP4
+            if getattr(self, "enable_fp8", False):
+                caps |= CAP_FP8
+            if getattr(self, "enable_bf16", False):
+                caps |= CAP_BF16
             if getattr(self, "enable_vec", False):
                 caps |= CAP_VEC
             if getattr(self, "enable_eth", False):
@@ -2477,6 +2885,26 @@ class MicroRISC4Sim:
                 self._exec_fp4_cmd(val)
             elif addr == 0x003C:
                 self.fp4_acc = val & WORD_MASK
+            return
+        elif self.enable_fp8 and 0x0050 <= addr <= 0x0054:
+            if addr == 0x0050:
+                self.fp8_a = val & WORD_MASK
+            elif addr == 0x0051:
+                self.fp8_b = val & WORD_MASK
+            elif addr == 0x0052:
+                self._exec_fp8_cmd(val)
+            elif addr == 0x0054:
+                self.fp8_acc = val & WORD_MASK
+            return
+        elif self.enable_bf16 and 0x0058 <= addr <= 0x005C:
+            if addr == 0x0058:
+                self.bf16_a = val & WORD_MASK
+            elif addr == 0x0059:
+                self.bf16_b = val & WORD_MASK
+            elif addr == 0x005A:
+                self._exec_bf16_cmd(val)
+            elif addr == 0x005C:
+                self.bf16_flags = val & 0x1F
             return
         elif self.enable_vec and 0x0040 <= addr <= 0x0047:
             if addr == 0x0040:
@@ -2995,6 +3423,8 @@ def main():
     parser.add_argument("--enable-math", action="store_true", help="Enable 32-bit Math Accelerator MMIO at 0x0010-0x0016 (sets CAP_MATH_ACCEL)")
     parser.add_argument("--enable-fpu", action="store_true", help="Enable IEEE-754 binary16 (fp16) FPU MMIO at 0x0030-0x0034 (sets CAP_FPU)")
     parser.add_argument("--enable-fp4", action="store_true", help="Enable OCP MXFP4 (E2M1) fp4x4 SIMD/dot MMIO at 0x0038-0x003C (sets CAP_FP4)")
+    parser.add_argument("--enable-fp8", action="store_true", help="Enable OCP FP8 (E4M3FN/E5M2) fp8x2 SIMD/dot MMIO at 0x0050-0x0054 (sets CAP_FP8)")
+    parser.add_argument("--enable-bf16", action="store_true", help="Enable Brain Float16 (BF16) IEEE RNE MMIO at 0x0058-0x005C (sets CAP_BF16)")
     parser.add_argument("--enable-vec", action="store_true", help="Enable SRAM-streaming VectorEngine DMA MMIO at 0x0040-0x0047 (sets CAP_VEC)")
     parser.add_argument("--enable-eth", action="store_true", help="Enable RGMII Ethernet MAC + MDIO MMIO at 0x0048-0x004F (sets CAP_ETH)")
     parser.add_argument("--eth-speed", type=int, choices=(1000, 100), default=1000, help="Simulated RTL8211FD link speed in Mbps (default: 1000)")
@@ -3031,6 +3461,8 @@ def main():
     sim.enable_math = args.enable_math
     sim.enable_fpu = args.enable_fpu
     sim.enable_fp4 = args.enable_fp4
+    sim.enable_fp8 = args.enable_fp8
+    sim.enable_bf16 = args.enable_bf16
     sim.enable_vec = args.enable_vec
     if args.enable_eth or args.eth_thinsrv_dir or args.eth_thinsrv_udp:
         udp_fwd = None
@@ -3087,6 +3519,8 @@ def main():
             ws.enable_math = args.enable_math
             ws.enable_fpu = args.enable_fpu
             ws.enable_fp4 = args.enable_fp4
+            ws.enable_fp8 = args.enable_fp8
+            ws.enable_bf16 = args.enable_bf16
             ws.enable_vec = args.enable_vec
             ws.trap_base = args.trapbase & ADDR_MASK
             ws.load_binary(worker_bin, offset=0)

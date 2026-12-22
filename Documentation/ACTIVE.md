@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.1b — Memory Simulation & Tooling Evaluation
-- Goal: Benchmark pure-ROHD memory simulation speed vs Icarus/Verilator co-sim; check whether compiled `iverilog` fallbacks are still needed and evaluate debugger / waveform viewer ergonomics.
-- Verify: `make test-rohd`, benchmark numbers recorded in decision memo.
+## Current Step: 6.1c — `rohd_hcl` & `rohd_vf` Adoption Audit
+- Goal: Survey custom FIFOs, arbiters, prefix adders, and reset synchronizers against `rohd_hcl` equivalents; prototype one `rohd_vf`-based testbench (e.g., `Mr4MeshRouter` backpressure/scoreboarding) and append recommendations to `Documentation/Archived/Phase6_ROHD_Eval.md`.
+- Verify: `make test-rohd`, `make asic-node256-check`.
 
 ## Upcoming Phase 6 Queue
 1. **6.1** ROHD / `rohd_hcl` / `rohd_vf` audit & memory sim benchmark

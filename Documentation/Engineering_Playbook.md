@@ -16,6 +16,19 @@ Run these **before** committing or launching long Docker ORFS / FPGA runs:
 | **4×4 Mesh Verilator & 4-State Sim** | `make asic-mesh-verilator` & `make asic-mesh-sim` | Fast Verilator + 4-state Icarus Verilog verification with dirty `0xDEAD` SRAMs before ORFS. |
 | **Full ROHD Test Suite** | `make test-rohd` | All 76+ ROHD unit, ISA, cache, FPU, 5-stage/BTB, reset-tree, and 2D mesh/torus tests. |
 
+> **Persistent Overrides:** Copy `local.mk.example` → `local.mk` (gitignored, auto-included at the top of `Makefile`) instead of repeating `ASIC_*`, `FAKERAM_PLATFORM`, `ASAP7_VT_MODE`, or `THINSRV` flags on the CLI.
+
+### 1.1 Interpreting `make orfs-report` Metrics
+
+| Metric | Meaning | Good Target |
+| :--- | :--- | :--- |
+| `wns max` | Worst negative slack (single slowest setup path). `0.00` means all setup paths met `CLOCK_PERIOD`. | `>= 0` |
+| `tns max` | Sum of negative slack across all violating setup endpoints (shows how broad vs isolated a miss is). | `0.00` |
+| `period_min` / `fmax` | Achieved minimum clock period (`CLOCK_PERIOD - wns`) and max clock frequency. Check each clock group separately (`core_clk`, `sram_clk`). | Meets target; `sram_clk` MET |
+| `IR drop` (`VDD`/`VSS`) | Worst-case & average voltage drop on the power grid (check both; low average with high worst-case indicates a localized strap/bump hotspot). | Worst `< 5%` |
+| `DRT-0199` | Detailed-routing DRC violation count. | `0` |
+| `Area` / `utilization` | Placed cell+macro area and core packing density (too high → routing congestion; too low → excess wire RC & buffers). | `~35–65%` (flat) |
+
 ---
 
 ## 2. OpenROAD / ORFS Hierarchical ASIC Lessons

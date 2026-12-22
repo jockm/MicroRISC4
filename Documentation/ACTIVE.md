@@ -13,11 +13,11 @@
 - Next (optional push to >=2.5 GHz): pipeline inter-supertile hops (`u_st_2_2 -> u_st_2_1`) + tighten `M8`/`M9` PDN grid/bumps for worst-case IR; or proceed to Section 4.7 closeout items below.
 
 ### 3. Phase 5 Closeout Questions (Section 4.7)
-- [ ] Evaluate whether `os_main_thin.a4` is still needed now that BootOS boots from ThinServer.
-- [ ] Audit docs for building configurations, generating reports, and interpreting report metrics.
-- [ ] Audit codebase/docs for any missed Mr OS version 0.2 bumps.
-- [ ] Verify whether a Make target exists (and is documented) to launch ThinServer + emulated Mr OS boot.
-- [ ] Check if `local.mk` (gitignored, with checked-in template) can replace repeated CLI Make variables.
+- [x] `os_main_thin.a4` IS still needed: `BootOS-Thin` is only the bootloader; `os_main_thin.bin` is `/MR.OS` (the SD-less ThinServer kernel used by Colorlight, `test-thinsrv`, `test-eth`, `sim-eth-thinsrv`, `sim-eth-mock`).
+- [x] Docs audit: `Engineering_Playbook.md` has `orfs-report`, but `MrOS_Tutorial.md` / `mr4os_guide.md` / `README.md` lack `run-thinsrv`, `local.mk`, and ORFS metric-interpretation notes.
+- [x] Version bump audit: fixed missed `v0.1-Thin` → `v0.2-Thin` in `mr4src/act4/os/os_main_thin.a4:34` (`xi.a4:434` `v0.1` is XI's own version).
+- [x] ThinServer Make targets exist (`make run-thinsrv`, `make sim-eth-thinsrv`, `make sim-eth-mock`); `run-thinsrv` needs to be added to `MrOS_Tutorial.md` / `mr4os_guide.md`.
+- [x] `local.mk` already implemented (`local.mk.example` template, `.gitignore:95`, `-include local.mk` at `Makefile:27`).
 
 ## Phase 5 Exit Verification
 - Keep green: `make apps`, `make test-rohd`, `make test-act4c`, `make test-fp16`, `make test-mesh2d`, `make test-os`, `make tapeout-verify`, `make hw-soak-selftest`, `make orfs-preflight`.

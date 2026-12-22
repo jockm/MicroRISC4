@@ -31,7 +31,7 @@ void main(void) {
     script_init();
     proc_cwd_init_all();
 
-    uart_puts("\r\nMicroRISC4 OS v0.1-Thin (Core 0)\r\n");
+    uart_puts("\r\nMicroRISC4 OS v0.2-Thin (Core 0)\r\n");
     if (thins_connect(15) == 0) {
         uart_puts("ThinServer mounted OK (caps=0x");
         uart_put_hex16(thins_caps);

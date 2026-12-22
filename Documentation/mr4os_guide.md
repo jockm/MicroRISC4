@@ -241,7 +241,9 @@ make thin-root
 make sim-os
 make sim-bootos
 make sim-eth-mock             # 8-core BootOS-Thin -> virtual RGMII Ethernet -> MockThinServer
+make run-thinsrv              # Start live ThinServer via $(THINSRV) --config $(THIN_CONFIG)
 make sim-eth-thinsrv          # 8-core BootOS-Thin -> virtual RGMII Ethernet -> UDP ETH_THINSRV_UDP=127.0.0.1:9000
+# Tip: copy local.mk.example -> local.mk (gitignored) to save recurring Make overrides.
 
 # Build FPGA bitstreams:
 make ulx3s-mr4os              # ULX3S-85F 4-core direct boot (64K BRAM)

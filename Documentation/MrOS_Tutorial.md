@@ -21,7 +21,9 @@ make sim-bootos
 
 # Or boot 8-core BootOS-Thin over virtual RGMII Ethernet (built-in mock or live thinsrv)
 make sim-eth-mock
-make sim-eth-thinsrv                   # connects to live thinsrv on ETH_THINSRV_UDP=127.0.0.1:9000
+make run-thinsrv                       # terminal 1: starts $(THINSRV) --config $(THIN_CONFIG)
+make sim-eth-thinsrv                   # terminal 2: connects to live thinsrv on ETH_THINSRV_UDP=127.0.0.1:9000
+# Tip: copy local.mk.example -> local.mk (gitignored) to persist THINSRV, ASIC_*, etc.
 ```
 
 ### Option B — ULX3S-85F FPGA (SD Card + Optional ThinServer at `/NET`)
@@ -50,7 +52,7 @@ make cl5-prog CL5_CABLE=ft2232          # or: make cl5-flash CL5_CABLE=ft2232
 
 # 3. Start Rust ThinServer with a config file (e.g. thinsrv.toml:
 #    bind_addr="0.0.0.0:9000", enforce_allowlist=false, default_root_dir="./build/thin_root"):
-thinsrv --config thinsrv.toml
+make run-thinsrv                        # runs: $(THINSRV) --config $(THIN_CONFIG)
 
 # 4a. Primary — Native Gigabit/100M RGMII Ethernet: plug RJ45 into U11 (or U13) and open UART console:
 make cl5-term CL5_BAUD=115200           # J19: DATA_LED-=TX/T6, KEY+=RX/R7 (DHCP or 192.168.1.50 fallback)

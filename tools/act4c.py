@@ -131,10 +131,53 @@ TOKEN_TYPES = [
 ]
 
 KEYWORDS = {
-    "u16", "f16", "fp4", "fp4x4", "void", "type", "enum", "func", "const", "if", "else", "while",
+    "u16", "f16", "fp4", "fp4x4", "fp8", "fp8x2", "bf16", "void", "type", "enum", "func", "const", "if", "else", "while",
     "for", "switch", "return", "break", "continue", "asm", "trap", "sizeof", "import",
     "getbyte", "setbyte", "true", "false",
     "chan", "mbox", "send", "recv", "select", "case", "default", "spawn"
+}
+
+# Built-in OCP FP8 (E4M3FN / E5M2) fp8 / fp8x2 intrinsics: name -> (cmd, arity, return_type)
+FP8_INTRINSICS: Dict[str, Tuple[int, int, str]] = {
+    "fp8x2_add":       (0x0, 2, "fp8x2"),
+    "fp8x2_sub":       (0x1, 2, "fp8x2"),
+    "fp8x2_mul":       (0x2, 2, "fp8x2"),
+    "fp8x2_min":       (0x3, 2, "fp8x2"),
+    "fp8x2_max":       (0x4, 2, "fp8x2"),
+    "fp8x2_abs":       (0x5, 1, "fp8x2"),
+    "fp8x2_neg":       (0x6, 1, "fp8x2"),
+    "fp8x2_dot":       (0x7, 2, "f16"),
+    "f16_to_fp8":      (0x9, 1, "fp8"),
+    "fp8_to_f16":      (0xA, 2, "f16"),
+    "fp8x2_extract":   (0xC, 2, "fp8"),
+    "fp8x2_bits":      (-1,  1, "u16"),
+    "fp8x2_from_bits": (-1,  1, "fp8x2"),
+    "fp8_bits":        (-1,  1, "u16"),
+    "fp8_from_bits":   (-1,  1, "fp8"),
+}
+
+# Built-in Brain Float16 (BF16, IEEE RNE) intrinsics: name -> (cmd, arity, return_type)
+BF16_INTRINSICS: Dict[str, Tuple[int, int, str]] = {
+    "bf16_add":         (0x0, 2, "bf16"),
+    "bf16_sub":         (0x1, 2, "bf16"),
+    "bf16_mul":         (0x2, 2, "bf16"),
+    "bf16_div":         (0x3, 2, "bf16"),
+    "bf16_sqrt":        (0x4, 1, "bf16"),
+    "bf16_itof":        (0x5, 1, "bf16"),
+    "bf16_utof":        (0x6, 1, "bf16"),
+    "bf16_ftoi":        (0x7, 1, "u16"),
+    "bf16_ftou":        (0x8, 1, "u16"),
+    "bf16_cmp":         (0x9, 2, "u16"),
+    "bf16_abs":         (0xA, 1, "bf16"),
+    "bf16_neg":         (0xB, 1, "bf16"),
+    "bf16_min":         (0xC, 2, "bf16"),
+    "bf16_max":         (0xD, 2, "bf16"),
+    "f16_to_bf16":      (0xE, 1, "bf16"),
+    "bf16_to_f16":      (0xF, 1, "f16"),
+    "bf16_flags":       (-2,  0, "u16"),
+    "bf16_clear_flags": (-3,  0, "void"),
+    "bf16_bits":        (-1,  1, "u16"),
+    "bf16_from_bits":   (-1,  1, "bf16"),
 }
 
 # Built-in FP16 intrinsics: name -> (fpu_op, arity, return_type)
@@ -299,7 +342,7 @@ class TypeDesc:
     def word_size(self, structs: Dict[str, 'StructDef']) -> int:
         if self.is_pointer or self.is_func_ptr:
             sz = 1
-        elif self.base_type in ('u16', 'f16', 'fp4', 'fp4x4', 'chan'):
+        elif self.base_type in ('u16', 'f16', 'fp4', 'fp4x4', 'fp8', 'fp8x2', 'bf16', 'chan'):
             sz = 1
         elif self.base_type == 'void':
             sz = 0
@@ -579,7 +622,7 @@ class Parser:
                 nodes.extend(self.parse_enum_def())
             elif self.match("CONST"):
                 nodes.append(self.parse_const_decl())
-            elif self.match("U16", "F16", "VOID") or (self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.cur().value in self.type_aliases or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
+            elif self.match("U16", "F16", "FP8", "FP8X2", "BF16", "VOID") or (self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN") or (self.match("IDENT") and (self.cur().value in self.structs or self.cur().value in self.type_aliases or self.peek(1).type in ("IDENT", "STAR"))) or self.match("FUNC"):
                 node = self.parse_top_level_decl()
                 if node:
                     nodes.append(node)
@@ -760,6 +803,15 @@ class Parser:
         elif self.match("FP4X4"):
             self.consume("FP4X4")
             base = "fp4x4"
+        elif self.match("FP8"):
+            self.consume("FP8")
+            base = "fp8"
+        elif self.match("FP8X2"):
+            self.consume("FP8X2")
+            base = "fp8x2"
+        elif self.match("BF16"):
+            self.consume("BF16")
+            base = "bf16"
         elif self.match("CHAN"):
             self.consume("CHAN")
             base = "chan"
@@ -919,6 +971,8 @@ class Parser:
 
     def is_decl_start(self) -> bool:
         if self.match("U16", "F16", "VOID", "FUNC"):
+            return True
+        if self.match("FP8", "FP8X2", "BF16"):
             return True
         if self.match("CHAN", "FP4", "FP4X4") and self.peek(1).type != "LPAREN":
             return True
@@ -2561,7 +2615,8 @@ class AssemblyOptimizer:
 class CodeGen:
     def __init__(self, ast: List[ASTNode], structs: Dict[str, StructDef], constants: Dict[str, int],
                  string_literals: List[Tuple[str, str]], org: int = 0x0200, no_preamble: bool = False,
-                 hw_math: bool = False, hw_fpu: bool = False, hw_fp4: bool = False, optimize: bool = True,
+                 hw_math: bool = False, hw_fpu: bool = False, hw_fp4: bool = False,
+                 hw_fp8: bool = False, hw_bf16: bool = False, optimize: bool = True,
                  f16_constants: Optional[set] = None, fp4_constants: Optional[set] = None,
                  fp4x4_constants: Optional[set] = None, include_dirs: Optional[List[str]] = None,
                  reloc_to: Optional[int] = None):
@@ -2578,6 +2633,8 @@ class CodeGen:
         self.hw_math = hw_math
         self.hw_fpu = hw_fpu
         self.hw_fp4 = hw_fp4
+        self.hw_fp8 = hw_fp8
+        self.hw_bf16 = hw_bf16
         self.optimize = optimize
         self.include_dirs: List[str] = list(include_dirs) if include_dirs else []
         self.asm: List[str] = []
@@ -3835,7 +3892,7 @@ class CodeGen:
                 return False
             if td.is_pointer or td.is_func_ptr:
                 return True
-            return td.base_type in ("u16", "f16", "fp4", "fp4x4", "chan")
+            return td.base_type in ("u16", "f16", "fp4", "fp4x4", "fp8", "fp8x2", "bf16", "chan")
 
         for gname, decl in self.global_vars.items():
             if decl.is_const or decl.address is not None:
@@ -4589,6 +4646,10 @@ class CodeGen:
                     return TypeDesc(FPU_INTRINSICS[expr.callee.name][2])
                 if expr.callee.name in FP4_INTRINSICS:
                     return TypeDesc(FP4_INTRINSICS[expr.callee.name][2])
+                if expr.callee.name in FP8_INTRINSICS:
+                    return TypeDesc(FP8_INTRINSICS[expr.callee.name][2])
+                if expr.callee.name in BF16_INTRINSICS:
+                    return TypeDesc(BF16_INTRINSICS[expr.callee.name][2])
         elif isinstance(expr, BinaryOp):
             if expr.op in ("+", "-"):
                 lhs_td = self.infer_type_desc(expr.lhs)
@@ -5548,6 +5609,83 @@ class CodeGen:
             self.emit_fp4_op(fp4_op)
             return
 
+        if isinstance(call.callee, VarRef) and call.callee.name not in self.functions and call.callee.name in FP8_INTRINSICS:
+            fp8_cmd, arity, _ = FP8_INTRINSICS[call.callee.name]
+            if len(call.args) != arity:
+                raise CompilerError(f"Built-in '{call.callee.name}' expects {arity} argument(s), got {len(call.args)}")
+            if fp8_cmd == -1:
+                self.gen_expr(call.args[0])
+                return
+            if not self.hw_fp8:
+                raise CompilerError(f"Built-in '{call.callee.name}' requires --hw-fp8 (MMIO 0x0050-0x0054, CAP_FP8)")
+            if arity == 1:
+                self.gen_expr(call.args[0])
+                self.emit("LOAD16  R0, 0x0050")
+                self.emit("LD      (R0), R1")
+            else:
+                if self.is_simple_expr(call.args[1]):
+                    self.gen_expr(call.args[0])
+                    self.gen_simple_into_reg(call.args[1], "R2")
+                else:
+                    self.gen_expr(call.args[0])
+                    self.emit("RCALL   _ACT4_APUSH_R1")
+                    self.gen_expr(call.args[1])
+                    self.emit("LD      R2, R1")
+                    self.emit("RCALL   _ACT4_APOP_R1")
+                self.emit("LOAD16  R0, 0x0050")
+                self.emit("LD      (R0), R1")
+                self.emit("LOAD16  R0, 0x0051")
+                self.emit("LD      (R0), R2")
+            self.emit("LOAD16  R0, 0x0052")
+            self.emit(f"LOAD16  R1, 0x{fp8_cmd:04X}")
+            self.emit("LD      (R0), R1")
+            self.emit("LOAD16  R0, 0x0053")
+            self.emit("LD      R1, (R0)")
+            return
+
+        if isinstance(call.callee, VarRef) and call.callee.name not in self.functions and call.callee.name in BF16_INTRINSICS:
+            bf16_cmd, arity, _ = BF16_INTRINSICS[call.callee.name]
+            if len(call.args) != arity:
+                raise CompilerError(f"Built-in '{call.callee.name}' expects {arity} argument(s), got {len(call.args)}")
+            if bf16_cmd == -1:
+                self.gen_expr(call.args[0])
+                return
+            if not self.hw_bf16:
+                raise CompilerError(f"Built-in '{call.callee.name}' requires --hw-bf16 (MMIO 0x0058-0x005C, CAP_BF16)")
+            if bf16_cmd == -2:
+                self.emit("LOAD16  R0, 0x005C")
+                self.emit("LD      R1, (R0)")
+                return
+            if bf16_cmd == -3:
+                self.emit("LOAD16  R0, 0x005C")
+                self.emit("LD0     R1")
+                self.emit("LD      (R0), R1")
+                return
+            if arity == 1:
+                self.gen_expr(call.args[0])
+                self.emit("LOAD16  R0, 0x0058")
+                self.emit("LD      (R0), R1")
+            else:
+                if self.is_simple_expr(call.args[1]):
+                    self.gen_expr(call.args[0])
+                    self.gen_simple_into_reg(call.args[1], "R2")
+                else:
+                    self.gen_expr(call.args[0])
+                    self.emit("RCALL   _ACT4_APUSH_R1")
+                    self.gen_expr(call.args[1])
+                    self.emit("LD      R2, R1")
+                    self.emit("RCALL   _ACT4_APOP_R1")
+                self.emit("LOAD16  R0, 0x0058")
+                self.emit("LD      (R0), R1")
+                self.emit("LOAD16  R0, 0x0059")
+                self.emit("LD      (R0), R2")
+            self.emit("LOAD16  R0, 0x005A")
+            self.emit(f"LOAD16  R1, 0x{bf16_cmd:04X}")
+            self.emit("LD      (R0), R1")
+            self.emit("LOAD16  R0, 0x005B")
+            self.emit("LD      R1, (R0)")
+            return
+
         if isinstance(call.callee, VarRef) and call.callee.name in self.functions:
             fn = self.functions[call.callee.name]
             if len(call.args) != len(fn.params):
@@ -5614,6 +5752,10 @@ def main():
                         help="Lower f16 arithmetic, comparisons, and intrinsics to HW FPU16 Accelerator (0x0030-0x0034) with startup CPU_CAPS.b4 guard")
     parser.add_argument("--hw-fp4", action="store_true",
                         help="Lower fp4/fp4x4 arithmetic, dot-products, and intrinsics to HW FP4x4 Accelerator (0x0038-0x003C) with startup CPU_CAPS.b11 guard")
+    parser.add_argument("--hw-fp8", action="store_true",
+                        help="Lower fp8/fp8x2 intrinsics to HW FP8x2 Accelerator (0x0050-0x0054, CAP_FP8 / CPU_CAPS.b14)")
+    parser.add_argument("--hw-bf16", action="store_true",
+                        help="Lower bf16 intrinsics to HW BF16 Accelerator (0x0058-0x005C, CAP_BF16 / CPU_CAPS.b15)")
     parser.add_argument("-O0", "--no-opt", dest="no_opt", action="store_true",
                         help="Disable optimizing backend (register tracking, value numbering & peephole passes)")
     parser.add_argument("-I", "-i", "--include", action="append", default=[],
@@ -5701,7 +5843,8 @@ def main():
 
     codegen = CodeGen(ast, structs, constants, parser_obj.string_literals,
                       org=args.org, no_preamble=args.nopreamble, hw_math=args.hw_math,
-                      hw_fpu=args.hw_fpu, hw_fp4=args.hw_fp4, optimize=not args.no_opt,
+                      hw_fpu=args.hw_fpu, hw_fp4=args.hw_fp4,
+                      hw_fp8=args.hw_fp8, hw_bf16=args.hw_bf16, optimize=not args.no_opt,
                       f16_constants=f16_constants, fp4_constants=fp4_constants,
                       fp4x4_constants=fp4x4_constants, include_dirs=search_dirs,
                       reloc_to=args.reloc_to)

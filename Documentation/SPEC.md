@@ -8,7 +8,7 @@
 2. **Dual-Slot Packing:** Each 16-bit instruction word holds two 8-bit slots: **Slot 0 = bits `[7:0]`** (executed first), **Slot 1 = bits `[15:8]`** (executed second).
 3. **Word-Aligned Instructions:** `PUSH8`, `LINK`, and `TRAP` **must** start in Slot 0. If in Slot 1, `mr4asm.py` auto-inserts `NOP` (`0x00`) in Slot 1 of the previous word.
 4. **No Flags / Indirect Branches Only:** There are no Carry/Zero/Overflow flags. Branches are strictly register-indirect (`JMP.Z Rr, Rl`, `JMP.M Rr, Rl`, `JMP Rr`).
-5. **No Byte Type or Signed Int in ACT4:** ACT4 only has `u16` (unsigned 16-bit), `f16` (IEEE-754 binary16), `chan`, and `void`. Strings are packed 2 bytes/word (little-endian: even index = low byte `[7:0]`, odd index = high byte `[15:8]`).
+5. **No Byte Type or Signed Int in ACT4:** ACT4 only has `u16` (unsigned 16-bit), `f16` (IEEE-754 binary16), `fp4`/`fp4x4` (OCP MXFP4 E2M1), `fp8`/`fp8x2` (OCP E4M3FN/E5M2), `bf16` (Brain Float16), `chan`, and `void`. Strings are packed 2 bytes/word (little-endian: even index = low byte `[7:0]`, odd index = high byte `[15:8]`).
 6. **Action!-Style Static Locals (Non-Recursive):** ACT4 functions allocate parameters and local variables as **static `.word` cells in RAM**, never stack frames. Do **not** recurse, and do **not** call `fiber_yield()` inside a shared helper with locals.
 7. **ROHD Only for RTL:** Hardware development is strictly **Dart / Intel ROHD** (`hdl/rohd/` / `hdl/mr4/`). Do not write hand-coded Verilog modules.
 8. **No `0x000A`/`0x000B` FIFOs in Hardware:** `0x000A`/`0x000B` are simulator-only (`mr4sim.py`) FIFOs. In ROHD hardware, they are ordinary RAM; multi-core IPC uses the **Lean Ring NoC MMIO (`0x0020`–`0x002A`)**.
@@ -85,7 +85,9 @@
 | `0x001E` | 1 w | **EPC** (Exception Program Counter; latched on Trap 14/15/`TRAP`). |
 | `0x0020`–`0x002A` | 11 w | Optional **Lean Ring NoC**: `0x0020` `TX_DATA` (W), `0x0021` `DST_CORE` (R/W), `0x0022` `RX_DATA` (R), `0x0023` `STAT` (R), `0x0024` `RX_TRYR` (R), `0x0025` `MBOX_SEND` (W, fires Trap 14), `0x0026` `MBOX_DATA` (R), `0x0027` `MBOX_SRC` (R), `0x002A` `INFO` (R: `{fifoDepth, numCores}`). |
 | `0x0030`–`0x0034` | 5 w | Optional **IEEE-754 binary16 FPU** (`--hw-fpu`). |
-| `0x0038`–`0x003C` | 5 w | Optional **OCP MXFP4 Accelerator** (`--hw-fp4`). |
+| `0x0038`–`0x003C` | 5 w | Optional **OCP MXFP4 Accelerator** (`--hw-fp4`, `CPU_CAPS.b11`). |
+| `0x0050`–`0x0054` | 5 w | Optional **OCP FP8x2 Accelerator** (`--hw-fp8`, `CPU_CAPS.b14`, `E4M3FN`/`E5M2`). |
+| `0x0058`–`0x005C` | 5 w | Optional **BF16 Accelerator** (`--hw-bf16`, `CPU_CAPS.b15`, IEEE RNE). |
 | `0x0100`–`0x01FF` | 256 w | **Direct Stride Vector Table**: 16 slots × 16 words (`PC = 0x0100 + (vec << 4)`). Trap 0 = Reset (≤ 16 words!). Trap 14 = NoC MBOX. Trap 15 = Slot-1 align fault. |
 | `0x0200`–`TOP` | var | Application code, strings, static data (`--org 0x0200` default; Mr OS userland `.PRG` uses `--org 0x0400 --nopreamble`). |
 
@@ -103,7 +105,7 @@ type_def      ::= "type" IDENT "=" type_name ";"
                 | "type" IDENT "{" { field_decl } "}" ";" ;
 field_decl    ::= type_name [ "*" ] IDENT [ "[" const_expr "]" ] ";" ;
 
-type_name     ::= "u16" | "f16" | "chan" | "void" | [ "type" ] IDENT ;
+type_name     ::= "u16" | "f16" | "fp4" | "fp4x4" | "fp8" | "fp8x2" | "bf16" | "chan" | "void" | [ "type" ] IDENT ;
 var_decl      ::= [ "const" ] type_name [ "*" ] IDENT
                   [ "[" [ const_expr ] "]" ]
                   [ "@" const_expr | "=" initializer ] ";" ;

@@ -363,3 +363,18 @@ python3 tools/mr4asm.py -I lib build/monitor.asm --hex -o system_image.hex -l bu
 # 3. Simulate and Test
 python3 tools/mr4sim.py system_image.hex --startaddr 0x0100
 ```
+
+
+## 10. Optional `fp8` / `fp8x2` (OCP FP8) and `bf16` (Brain Float16) Types (Phase 6)
+
+All three types occupy **1 word (16 bits)** and require the matching optional hardware accelerator (`CPU_CAPS.b14` for `FP8x2` @ `0x0050–0x0054`, `CPU_CAPS.b15` for `BF16` @ `0x0058–0x005C`). Both are **OFF by default** in `CpuConfig`.
+
+- **Compiler flags:** `--hw-fp8` (for `fp8` / `fp8x2` intrinsics) and `--hw-bf16` (for `bf16` intrinsics).
+- **Simulator flags:** `mr4sim.py --enable-fp8 --enable-bf16`.
+
+### `fp8` / `fp8x2` Intrinsics (OCP `E4M3FN` default / `E5M2` via `FP8_CMD_STAT[6]`)
+- Word packing: `{lane1[15:8], lane0[7:0]}` (scalar `fp8` occupies `[7:0]`).
+- Intrinsics: `fp8x2_add`, `fp8x2_sub`, `fp8x2_mul`, `fp8x2_min`, `fp8x2_max`, `fp8x2_abs`, `fp8x2_neg`, `fp8x2_dot` (returns `f16`), `f16_to_fp8`, `fp8_to_f16(x, lane)`, `fp8x2_extract(x, lane)`, `fp8x2_bits`, `fp8x2_from_bits`, `fp8_bits`, `fp8_from_bits`.
+
+### `bf16` Intrinsics (IEEE-754 truncated `binary32`, RNE, `qNaN = 0x7FC0`)
+- Intrinsics: `bf16_add`, `bf16_sub`, `bf16_mul`, `bf16_div`, `bf16_sqrt`, `bf16_min`, `bf16_max`, `bf16_abs`, `bf16_neg`, `bf16_cmp`, `bf16_itof`, `bf16_utof`, `bf16_ftoi`, `bf16_ftou`, `f16_to_bf16`, `bf16_to_f16`, `bf16_flags`, `bf16_clear_flags`, `bf16_bits`, `bf16_from_bits`.

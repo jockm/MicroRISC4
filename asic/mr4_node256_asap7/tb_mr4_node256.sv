@@ -147,13 +147,23 @@ module tb_mr4_node256;
       $fatal(1, "Node256 verification failed");
     end
 
-    // 3. Verify Hardware Boot Broadcast Wave exact O(W+H)=30-cycle propagation to corner (15,15)
+    // 3. Verify Hardware Boot Broadcast Wave exact O(W+H) propagation to corner (15,15)
+    //    Unpiped: 30 cycles; with --pipeline-noc-hops (+3 X & +3 Y inter-supertile FFs): 36 cycles
+`ifdef MR4_PIPE_HOPS
+    bw_latency = first_corner_bw_cycle - first_root_bw_cycle;
+    if (first_root_bw_cycle < 0 || bw_latency != 36) begin
+      $display("[FAIL] Boot Wave latency mismatch: root=%0d, corner(15,15)=%0d, delta=%0d (expected 36)",
+               first_root_bw_cycle, first_corner_bw_cycle, bw_latency);
+      $fatal(1, "Boot Wave latency mismatch");
+    end
+`else
     bw_latency = first_corner_bw_cycle - first_root_bw_cycle;
     if (first_root_bw_cycle < 0 || bw_latency != 30) begin
       $display("[FAIL] Boot Wave latency mismatch: root=%0d, corner(15,15)=%0d, delta=%0d (expected 30)",
                first_root_bw_cycle, first_corner_bw_cycle, bw_latency);
       $fatal(1, "Boot Wave latency mismatch");
     end
+`endif
     if (root_bw_words != 4 || corner_bw_words != 4 || corner_bw_sum != 16'hB60D) begin
       $display("[FAIL] Boot Wave integrity mismatch: root_words=%0d, corner_words=%0d, corner_sum=0x%04x (expected 4, 4, 0xB60D)",
                root_bw_words, corner_bw_words, corner_bw_sum);

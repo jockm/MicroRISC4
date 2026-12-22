@@ -1591,6 +1591,7 @@ asic-node256-verilator:
 	@echo "==> Compiling 256-Core Full-Chip Verilator sim (256x dirty FakeRAM7 = 1 MB SRAM)..."
 	@$(VERILATOR) --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
 		-DSYNTHESIS -DMR4_HIER_SIM -DUART_DIV_OVERRIDE=$(ASIC_SRAM_SIM_DIV) \
+		$(if $(filter 1,$(ASIC_NODE256_PIPE_HOPS)),-DMR4_PIPE_HOPS,) \
 		--top-module tb_mr4_node256 \
 		--Mdir "$(ASIC_NODE256_BLD)/obj_node256" \
 		-o Vtb_mr4_node256 \

@@ -284,6 +284,7 @@ class Mr4Supertile4x4 extends Module {
           coreIdWidth: coreIdWidth,
           outReady: bundle.ready,
           name: name,
+          definitionName: 'mr4_supertile_noc_hop',
         );
         bundle.valid <= hop.output('outValid');
         bundle.type <= hop.output('outType');
@@ -935,6 +936,7 @@ class Mr4Node256 extends Module {
           coreIdWidth: coreIdWidth,
           outReady: bundle.ready,
           name: name,
+          definitionName: 'mr4_node256_noc_hop',
         );
         bundle.valid <= hop.output('outValid');
         bundle.type <= hop.output('outType');

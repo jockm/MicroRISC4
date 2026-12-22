@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.5c — Verilator Check & 3-Level ASAP7 ORFS Run (Docker Host)
-- Goal: Run `make asic-node256-verilator ASIC_NODE256_PIPE_HOPS=1` locally, then run `asap7-node256-tile-flow`, `asap7-supertile16-flow`, and `asap7-node256-flow` (`ASIC_NODE256_PIPE_HOPS=1 ASAP7_VT_MODE=mixed`, ~2.5 h / ~27.5 GB RAM) on the Docker host to verify >=2.5 GHz, 0 DRC, IR <5%.
-- Verify: `make asic-node256-verilator ASIC_NODE256_PIPE_HOPS=1`, ORFS timing/DRC/IR summary recorded.
+## Current Step: 6.5c — 3-Level ASAP7 ORFS Run (Docker Host)
+- Goal: Local `make asic-node256-verilator ASIC_NODE256_PIPE_HOPS=1` is **PASS** (0 drops, exact 36-cycle Boot Wave). Run `asap7-node256-tile-flow`, `asap7-supertile16-flow`, and `asap7-node256-flow` (`ASIC_NODE256_PIPE_HOPS=1 ASAP7_VT_MODE=mixed`, ~2.5 h / ~27.5 GB RAM) on the Docker host to verify >=2.5 GHz, 0 DRC, IR <5%.
+- Verify: Record Level-0/1/2 frequency, DRC, and VDD/VSS IR drop from ORFS reports, then run Phase 6 exit suite.
 
 ## Upcoming Phase 6 Queue
 1. **6.5** 256-core ASAP7 inter-tile + inter-supertile skid buffers & PDN closure (>=2.5 GHz, 0 DRC, IR <5%)

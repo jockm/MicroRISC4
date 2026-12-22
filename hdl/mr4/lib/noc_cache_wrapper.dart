@@ -50,6 +50,7 @@ class RegisteredNocHop extends Module {
     int? targetCoreId,
     Logic? targetCoreIdIn,
     super.name = 'reg_noc_hop',
+    super.definitionName,
   }) {
     final packWidth = 1 + 1 + coreIdWidth + coreIdWidth + MicroRISC4Constants.dataWidth;
 

@@ -1254,7 +1254,7 @@ class CpuCore extends Module {
             (mask16(ex2IsPush8Q!) &
                 [fastEffL.slice(7, 0), ex2ConstOrImmQ!.slice(7, 0)].swizzle()) |
             (mask16(ex2IsLdRegQ!) & fastEffL) |
-            (mask16(ex2IsConstQ!) & ex2ConstOrImmQ!))
+            (mask16(ex2IsConstQ!) & ex2ConstOrImmQ))
         : mux(
             exIllegalSlot1Q,
             exPcPlus1Q,
@@ -1729,7 +1729,6 @@ class CpuCore extends Module {
     final idInstPredTaken = useBtb
         ? (idPredTakenQ! & (idSlotQ.eq(idPredSlotQ!) | idIsPush8))
         : Const(0);
-    final idConsumesWord = idConsumesWordQ;
     // Phase 5 Q.1f / Q.3a: Registered 1-bit idConsumesWordQ allows iqPop & idNeedsRefill
     // to collapse into a single OAI21 gate pair directly before the late exHold MUX2!
     final idRefillIfGo = (~idValidQ) | idConsumesWordQ;
@@ -2437,12 +2436,12 @@ class CpuCore extends Module {
             if (ramPortBStall != null) ex2IsMemOpQ! < 0,
           ], orElse: [
             If(~ex2Hold, then: [
-              ex2ValidQ! < exFire,
+              ex2ValidQ < exFire,
               ex2IsArithQ! < exIsArithQ,
               ex2CinQ! < exArithSubQ,
               ex2WbEnQ! < exWbEnQ,
               ex2WbIdxQ! < exWbIdxQ,
-              ex2DestMaskQ! <
+              ex2DestMaskQ <
                   mux(
                     exFire & (exWbEnQ | exIsLoadQ),
                     [
@@ -2454,8 +2453,8 @@ class CpuCore extends Module {
                     Const(0, width: 4),
                   ),
               if (config.enableShadowRegs) ex2IsXchgQ! < exIsXchgQ,
-              ex2IsLoadQ! < (exFire & exIsLoadQ),
-              ex2IsStoreQ! < (exFire & exIsStoreQ),
+              ex2IsLoadQ < (exFire & exIsLoadQ),
+              ex2IsStoreQ < (exFire & exIsStoreQ),
               if (ramPortBStall != null)
                 ex2IsMemOpQ! < (exFire & (exIsLoadQ | exIsStoreQ)),
               ex2IsPushQ! < exIsPushQ,
@@ -2570,7 +2569,7 @@ class CpuCore extends Module {
           if (use5Stage)
             If(mIsLoadQ!, then: [
               portBAddr < mEffLQ!,
-              portBIsMmioQ! < computeIsMmio(mEffLQ!),
+              portBIsMmioQ! < computeIsMmio(mEffLQ),
               portBWe < 0,
               portBEn < 1,
               memDestQ < mLoadDestQ!,
@@ -2583,20 +2582,20 @@ class CpuCore extends Module {
             ], orElse: [
               If(mIsStoreQ!, then: [
                 portBAddr < mux(mIsPushQ!, mDataQ!, mEffRQ!),
-                portBIsMmioQ! < computeIsMmio(mux(mIsPushQ!, mDataQ!, mEffRQ!)),
-                portBWdata < mEffLQ!,
+                portBIsMmioQ < computeIsMmio(mux(mIsPushQ, mDataQ, mEffRQ)),
+                portBWdata < mEffLQ,
                 portBWe < 1,
                 portBEn < 1,
                 if (config.enableUart)
                   If(
                     mux(
-                      mIsPushQ!,
-                      mEffRQ!.eq(Const(0x0010, width: 16)),
-                      mEffRQ!.eq(
+                      mIsPushQ,
+                      mEffRQ.eq(Const(0x0010, width: 16)),
+                      mEffRQ.eq(
                           Const(MicroRISC4Constants.addrUartTx, width: 16)),
                     ),
                     then: [
-                      txData < mEffLQ!.slice(7, 0),
+                      txData < mEffLQ.slice(7, 0),
                       txStrobe < 1,
                     ],
                   ),
@@ -2836,7 +2835,7 @@ class CpuCore extends Module {
           rfValidQ! < 0,
         ], orElse: [
           If(~idHold, then: [
-            rfValidQ! < idValidQ,
+            rfValidQ < idValidQ,
           ]),
         ]),
         If(~idHold, then: [
@@ -3103,19 +3102,19 @@ class CpuCore extends Module {
             If(if2BtbHitEff, then: [
               if (!useFastFlatPortA) portAAddr < if2BtbTargetQ!,
               portAEn < ((~extIfActive) & (~isExtIf2BtbTarget) & iqHasRoom),
-              suppressNextBtbQ! < 0,
+              suppressNextBtbQ < 0,
             ], orElse: [
               If(portAEn, then: [
                 if (ramPortAStall != null)
                   If(~ramPortAStall, then: [
                     if (!useFastFlatPortA) portAAddr < nextPortAAddr,
                     portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-                    suppressNextBtbQ! < 0,
+                    suppressNextBtbQ < 0,
                   ])
                 else ...[
                   portAAddr < nextPortAAddr,
                   portAEn < ((~extIfActive) & (~isExtNextPortA) & iqHasRoom),
-                  suppressNextBtbQ! < 0,
+                  suppressNextBtbQ < 0,
                 ],
               ], orElse: [
                 If((~extIfActive) & iqHasRoom, then: [
@@ -3124,7 +3123,7 @@ class CpuCore extends Module {
                       If(~localInFlight, then: [
                         extIfAddrQ < portAAddr,
                         extIfPredQ! < btbFetchBundle!,
-                        suppressNextBtbQ! < 0,
+                        suppressNextBtbQ < 0,
                         extIfStQ < Const(_extIfReq, width: 2),
                         extIfDropQ < 0,
                         portAAddr < mux(btbHit, btbRdTarget, portAAddrPlus1),

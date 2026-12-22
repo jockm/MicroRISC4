@@ -402,7 +402,7 @@ class AsicMultiCycleSramAdapter extends Module implements DualPortMemory {
           ('even0', refillWord0, weLo),
           ('odd0', refillWord1!, weLo),
           ('even1', refillWord0, weHi),
-          ('odd1', refillWord1!, weHi),
+          ('odd1', refillWord1, weHi),
         ];
         for (final (tag, wdata, we) in bankSpecs) {
           final ram = AsicSmallRam(

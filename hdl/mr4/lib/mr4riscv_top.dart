@@ -10,7 +10,7 @@ class Mr4RiscvTop extends Module {
     super.name = 'mr4riscv_top',
   }) {
     // 1. Core 0: Fetch
-    final core0 = CpuCore(
+    CpuCore(
       clk: clk,
       rstN: rstN,
       config: const CpuConfig(
@@ -24,7 +24,7 @@ class Mr4RiscvTop extends Module {
     );
 
     // 2. Core 1: Decode
-    final core1 = CpuCore(
+    CpuCore(
       clk: clk,
       rstN: rstN,
       config: const CpuConfig(
@@ -38,7 +38,7 @@ class Mr4RiscvTop extends Module {
     );
 
     // 3. Core 2: Execute (Math Accelerator Active)
-    final core2 = CpuCore(
+    CpuCore(
       clk: clk,
       rstN: rstN,
       config: const CpuConfig(
@@ -52,7 +52,7 @@ class Mr4RiscvTop extends Module {
     );
 
     // 4. Core 3: Mem/WB (UART Active)
-    final core3 = CpuCore(
+    CpuCore(
       clk: clk,
       rstN: rstN,
       mmioRxData: uartRx,
@@ -67,7 +67,7 @@ class Mr4RiscvTop extends Module {
     );
 
     // 5. Core 4: Cache Controller
-    final core4 = CpuCore(
+    CpuCore(
       clk: clk,
       rstN: rstN,
       config: const CpuConfig(

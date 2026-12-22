@@ -31,7 +31,6 @@ int _opInc(int rl) => 0xC8 | rl;
 int _opDec(int rl) => 0xCC | rl;
 int _opJmpZ(int rr, int rl) => (0xD << 4) | (rr << 2) | rl;
 int _opJmp(int rl) => 0xF0 | rl;
-int _opLink(int rl) => 0xF4 | rl;
 int _opEret() => 0x0F;
 int _push8(int rl, int imm8) => _pack(0xF8 | rl, imm8);
 int _trap(int rl, int imm8) => _pack(0xFC | rl, imm8);

@@ -5492,49 +5492,6 @@ class CodeGen:
                 self.gen_expr(call.args[0])
                 self.emit_fpu_op(fpu_op)
                 return
-
-        if isinstance(call.callee, VarRef) and call.callee.name not in self.functions and call.callee.name in FP4_INTRINSICS:
-            fp4_op, arity, _ = FP4_INTRINSICS[call.callee.name]
-            if arity == -1:
-                if len(call.args) not in (1, 2):
-                    raise CompilerError(f"Built-in '{call.callee.name}' expects 1 or 2 arguments, got {len(call.args)}")
-            elif len(call.args) != arity:
-                raise CompilerError(f"Built-in '{call.callee.name}' expects {arity} argument(s), got {len(call.args)}")
-            if fp4_op in ("BITS", "FROM_BITS"):
-                self.gen_expr(call.args[0])
-                return
-            if fp4_op == "SPLAT":
-                self.gen_expr(call.args[0])
-                self.uses_fp4_splat = True
-                self.emit("RCALL   _ACT4_FP4_SPLAT")
-                return
-            if fp4_op == "DOT_ACC":
-                self.emit_fp4_dot_acc(call.args)
-                return
-            if fp4_op == "PACK_F16":
-                self.emit_fp4_pack4_f16(call.args)
-                return
-            if fp4_op == "FP4_TO_F16" and len(call.args) == 1:
-                self.gen_expr(call.args[0])
-                self.emit("LD0     R2")
-                self.emit_fp4_op("FP4_TO_F16")
-                return
-            if arity == 1:
-                self.gen_expr(call.args[0])
-                self.emit_fp4_op(fp4_op)
-                return
-            # 2-argument FP4 intrinsics: DOT, MIN, MAX, EXTRACT, FP4_TO_F16(v, lane)
-            if self.is_simple_expr(call.args[1]):
-                self.gen_expr(call.args[0])
-                self.gen_simple_into_reg(call.args[1], "R2")
-            else:
-                self.gen_expr(call.args[0])
-                self.emit("RCALL   _ACT4_APUSH_R1")
-                self.gen_expr(call.args[1])
-                self.emit("LD      R2, R1")
-                self.emit("RCALL   _ACT4_APOP_R1")
-            self.emit_fp4_op(fp4_op)
-            return
             if arity == 2:
                 if self.is_simple_expr(call.args[1]):
                     self.gen_expr(call.args[0])

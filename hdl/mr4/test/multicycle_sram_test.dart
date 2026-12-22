@@ -21,7 +21,6 @@ import 'package:microrisc4_rohd/memory_factory.dart';
 int _pack(int s0, [int s1 = 0x00]) => ((s1 & 0xFF) << 8) | (s0 & 0xFF);
 int _ldReg(int rr, int rl) => (0x0 << 4) | (rr << 2) | rl;
 int _ldImm4(int imm4) => (0x1 << 4) | (imm4 & 0xF);
-int _ldPeek(int rr, int rl) => (0x2 << 4) | (rr << 2) | rl;
 int _ldPoke(int rr, int rl) => (0x3 << 4) | (rr << 2) | rl;
 int _ldPop(int rr, int rl) => (0x4 << 4) | (rr << 2) | rl;
 int _ldPush(int rr, int rl) => (0x5 << 4) | (rr << 2) | rl;

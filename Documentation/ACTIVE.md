@@ -2,9 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase6.md` (fast local wins first; Pano G2 deferred to Phase 7).
 
-## Current Step: 6.4a — Format & Config Design
-- Goal: Define exact `FP8` encoding (OCP `E4M3` / `E5M2`), `BF16` semantics, MMIO register layout (matching `Fpu16Accelerator` / `Fp4x4Accelerator` conventions), CPU capability bits, and vector/matrix sizing decision; record Posit/LNS feasibility note.
-- Verify: Design spec agreed before RTL/compiler implementation in 6.4b.
+## Current Step: 6.4b — `FP8x2` & `BF16` Hardware Accelerators, `mr4sim` Parity & ACT4 Support
+- Goal: Implement optional `Fp8x2Accelerator` (`enableFp8`, `0x0050–0x0054`, `CPU_CAPS.b14`) and `Bf16Accelerator` (`enableBf16`, `0x0058–0x005C`, `CPU_CAPS.b15`) per `Documentation/Archived/Phase6_FP8_BF16_Design.md`, wire into `CpuCore`, add `mr4sim.py` behavioral parity, and add ROHD tests (`6.4c`).
+- Verify: `make analyze`, `make test-rohd`, `make asic-node256-check`.
 
 ## Upcoming Phase 6 Queue
 1. **6.4** `FP8x2` / `FP8` & `BF16` (+ vector/matrix sizing decision)

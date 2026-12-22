@@ -139,6 +139,14 @@ See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
 #### Port to Pano G2
 Ethernet, max cores, etc
 
+#### Pushing Past the Nangate 45 nm ~1.96 GHz Ceiling
+At **1.956 GHz** (511 ps period), the 8-stage `mr4_asic_fakeram` core is near the textbook single-Vt ceiling for academic Nangate 45 nm (~15–20 ps FO4 delay; ~390–430 ps logic budget per stage after FF `clk→Q`, setup, and skew; `sram_clk` already has +0.65 ns slack at `sramDiv=4`). Future levers to explore:
+- **Multi-Vt / faster standard-cell library (biggest win, zero RTL change):** Commercial 45 nm/40 nm libraries with LVT/ULVT/SLVT cells typically reach ~2.5–3.5 GHz (matching ASAP7 `mixed` Vt).
+- **Deeper pipelining (8 → 10–12 stages):** Splitting the critical EX ALU/forwarding/branch stage may reach ~2.2 GHz, though fixed ~100–130 ps FF overhead and branch mispredict penalties yield diminishing returns.
+- **Pre-decode during `IF`/L0 refill:** Push more control decode ahead of the `ID`→`EX` boundary (extending `idConsumesWordQ` and pre-inverted forwarding latches).
+- **Latch-based time borrowing (pulsed latches):** Transparent latches can borrow slack across adjacent stages (~10–15% Fmax) at the cost of harder OpenROAD STA/sign-off.
+- **Throughput over Fmax (best ROI on 45 nm):** Dual-issue execution on the dual-slot 16-bit ISA or scaling core count beats chasing the last 10–15% of clock speed.
+
 ---
 
 ## Where do we go from here? (Phase 8)

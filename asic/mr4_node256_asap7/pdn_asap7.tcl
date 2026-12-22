@@ -15,15 +15,16 @@ global_connect
 
 set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
 
-# Densified top-level M7/M8/M9 PDN trunks (40 um pitch, 2.4-4.0 um wide) over
-# the 9.15 mm^2 die to eliminate Phase 5 worst-case IR hotspots (27.8% / 43.2%)
-# and close Level-2 `mr4_node256_asap7` at <5% worst-case VDD/VSS IR drop.
+# Densified top-level M7/M8/M9 PDN trunks (40 um pitch, max legal widths
+# 2.0 um on M7/M8 per ASAP7 PDN-0107, 3.0 um on M9) over the 9.15 mm^2 die
+# to eliminate Phase 5 worst-case IR hotspots (27.8% / 43.2%) and close
+# Level-2 `mr4_node256_asap7` at <5% worst-case VDD/VSS IR drop.
 define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {M9}
 add_pdn_stripe -grid {grid} -layer {M1} -width {0.018} -pitch {0.540} -offset {0} -followpins
 add_pdn_stripe -grid {grid} -layer {M2} -width {0.018} -pitch {0.540} -offset {0} -followpins
-add_pdn_stripe -grid {grid} -layer {M7} -width {2.400} -pitch {40.0} -offset {10.0}
-add_pdn_stripe -grid {grid} -layer {M8} -width {2.400} -pitch {40.0} -offset {10.0}
-add_pdn_stripe -grid {grid} -layer {M9} -width {4.000} -pitch {40.0} -offset {10.0}
+add_pdn_stripe -grid {grid} -layer {M7} -width {2.000} -pitch {40.0} -offset {10.0}
+add_pdn_stripe -grid {grid} -layer {M8} -width {2.000} -pitch {40.0} -offset {10.0}
+add_pdn_stripe -grid {grid} -layer {M9} -width {3.000} -pitch {40.0} -offset {10.0}
 add_pdn_connect -grid {grid} -layers {M1 M2}
 add_pdn_connect -grid {grid} -layers {M2 M7}
 add_pdn_connect -grid {grid} -layers {M7 M8}

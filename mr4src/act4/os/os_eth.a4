@@ -58,6 +58,8 @@ u16 eth_arp_next     = 0;
 // ICMP ping reply tracking
 u16 eth_icmp_got_reply = 0;
 u16 eth_icmp_reply_seq = 0;
+u16 eth_rx_tcp_iptot   = 0;
+u16 eth_rx_dst_ip[2];
 
 u16 eth_htons(u16 x) {
     return ((x & 0x00FF) << 8) | ((x >> 8) & 0x00FF);
@@ -619,6 +621,18 @@ u16 eth_poll_frame(void) {
         if (dport == ETH_THINS_LOCAL_PORT) {
             return 2;                       // ThinServer UDP datagram
         }
+    }
+
+    if (proto == 6 && iptot >= 40) {        // TCP (handled by optional os_tcp.a4)
+        eth_rx_src_ip[0]  = src_ip[0];
+        eth_rx_src_ip[1]  = src_ip[1];
+        eth_rx_dst_ip[0]  = dst_ip[0];
+        eth_rx_dst_ip[1]  = dst_ip[1];
+        eth_rx_src_mac[0] = src_mac[0];
+        eth_rx_src_mac[1] = src_mac[1];
+        eth_rx_src_mac[2] = src_mac[2];
+        eth_rx_tcp_iptot  = iptot;
+        return 3;
     }
     return 0;
 }

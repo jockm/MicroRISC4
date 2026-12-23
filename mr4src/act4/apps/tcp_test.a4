@@ -1,0 +1,104 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/tcp_test.a4
+// Phase 7 Track 7.3c: Standalone TCP/IP Echo Client Verification App
+//
+// Initializes Ethernet (static 192.168.10.42), connects via os_tcp.a4 to
+// 192.168.10.1:8080, sends "HELLO TCP\n", reads echoed response, closes cleanly,
+// and prints "TCP_ECHO_OK:<reply>".
+// ==============================================================================
+
+import "../os/os_uart.a4";
+import "../os/os_eth.a4";
+import "../os/os_tcp.a4";
+
+u16 con_redir_putc(u16 ch) { return 0; }
+u16 con_redir_puts(u16 *s) { return 0; }
+void thins_con_putc(u16 ch) { }
+void thins_con_puts(u16 *s) { }
+
+u16 tx_msg[8];
+u16 rx_msg[16];
+u16 peer_ip[2];
+
+void main(void) {
+    u16 s    = TCP_INVALID_SOCK;
+    u16 i    = 0;
+    u16 n    = 0;
+    u16 wait = 0;
+
+    eth_init();
+    tcp_init();
+
+    // Configure static IP 192.168.10.42 /24
+    setbyte(eth_ip, 0, 192);
+    setbyte(eth_ip, 1, 168);
+    setbyte(eth_ip, 2, 10);
+    setbyte(eth_ip, 3, 42);
+    setbyte(eth_mask, 0, 255);
+    setbyte(eth_mask, 1, 255);
+    setbyte(eth_mask, 2, 255);
+    setbyte(eth_mask, 3, 0);
+    setbyte(eth_gw, 0, 192);
+    setbyte(eth_gw, 1, 168);
+    setbyte(eth_gw, 2, 10);
+    setbyte(eth_gw, 3, 1);
+    eth_ip_valid = 1;
+    eth_link_up  = 1;
+
+    setbyte(peer_ip, 0, 192);
+    setbyte(peer_ip, 1, 168);
+    setbyte(peer_ip, 2, 10);
+    setbyte(peer_ip, 3, 1);
+
+    s = tcp_open(0, peer_ip, 8080);
+    if (s == TCP_INVALID_SOCK) {
+        uart_puts("TCP_ERR:OPEN:");
+        uart_put_dec16(tcp_last_status);
+        uart_puts("\r\n");
+        return;
+    }
+
+    // "HELLO TCP\n" (10 bytes)
+    setbyte(tx_msg, 0, 72);  // H
+    setbyte(tx_msg, 1, 69);  // E
+    setbyte(tx_msg, 2, 76);  // L
+    setbyte(tx_msg, 3, 76);  // L
+    setbyte(tx_msg, 4, 79);  // O
+    setbyte(tx_msg, 5, 32);  // ' '
+    setbyte(tx_msg, 6, 84);  // T
+    setbyte(tx_msg, 7, 67);  // C
+    setbyte(tx_msg, 8, 80);  // P
+    setbyte(tx_msg, 9, 10);  // '\n'
+
+    if (tcp_write(s, tx_msg, 10) == 0xFFFF) {
+        uart_puts("TCP_ERR:WRITE\r\n");
+        return;
+    }
+
+    while (wait < 4000) {
+        n = tcp_read(s, rx_msg, 64);
+        if (n > 0 && n != 0xFFFF) {
+            break;
+        }
+        wait++;
+    }
+    if (n == 0 || n == 0xFFFF) {
+        uart_puts("TCP_ERR:READ\r\n");
+        return;
+    }
+
+    tcp_close(s);
+    wait = 0;
+    while (wait < 200) {
+        tcp_poll();
+        wait++;
+    }
+
+    uart_puts("TCP_ECHO_OK:");
+    i = 0;
+    while (i < n) {
+        uart_putc(getbyte(rx_msg, i));
+        i++;
+    }
+    uart_puts("\r\n");
+}

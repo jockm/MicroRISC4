@@ -16,15 +16,19 @@ global_connect
 set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
 
 # Balanced top-level PDN trunks: M7 stays at 160 um pitch to avoid blocking
-# signal drop-downs into supertiles; M8/M9 run at 80 um pitch (2x denser than
-# Phase 5's 160 um) at max legal widths (2.0 um M7/M8, 3.0 um M9) to cut IR
-# hotspots without choking DRT routing.
+# signal drop-downs into supertiles; M8/M9 default to 80 um pitch (`signoff`,
+# 2x denser than Phase 5's 160 um) at max legal widths (2.0 um M7/M8, 3.0 um M9).
+# Track 7.6: set `PDN_PROFILE=psm_lite` to use a 160 um M8/M9 mesh (~4x fewer
+# IR-solve nodes) so OpenROAD PSM completes cleanly under 16-24 GB Docker RAM.
+set pdn_profile [expr {[info exists ::env(PDN_PROFILE)] ? $::env(PDN_PROFILE) : "signoff"}]
+set m8_m9_pitch [expr {$pdn_profile eq "psm_lite" ? 160.0 : 80.0}]
+
 define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {M9}
 add_pdn_stripe -grid {grid} -layer {M1} -width {0.018} -pitch {0.540} -offset {0} -followpins
 add_pdn_stripe -grid {grid} -layer {M2} -width {0.018} -pitch {0.540} -offset {0} -followpins
 add_pdn_stripe -grid {grid} -layer {M7} -width {2.000} -pitch {160.0} -offset {20.0}
-add_pdn_stripe -grid {grid} -layer {M8} -width {2.000} -pitch {80.0} -offset {20.0}
-add_pdn_stripe -grid {grid} -layer {M9} -width {3.000} -pitch {80.0} -offset {20.0}
+add_pdn_stripe -grid {grid} -layer {M8} -width {2.000} -pitch $m8_m9_pitch -offset {20.0}
+add_pdn_stripe -grid {grid} -layer {M9} -width {3.000} -pitch $m8_m9_pitch -offset {20.0}
 add_pdn_connect -grid {grid} -layers {M1 M2}
 add_pdn_connect -grid {grid} -layers {M2 M7}
 add_pdn_connect -grid {grid} -layers {M7 M8}

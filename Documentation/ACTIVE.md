@@ -1,13 +1,18 @@
-# Active Work: Phase 6 Complete (Tracks 6.1–6.5 Done) — Ready for Phase 7
+# Active Work: Phase 7 — Track 7.1 (Core Sleep & Event-Driven Wake-Up)
 
-Roadmap: `Documentation/road_to_phase6.md` (Phase 7: Sleep, Low Power, Pano G2, and 45 nm Fmax notes).
+Roadmap: `Documentation/road_to_phase7.md` (Phase 6 archived at `Documentation/Archived/road_to_phase6.md`).
 
-## Current Status
-- **6.1–6.4:** Complete & committed (`2725c4a`..`ce2a440`) — ROHD 0.7.7 upgrade, sim benchmark, `rohd_hcl`/`rohd_vf` audit + prototype, OS constant hygiene, 0 `dart analyze` warnings, `_f16_min` fix, multi-pass study, `Fp8x2Accelerator` + `Bf16Accelerator` + ACT4C `fp8`/`fp8x2`/`bf16` + docs.
-- **6.5d (`275b293`):** Remote ASAP7 L1+L2 complete — `5_2_route` **38m 21s** (>11× faster), **0 antenna**, **9.46 ps** inter-supertile wire delay, **11.6 mW** L2 top power (28.6× lower), **952.22 MHz** reported (`768.6 ps` baked macro `clk→Q` + `579.8 ps` L2 skew). L2 PSM OOM'd at 28.06 GB (due to `80 µm` PDN grid).
+## Current Step: 7.1a — Sleep Architecture & Config Design
+- Goal: Define software-triggered sleep interface (`PWR_CTRL` MMIO or idle instruction), wake sources (Trap 14 / NoC Mailbox, UART RX, optional timer), `CpuConfig.enableSleep` (default `false`), and `CPU_CAPS2.b0` capability bit.
+- Verify: Design spec agreed before implementing clock-gated sleep RTL (`7.1b`) and Mr OS worker sleep (`7.1c`).
 
-## Next: Phase 7 Follow-ups
-- Run baseline exit suite if closing out Phase 6 tag; proceed to Phase 7 (low-power/sleep, Pano G2, H-tree clock balancing for >2.5 GHz L2 STA sign-off).
+## Upcoming Phase 7 Queue
+1. **7.1** Core sleep & event-driven wake-up (`enableSleep`, Trap-14 wake, sub-block gating)
+2. **7.2** Low-power dual profile (`perf` vs `lowpower`), ASAP7 Vt×freq Pareto (5–10 W nominal / 15–27 W USB-PD)
+3. **7.3** Lightweight TCP/IP stack (`os_tcp.a4` / optional net worker, 4–8 sockets) alongside UDP ThinServer
+4. **7.4** Pano Logic G2 port (Ethernet + max cores)
+5. **7.5** Memory Conveyor scoping memo (for Phase 8)
+6. **7.6** Level-2 ASAP7 H-tree clock-skew & PSM sign-off follow-up
 
 ## Baseline Exit Verification (keep green)
 - `make apps`, `make test-rohd`, `make test-act4c`, `make test-fp16`, `make test-mesh2d`, `make test-os`, `make tapeout-verify`, `make hw-soak-selftest`, `make orfs-preflight`, `make asic-node256-check`.

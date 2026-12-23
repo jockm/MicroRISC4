@@ -24,6 +24,7 @@ class CpuConfig {
   final bool enableSpi;
   final bool enableNoc;
   final bool enableSleep;
+  final bool enableLowPower;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -71,6 +72,7 @@ class CpuConfig {
     this.enableSpi = false,
     this.enableNoc = false,
     this.enableSleep = false,
+    this.enableLowPower = false,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,

@@ -27,6 +27,7 @@ class Mr4MeshRouter extends Module {
   final int coreIdWidth;
   final bool torus;
   final bool pipelineRouter;
+  final bool lowPowerIdleHold;
 
   static bool _isPow2(int n) => n >= 2 && (n & (n - 1)) == 0;
 
@@ -74,6 +75,7 @@ class Mr4MeshRouter extends Module {
     this.meshRows = 4,
     this.torus = false,
     this.pipelineRouter = false,
+    this.lowPowerIdleHold = false,
     super.name = 'mr4_mesh_router',
     super.definitionName,
   })  : xWidth = coordWidth(meshCols),
@@ -351,17 +353,70 @@ class Mr4MeshRouter extends Module {
         );
         arbReady = outBuf.output('inReady'); // Strictly ~skidValidQ (local FF Q!)
         outValidOut[outIdx] <= outBuf.output('outValid');
-        outTypeOut[outIdx] <= outBuf.output('outType');
-        outSrcOut[outIdx] <= outBuf.output('outSrcCore');
-        outDstOut[outIdx] <= outBuf.output('outDstCore');
-        outPayloadOut[outIdx] <= outBuf.output('outPayload');
+        if (lowPowerIdleHold) {
+          final obV = outBuf.output('outValid');
+          final holdT = Logic(name: 'hold_t_${dirNames[outIdx]}');
+          final holdSc =
+              Logic(name: 'hold_sc_${dirNames[outIdx]}', width: coreIdWidth);
+          final holdDc =
+              Logic(name: 'hold_dc_${dirNames[outIdx]}', width: coreIdWidth);
+          final holdP = Logic(name: 'hold_p_${dirNames[outIdx]}', width: dw);
+          Sequential(clk, reset: reset, resetValues: {
+            holdT: Const(0, width: 1),
+            holdSc: Const(0, width: coreIdWidth),
+            holdDc: Const(0, width: coreIdWidth),
+            holdP: Const(0, width: dw),
+          }, [
+            If(obV, then: [
+              holdT < outBuf.output('outType'),
+              holdSc < outBuf.output('outSrcCore'),
+              holdDc < outBuf.output('outDstCore'),
+              holdP < outBuf.output('outPayload'),
+            ]),
+          ]);
+          outTypeOut[outIdx] <= mux(obV, outBuf.output('outType'), holdT);
+          outSrcOut[outIdx] <= mux(obV, outBuf.output('outSrcCore'), holdSc);
+          outDstOut[outIdx] <= mux(obV, outBuf.output('outDstCore'), holdDc);
+          outPayloadOut[outIdx] <= mux(obV, outBuf.output('outPayload'), holdP);
+        } else {
+          outTypeOut[outIdx] <= outBuf.output('outType');
+          outSrcOut[outIdx] <= outBuf.output('outSrcCore');
+          outDstOut[outIdx] <= outBuf.output('outDstCore');
+          outPayloadOut[outIdx] <= outBuf.output('outPayload');
+        }
       } else {
         arbReady = outReady[outIdx];
         outValidOut[outIdx] <= anyReq;
-        outTypeOut[outIdx] <= selT;
-        outSrcOut[outIdx] <= selSc;
-        outDstOut[outIdx] <= selDc;
-        outPayloadOut[outIdx] <= selP;
+        if (lowPowerIdleHold) {
+          final holdT = Logic(name: 'hold_t_${dirNames[outIdx]}');
+          final holdSc =
+              Logic(name: 'hold_sc_${dirNames[outIdx]}', width: coreIdWidth);
+          final holdDc =
+              Logic(name: 'hold_dc_${dirNames[outIdx]}', width: coreIdWidth);
+          final holdP = Logic(name: 'hold_p_${dirNames[outIdx]}', width: dw);
+          Sequential(clk, reset: reset, resetValues: {
+            holdT: Const(0, width: 1),
+            holdSc: Const(0, width: coreIdWidth),
+            holdDc: Const(0, width: coreIdWidth),
+            holdP: Const(0, width: dw),
+          }, [
+            If(anyReq, then: [
+              holdT < selT,
+              holdSc < selSc,
+              holdDc < selDc,
+              holdP < selP,
+            ]),
+          ]);
+          outTypeOut[outIdx] <= mux(anyReq, selT, holdT);
+          outSrcOut[outIdx] <= mux(anyReq, selSc, holdSc);
+          outDstOut[outIdx] <= mux(anyReq, selDc, holdDc);
+          outPayloadOut[outIdx] <= mux(anyReq, selP, holdP);
+        } else {
+          outTypeOut[outIdx] <= selT;
+          outSrcOut[outIdx] <= selSc;
+          outDstOut[outIdx] <= selDc;
+          outPayloadOut[outIdx] <= selP;
+        }
       }
 
       Sequential(clk, reset: reset, resetValues: {

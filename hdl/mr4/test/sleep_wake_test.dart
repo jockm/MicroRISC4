@@ -9,6 +9,7 @@ import 'package:microrisc4_rohd/constants.dart';
 import 'package:microrisc4_rohd/cpu_config.dart';
 import 'package:microrisc4_rohd/cpu_core.dart';
 import 'package:microrisc4_rohd/memory_factory.dart';
+import 'package:microrisc4_rohd/mesh_router.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
@@ -324,6 +325,35 @@ void main() {
       final sv = core.dumpSystemVerilog();
       expect(sv, contains('ClockGate'));
       expect(sv, contains('sleeping'));
+    });
+
+    test('Track 7.2b: enableLowPower defaults false; MeshRouter idle-hold emits hold regs',
+        () async {
+      expect(const CpuConfig().enableLowPower, isFalse);
+
+      final clk = Logic(name: 'clk');
+      final rst = Logic(name: 'rst');
+      final zero1 = Const(0, width: 1);
+      final zero4 = Const(0, width: 4);
+      final zero16 = Const(0, width: 16);
+      final one1 = Const(1, width: 1);
+      final rtr = Mr4MeshRouter(
+        clk: clk,
+        reset: rst,
+        tileId: zero4,
+        nInValid: zero1, nInType: zero1, nInSrc: zero4, nInDst: zero4, nInPayload: zero16, nOutReady: one1,
+        sInValid: zero1, sInType: zero1, sInSrc: zero4, sInDst: zero4, sInPayload: zero16, sOutReady: one1,
+        eInValid: zero1, eInType: zero1, eInSrc: zero4, eInDst: zero4, eInPayload: zero16, eOutReady: one1,
+        wInValid: zero1, wInType: zero1, wInSrc: zero4, wInDst: zero4, wInPayload: zero16, wOutReady: one1,
+        lInValid: zero1, lInType: zero1, lInDst: zero4, lInPayload: zero16, lOutReady: one1,
+        meshCols: 4,
+        meshRows: 4,
+        pipelineRouter: true,
+        lowPowerIdleHold: true,
+      );
+      await rtr.build();
+      final sv = rtr.dumpSystemVerilog();
+      expect(sv, contains('hold_p_'));
     });
   });
 }

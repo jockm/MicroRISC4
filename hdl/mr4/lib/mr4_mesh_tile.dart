@@ -232,6 +232,7 @@ class Mr4MeshTile extends Module {
       enableSpi: false,
       enableNoc: true,
       enableSleep: baseCfg.enableSleep,
+      enableLowPower: baseCfg.enableLowPower,
       enableSdramCache: false,
       isPipelined: true,
       enable5Stage: baseCfg.enable5Stage,
@@ -414,6 +415,7 @@ class Mr4MeshTile extends Module {
       meshRows: meshRows,
       torus: torus,
       pipelineRouter: pipelineRouter,
+      lowPowerIdleHold: baseCfg.enableLowPower,
       name: 'mesh_router',
     );
 

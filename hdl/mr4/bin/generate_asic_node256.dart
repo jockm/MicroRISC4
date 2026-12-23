@@ -36,6 +36,7 @@ void main(List<String> args) async {
   var enableMath = false;
   var enableFpu = false;
   var enableSleep = false;
+  var enableLowPower = false;
   var enable5Stage = false;
   var pipelineDepth = 4;
   var btbEntries = 0;
@@ -79,6 +80,8 @@ void main(List<String> args) async {
       enableFpu = true;
     } else if (args[i] == '--enable-sleep') {
       enableSleep = true;
+    } else if (args[i] == '--enable-low-power') {
+      enableLowPower = true;
     } else if (args[i] == '--enable-5stage') {
       enable5Stage = true;
       if (pipelineDepth < 5) pipelineDepth = 5;
@@ -132,6 +135,7 @@ void main(List<String> args) async {
     enableMathAccel: enableMath,
     enableFpu: enableFpu,
     enableSleep: enableSleep,
+    enableLowPower: enableLowPower,
     enableSpi: false,
     enableNoc: true,
     enableSdramCache: false,
@@ -162,6 +166,7 @@ void main(List<String> args) async {
     'pipe=${pipelineDepth}stage, btb=$btbEntries, sramDiv=$sramDiv, l0=${l0Words}w, '
     'router=${pipelineRouter ? "2stage" : "1stage"}, bootWave=on'
     '${enableSleep ? ", sleep=on" : ""}'
+    '${enableLowPower ? ", lowPower=on" : ""}'
     '${romWords != null ? ", bootRom=0x${bootRomBase.toRadixString(16)}+${romWords.length}w" : ""})...',
   );
 

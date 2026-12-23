@@ -1546,11 +1546,14 @@ asap7-mesh16-flow:
 # Phase 7 Track 7.2a: Opt-in dual power profile (preserves max-speed default)
 POWER_PROFILE ?= perf
 ifeq ($(POWER_PROFILE),balanced)
-  ASIC_ENABLE_SLEEP ?= 1
+  ASIC_ENABLE_SLEEP     ?= 1
+  ASIC_ENABLE_LOW_POWER ?= 0
 else ifeq ($(POWER_PROFILE),lowpower)
-  ASIC_ENABLE_SLEEP ?= 1
+  ASIC_ENABLE_SLEEP     ?= 1
+  ASIC_ENABLE_LOW_POWER ?= 1
 else ifeq ($(POWER_PROFILE),perf)
-  ASIC_ENABLE_SLEEP ?= 0
+  ASIC_ENABLE_SLEEP     ?= 0
+  ASIC_ENABLE_LOW_POWER ?= 0
 else
   $(error Invalid POWER_PROFILE='$(POWER_PROFILE)' (expected perf|balanced|lowpower))
 endif
@@ -1576,6 +1579,7 @@ generate-asic-node256: setup | $(ASIC_NODE256_BLD)
 		--uart-divisor "$(FAKERAM_UART_DIVISOR)" \
 		$(if $(filter 1,$(ASIC_ENABLE_FPU)),--enable-fpu,) \
 		$(if $(filter 1,$(ASIC_ENABLE_SLEEP)),--enable-sleep,) \
+		$(if $(filter 1,$(ASIC_ENABLE_LOW_POWER)),--enable-low-power,) \
 		$(if $(filter 1,$(ASIC_ENABLE_5STAGE)),--enable-5stage,) \
 		$(if $(filter 5 7 8,$(ASIC_PIPELINE_DEPTH)),--pipeline-depth $(ASIC_PIPELINE_DEPTH),) \
 		$(if $(filter-out 0,$(ASIC_BTB_ENTRIES)),--btb-entries "$(ASIC_BTB_ENTRIES)",) \

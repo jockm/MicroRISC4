@@ -1338,23 +1338,25 @@ class CpuCore extends Module {
     Logic asr1(Logic v) => [v[15], v.slice(15, 1)].swizzle();
     Logic mask16(Logic bit) => List<Logic>.filled(16, bit).swizzle();
 
-    // Unified 16-bit Add/Sub (Track I.1):
-    //   - Flat 3-way one-hot AO222 forwarding select on addBInv (symmetric 1-level
-    //     arrival for Pos/Neg/None across both 4-stage and 5-stage modes!).
-    //   - 4-level Kogge-Stone parallel-prefix adder on ASIC (emits sum & ~sum in
-    //     parallel with zero trailing inverter); hardware CCU2C carry chain on ECP5.
+    // Unified 16-bit Add/Sub (Track I.1) + opt-in Operand Isolation (Track 7.2b)
     final addA = mux(exFwdAddAQ, exFwdSrcData, exAddAQ);
     final addBInv = (mask16(exFwdAddBPosQ) & exFwdSrcData) |
         (mask16(exFwdAddBNegQ) & exFwdSrcDataInv) |
         (mask16(exFwdAddBNoneQ) & exAddBQ);
+    final aluAddA =
+        config.enableLowPower ? (mask16(exIsArithQ) & addA) : addA;
+    final aluAddB =
+        config.enableLowPower ? (mask16(exIsArithQ) & addBInv) : addBInv;
+    final aluSub =
+        config.enableLowPower ? (exIsArithQ & exArithSubQ) : exArithSubQ;
     final Logic arithRes;
     final Logic arithResInv;
     KoggeStoneHalf1? ksHalf1;
     if (use8Stage) {
       ksHalf1 = KoggeStoneHalf1(
-        addA,
-        addBInv,
-        exArithSubQ,
+        aluAddA,
+        aluAddB,
+        aluSub,
         name: '${name}_ks_half1',
       );
       final ksHalf2 = KoggeStoneHalf2(
@@ -1369,16 +1371,16 @@ class CpuCore extends Module {
       arithResInv = ksHalf2.sumInv;
     } else if (usePrefix) {
       final ksAdder = KoggeStoneAdder16(
-        addA,
-        addBInv,
-        exArithSubQ,
+        aluAddA,
+        aluAddB,
+        aluSub,
         name: '${name}_ks_adder16',
       );
       arithRes = ksAdder.sum;
       arithResInv = ksAdder.sumInv;
     } else {
       final arithSum17 =
-          [addA, exArithSubQ].swizzle() + [addBInv, exArithSubQ].swizzle();
+          [aluAddA, aluSub].swizzle() + [aluAddB, aluSub].swizzle();
       arithRes = arithSum17.slice(16, 1);
       arithResInv = ~arithRes;
     }

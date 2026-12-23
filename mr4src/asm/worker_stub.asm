@@ -28,6 +28,14 @@
 .define NOC_MBOX_DATA       0x0026  ; R: pop incoming MBOX payload (clears Trap 14)
 
 ; ------------------------------------------------------------------------------
+; Optional Core Sleep / Wake MMIO (CPU_CAPS2.b0 == 1)
+; ------------------------------------------------------------------------------
+.define CPU_CAPS2           0x001D  ; RO: expansion capabilities (b0 = Sleep)
+.define PWR_CTRL            0x001F  ; R/W: Power & Sleep Control Register
+.define CAP2_SLEEP          0x0001  ; CPU_CAPS2.b0
+.define PWR_SLEEP_WORKER    0x0007  ; SLEEP_REQ | WAKE_EN_NOC_RX | WAKE_EN_TRAP14
+
+; ------------------------------------------------------------------------------
 ; Stub Private Scratchpad (0x03F0 - 0x03F5, inside local BRAM, clear of 0x0010!)
 ; ------------------------------------------------------------------------------
 .define STUB_ARG1           0x03F0  ; Saved R1 (val / buf_ptr)
@@ -218,7 +226,7 @@ _loader_idle:
     LD      R1, (R0)
     LD      R0, 1
     AND     R1, R0
-    LOAD16  R0, _loader_idle
+    LOAD16  R0, _loader_check_sleep
     JMP.Z   R0, R1
     LOAD16  R0, NOC_RX_DATA
     LD      R1, (R0)
@@ -226,6 +234,21 @@ _loader_idle:
     SUB     R1, R2
     LOAD16  R0, _loader_start_rx
     JMP.Z   R0, R1                  ; Magic matched -> begin load
+    LOAD16  R0, _loader_idle
+    JMP     R0
+
+_loader_check_sleep:
+    ; Enter clock-gated sleep if CPU_CAPS2.b0 is set; otherwise spin-poll.
+    ; Race-free: hardware ignores SLEEP_REQ if NoC RX or Trap 14 is already pending.
+    LOAD16  R0, CPU_CAPS2
+    LD      R1, (R0)
+    LD      R0, CAP2_SLEEP
+    AND     R1, R0
+    LOAD16  R0, _loader_idle
+    JMP.Z   R0, R1
+    LOAD16  R0, PWR_CTRL
+    LOAD16  R1, PWR_SLEEP_WORKER
+    LD      (R0), R1
     LOAD16  R0, _loader_idle
     JMP     R0
 

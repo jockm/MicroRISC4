@@ -2,11 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase7.md` (Phase 7 log at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 7.4a — Pano Logic G2 Board Top, Constraints & Clocking
-- Goal: Pin map / `.ucf` constraints, clock PLL, DDR/SRAM interface, and Ethernet PHY (`RGMII`/`MDIO`) bring-up for Pano Logic G2, targeting maximum practical core count and clean timing closure (never program live hardware directly).
-- Pending Docker runs (optional):
-  - ASAP7 Pareto sweep: `python3 tools/sweep_asap7_pareto.py --level tile --vts rvt,lvt --freqs-mhz 500,1000,2000 --execute`
-  - L2 H-tree/PSM check: `L2_HTREE_BUDGET=1 make asap7-node256-flow` / `PDN_PROFILE=psm_lite make asap7-node256-flow ORFS_TARGET=6_report`
+## Current Step: 7.4b — Pano Logic G2 Core Wrapper, MII Ethernet & Core Count Sweep
+- Goal: Run `vm_check.sh` on `ise-vm`, generate `mr4_panog2_core.v` (`sv2v`), connect 100 Mbps MII Ethernet adapter, and sweep max core count on `xc6slx100-3-fgg484` (never program live hardware directly from automation).
+- Done: **7.4a** board package created in `fpga/panog2/` mirroring `Particle`'s rev C ISE 14.7 flow (`/opt/homebrew/bin/sv2v` present locally).
 
 ## Completed in Phase 7
 - **7.1 Core Sleep & Wake (`f57dc36`, `77db85d`):** `CpuConfig.enableSleep`, `CPU_CAPS2.b0`, `PWR_CTRL` (`0x001F`), `ClockGate`, accelerator gating, `mr4sim.py --enable-sleep`, `worker_stub.asm`; **116/116** ROHD, **9/9** `test_act4c.py`, **25/25** `test_os.py`.

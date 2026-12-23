@@ -1,0 +1,63 @@
+# ==============================================================================
+# File: fpga/panog2/panog2_mr4.ucf
+# MicroRISC4 on Pano Logic G2 rev C (Spartan-6 XC6SLX100-3-FGG484)
+#
+# Pin assignments verified against Particle's working rev C hardware bring-up
+# (Particle/Documentation/panog2.md & Particle/Documentation/ParticleMan/boards.md)
+# and LiteX `pano_logic_g2` platform.
+# ==============================================================================
+
+# 125 MHz PHY clock input on Y13 (when eth_rst_n R11 = 1); constrained with
+# 1.25x margin (6.4 ns instead of 8.0 ns) per Particle PM-693.
+NET "clk_125"     LOC = "Y13"  | IOSTANDARD = LVCMOS33;
+NET "clk_125"     TNM_NET = "clk_125";
+TIMESPEC "TS_clk_125" = PERIOD "clk_125" 6.4 ns HIGH 50%;
+
+# PLL lock crossing into system clock is async
+NET "pll_locked"  TIG;
+
+# Serial Console (DVI DDC pins, 5V idle, 1,000,000 baud)
+NET "uart_rx"     LOC = "C17"  | IOSTANDARD = LVCMOS33;
+NET "uart_tx"     LOC = "C14"  | IOSTANDARD = LVCMOS33;
+
+# Pano Top Button & RGB Status LED
+NET "button"      LOC = "H12"  | IOSTANDARD = LVCMOS33;
+NET "led_red"     LOC = "E12"  | IOSTANDARD = LVCMOS33;
+NET "led_green"   LOC = "F13"  | IOSTANDARD = LVCMOS33;
+NET "led_blue"    LOC = "H13"  | IOSTANDARD = LVCMOS33;
+
+# Ethernet PHY Reset (active low; high -> 125 MHz on Y13)
+NET "eth_rst_n"   LOC = "R11"  | IOSTANDARD = LVCMOS33;
+
+# Ethernet MDIO
+NET "eth_mdc"     LOC = "AB6"  | IOSTANDARD = LVCMOS33;
+NET "eth_mdio"    LOC = "AA2"  | IOSTANDARD = LVCMOS33;
+
+# Ethernet MII / GMII (TX_CLK / RX_CLK constrained with 1.25x margin at 25 MHz)
+NET "eth_tx_clk"  LOC = "Y11"  | IOSTANDARD = LVCMOS33;
+NET "eth_tx_clk"  TNM_NET = "eth_tx_clk";
+TIMESPEC "TS_eth_tx_clk" = PERIOD "eth_tx_clk" 32 ns HIGH 50%;
+
+NET "eth_rx_clk"  LOC = "AB11" | IOSTANDARD = LVCMOS33;
+NET "eth_rx_clk"  TNM_NET = "eth_rx_clk";
+TIMESPEC "TS_eth_rx_clk" = PERIOD "eth_rx_clk" 32 ns HIGH 50%;
+
+NET "eth_tx_en"   LOC = "AA8"  | IOSTANDARD = LVCMOS33;
+NET "eth_tx_er"   LOC = "AB8"  | IOSTANDARD = LVCMOS33;
+NET "eth_txd<0>"  LOC = "AB2"  | IOSTANDARD = LVCMOS33;
+NET "eth_txd<1>"  LOC = "AB3"  | IOSTANDARD = LVCMOS33;
+NET "eth_txd<2>"  LOC = "AB4"  | IOSTANDARD = LVCMOS33;
+NET "eth_txd<3>"  LOC = "AB7"  | IOSTANDARD = LVCMOS33;
+
+NET "eth_rx_dv"   LOC = "Y7"   | IOSTANDARD = LVCMOS33;
+NET "eth_rx_er"   LOC = "Y8"   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd<0>"  LOC = "Y3"   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd<1>"  LOC = "Y4"   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd<2>"  LOC = "R9"   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd<3>"  LOC = "R7"   | IOSTANDARD = LVCMOS33;
+
+# SPI Flash (M25P64 rev C: factory MAC address at 0x6c0000)
+NET "spi_cs_n"    LOC = "T5"   | IOSTANDARD = LVCMOS33;
+NET "spi_sck"     LOC = "Y21"  | IOSTANDARD = LVCMOS33;
+NET "spi_mosi"    LOC = "AB20" | IOSTANDARD = LVCMOS33;
+NET "spi_miso"    LOC = "AA20" | IOSTANDARD = LVCMOS33;

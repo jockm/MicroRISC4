@@ -147,7 +147,7 @@ module panog2_mr4_top #(
     assign eth_mdio = 1'bz;
 
     // MicroRISC4 multi-core cluster core (generated via `sv2v` from ROHD)
-    mr4_panog2_core u_mr4 (
+    Mr4PanoG2Core u_mr4 (
         .clk(clk_sys),
         .rst_n(rst_n),
         .uart_rxd(uart_rx),

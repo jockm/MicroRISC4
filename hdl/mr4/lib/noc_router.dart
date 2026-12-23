@@ -177,6 +177,7 @@ class NocRouterNi extends Module {
     final outPayload =
         addOutput('netOutPayload', width: MicroRISC4Constants.dataWidth);
     final trapReq = addOutput('mboxTrapReq');
+    final rxNotEmptyOut = addOutput('rxNotEmpty');
     final bcastOutValid = enableBootWave ? addOutput('bcastOutValid') : null;
     final bcastOutPayload = enableBootWave
         ? addOutput('bcastOutPayload', width: MicroRISC4Constants.dataWidth)
@@ -224,6 +225,7 @@ class NocRouterNi extends Module {
 
     // Registered occupancy & backpressure flags
     final rxNotEmpty = ~rxCntQ.eq(0);
+    rxNotEmptyOut <= rxNotEmpty;
     final rxFull = rxCntQ.gte(Const(fifoDepth, width: rxCntWidth));
     final txReady = (~txValidQ) | outReady;
     final txEmpty = ~txValidQ;

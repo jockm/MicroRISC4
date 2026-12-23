@@ -6,6 +6,7 @@
 // ==============================================================================
 
 import 'package:rohd/rohd.dart';
+import 'clock_gate.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
 import 'fpu16_accelerator.dart';
@@ -44,6 +45,8 @@ class CpuCore extends Module {
     Logic? spiMiso,
     Logic? nocRdata,
     Logic? ethRdata,
+    Logic? wakeNocRx,
+    Logic? wakeTimer,
     Logic? icReqReady,
     Logic? icRespValid,
     Logic? icRespData,
@@ -187,6 +190,16 @@ class CpuCore extends Module {
     final spiMosi = config.enableSpi ? addOutput('spi_mosi') : null;
     final spiCsN = config.enableSpi ? addOutput('spi_cs_n') : null;
 
+    // Optional Sleep / Wake Interface (Track 7.1b, gated by CpuConfig.enableSleep)
+    final Logic wakeNocRxIn = config.enableSleep
+        ? addInput('wake_noc_rx', wakeNocRx ?? Const(0))
+        : Const(0);
+    final Logic wakeTimerIn = config.enableSleep
+        ? addInput('wake_timer', wakeTimer ?? Const(0))
+        : Const(0);
+    final Logic? sleepingOut =
+        config.enableSleep ? addOutput('sleeping') : null;
+
     // Module Outputs
     final rxPop = addOutput('mmio_rx_pop');
     final txData = addOutput('mmio_tx_data', width: 8);
@@ -256,19 +269,108 @@ class CpuCore extends Module {
         ? (isMmioPage &
             mmioOff.eq(Const(MicroRISC4Constants.addrEpc, width: 6)))
         : Const(0);
+    final isMmioPwrCtrl = config.enableSleep
+        ? (isMmioPage &
+            mmioOff.eq(Const(MicroRISC4Constants.addrPwrCtrl, width: 6)))
+        : Const(0);
+
+    // Always-On Core Sleep & Wake Controller (Track 7.1b)
+    final resetActive = ~rstN;
+    final Logic sleepQ = config.enableSleep ? Logic(name: 'sleep_q') : Const(0);
+    final Logic pwrCtrlRdata;
+    if (config.enableSleep) {
+      final wakeMaskQ = Logic(name: 'wake_mask_q', width: 4);
+      final lastWakeSrcQ = Logic(name: 'last_wake_src_q', width: 4);
+      final pwrCtrlWr = portBEn & portBWe & isMmioPwrCtrl;
+      final effWakeMask = mux(pwrCtrlWr, portBWdata.slice(4, 1), wakeMaskQ);
+      final rawWakeUartRx =
+          config.enableUart ? rxData.slice(15, 15) : Const(0);
+      final wakeVector = [
+        effWakeMask[3] & wakeTimerIn,
+        effWakeMask[2] & rawWakeUartRx,
+        effWakeMask[1] & crossTrapReq,
+        effWakeMask[0] & wakeNocRxIn,
+      ].swizzle();
+      final anyWake = wakeVector.neq(Const(0, width: 4));
+
+      Sequential(
+        clk,
+        reset: resetActive,
+        resetValues: {
+          sleepQ: Const(0, width: 1),
+          wakeMaskQ: Const(0, width: 4),
+          lastWakeSrcQ: Const(0, width: 4),
+        },
+        [
+          If(pwrCtrlWr, then: [
+            wakeMaskQ < portBWdata.slice(4, 1),
+          ]),
+          If(sleepQ, then: [
+            If(anyWake, then: [
+              sleepQ < 0,
+              lastWakeSrcQ < wakeVector,
+            ]),
+          ], orElse: [
+            If(pwrCtrlWr & portBWdata[0], then: [
+              If(anyWake, then: [
+                lastWakeSrcQ < wakeVector,
+              ], orElse: [
+                sleepQ < 1,
+              ]),
+            ]),
+          ]),
+        ],
+      );
+
+      pwrCtrlRdata = [
+        Const(0, width: 4),
+        lastWakeSrcQ,
+        Const(0, width: 3),
+        wakeMaskQ,
+        Const(0, width: 1),
+      ].swizzle();
+      sleepingOut! <= sleepQ;
+    } else {
+      pwrCtrlRdata = Const(0, width: 16);
+    }
+
+    // Glitch-free gated core clock when enableSleep=true; plain clk when false
+    final Logic coreClk = config.enableSleep
+        ? ClockGate(
+            clk: clk,
+            en: resetActive | (~sleepQ),
+            name: '${name}_core_icg',
+          ).gclk
+        : clk;
+
+    // Helper for opt-in event-driven accelerator clock gating (Track 7.1b)
+    Logic gateAccelClk(String tag, Logic addrSel, {Logic? busy}) {
+      if (!config.enableSleep) return clk;
+      final active = (portBEn & addrSel) | (busy ?? Const(0));
+      return ClockGate(
+        clk: clk,
+        en: resetActive | ((~sleepQ) & active),
+        name: '${name}_${tag}_icg',
+      ).gclk;
+    }
 
     // Math Accelerator Conditional Instantiation
     Logic? mathRdata;
     Logic? mathMatch;
     if (config.enableMathAccel) {
+      final mathBusyWire = Logic(name: 'math_busy_wire');
+      final mathAddrSel = isMmioPage &
+          mmioOff.gte(Const(0x10, width: 6)) &
+          mmioOff.lte(Const(0x16, width: 6));
       final mathUnit = MathAccelerator(
-        clk: clk,
+        clk: gateAccelClk('math', mathAddrSel, busy: mathBusyWire),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
         portBWe: portBWe,
         portBEn: portBEn,
       );
+      mathBusyWire <= mathUnit.busy;
       mathRdata = mathUnit.rdata;
       mathMatch = mathUnit.match;
     }
@@ -279,14 +381,19 @@ class CpuCore extends Module {
     Logic? fpuRdata;
     Logic? fpuMatch;
     if (config.enableFpu) {
+      final fpuBusyWire = Logic(name: 'fpu_busy_wire');
+      final fpuAddrSel = isMmioPage &
+          mmioOff.gte(Const(MicroRISC4Constants.addrFpuA, width: 6)) &
+          mmioOff.lte(Const(MicroRISC4Constants.addrFpuFlags, width: 6));
       final fpuUnit = Fpu16Accelerator(
-        clk: clk,
+        clk: gateAccelClk('fpu16', fpuAddrSel, busy: fpuBusyWire),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
         portBWe: portBWe,
         portBEn: portBEn,
       );
+      fpuBusyWire <= fpuUnit.busy;
       fpuRdata = fpuUnit.rdata;
       fpuMatch = fpuUnit.match;
     }
@@ -297,8 +404,11 @@ class CpuCore extends Module {
     Logic? fp4Rdata;
     Logic? fp4Match;
     if (config.enableFp4) {
+      final fp4AddrSel = isMmioPage &
+          mmioOff.gte(Const(MicroRISC4Constants.addrFp4A, width: 6)) &
+          mmioOff.lte(Const(MicroRISC4Constants.addrFp4Acc, width: 6));
       final fp4Unit = Fp4x4Accelerator(
-        clk: clk,
+        clk: gateAccelClk('fp4', fp4AddrSel),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
@@ -315,8 +425,10 @@ class CpuCore extends Module {
     Logic? fp8Rdata;
     Logic? fp8Match;
     if (config.enableFp8) {
+      final fp8AddrSel = portBAddr.slice(15, 3).eq(
+          Const((MicroRISC4Constants.addrFp8A >> 3) & 0x1FFF, width: 13));
       final fp8Unit = Fp8x2Accelerator(
-        clk: clk,
+        clk: gateAccelClk('fp8', fp8AddrSel),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
@@ -333,8 +445,10 @@ class CpuCore extends Module {
     Logic? bf16Rdata;
     Logic? bf16Match;
     if (config.enableBf16) {
+      final bf16AddrSel = portBAddr.slice(15, 3).eq(
+          Const((MicroRISC4Constants.addrBf16A >> 3) & 0x1FFF, width: 13));
       final bf16Unit = Bf16Accelerator(
-        clk: clk,
+        clk: gateAccelClk('bf16', bf16AddrSel),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
@@ -356,8 +470,11 @@ class CpuCore extends Module {
     Logic? vecDmaWdata;
     final vecDmaGrantSig = config.enableVec ? Logic(name: 'vec_dma_grant') : null;
     if (config.enableVec) {
+      final vecBusyWire = Logic(name: 'vec_busy_wire');
+      final vecAddrSel = portBAddr.slice(15, 3).eq(
+          Const((MicroRISC4Constants.addrVecDst >> 3) & 0x1FFF, width: 13));
       final vecUnit = VectorEngine(
-        clk: clk,
+        clk: gateAccelClk('vec', vecAddrSel, busy: vecBusyWire),
         rstN: rstN,
         portBAddr: portBAddr,
         portBWdata: portBWdata,
@@ -367,6 +484,7 @@ class CpuCore extends Module {
         dmaRdata: portBRdata,
         memReadLatency: config.memReadLatency,
       );
+      vecBusyWire <= vecUnit.busy;
       vecRdata = vecUnit.rdata;
       vecMatch = vecUnit.match;
       vecDmaEn = vecUnit.dmaEn;
@@ -420,6 +538,7 @@ class CpuCore extends Module {
         isMmioCpuCaps |
         isMmioCpuCaps2 |
         isMmioEpc |
+        isMmioPwrCtrl |
         isMathMatch |
         isFpuMatch |
         isFp4Match |
@@ -454,6 +573,9 @@ class CpuCore extends Module {
       }
       if (hasEpc) {
         m = m | off.eq(Const(MicroRISC4Constants.addrEpc, width: 6));
+      }
+      if (config.enableSleep) {
+        m = m | off.eq(Const(MicroRISC4Constants.addrPwrCtrl, width: 6));
       }
       if (config.enableNoc) {
         m = m |
@@ -513,7 +635,6 @@ class CpuCore extends Module {
         ? (portBWe & ~ramIsMmio & ~isExtPortB)
         : (portBWe & ~ramIsMmio);
 
-    final resetActive = ~rstN;
     final portACancelSig =
         config.sramDiv > 1 ? Logic(name: 'port_a_cancel') : null;
     final portAFlushSig = (config.memReadLatency == 2 && config.sramDiv > 1)
@@ -527,6 +648,10 @@ class CpuCore extends Module {
     final effRamBWe =
         config.enableVec ? mux(vecDmaEn!, vecDmaWe!, ramBWe) : ramBWe;
     final effRamBEn = config.enableVec ? (ramBEn | vecDmaEn!) : ramBEn;
+    final sleepRamAEn =
+        config.enableSleep ? (portAEn & (~sleepQ)) : portAEn;
+    final sleepRamBEn =
+        config.enableSleep ? (effRamBEn & (~sleepQ)) : effRamBEn;
 
     // Fanout-isolated mirror register (KeepConstSyncReg) for main RAM / L0
     // banked data RAM reads so `port_a_addr[1]` never drives both the 4×16-bit
@@ -542,7 +667,7 @@ class CpuCore extends Module {
         : null;
     final ramPortAAddrReg = useRamPortAAddrMirror
         ? KeepConstSyncReg(
-            clk: clk,
+            clk: coreClk,
             reset: resetActive,
             d: ramPortAAddrNextSig!,
             width: addrHigh + 1,
@@ -559,13 +684,14 @@ class CpuCore extends Module {
       portAAddr: ramPortAAddrReg != null
           ? ramPortAAddrReg.q
           : portAAddr.slice(addrHigh, 0),
-      portAEn:
-          portACancelSig != null ? (portAEn & (~portACancelSig)) : portAEn,
+      portAEn: portACancelSig != null
+          ? (sleepRamAEn & (~portACancelSig))
+          : sleepRamAEn,
       portAFlush: portAFlushSig,
       portBAddr: effRamBAddr.slice(addrHigh, 0),
       portBWdata: effRamBWdata,
       portBWe: effRamBWe,
-      portBEn: effRamBEn,
+      portBEn: sleepRamBEn,
       depth: config.memWords,
       dataWidth: 16,
       readLatency: config.memReadLatency,
@@ -638,7 +764,10 @@ class CpuCore extends Module {
                   isMmioEpc,
                   epcQ,
                   mux(
-                    isMathMatch,
+                    isMmioPwrCtrl,
+                    pwrCtrlRdata,
+                    mux(
+                      isMathMatch,
                     mathRdata ?? Const(0, width: 16),
                     mux(
                       isFpuMatch,
@@ -674,6 +803,7 @@ class CpuCore extends Module {
                       ),
                     ),
                   ),
+                ),
                 ),
               ),
             ),
@@ -1687,7 +1817,7 @@ class CpuCore extends Module {
       for (final e in iqPredEntries) {
         e.put(0);
       }
-      Sequential(clk, [
+      Sequential(coreClk, [
         for (var k = 0; k < iqDepth; k++)
           If(iqPushSig & iqWrOhQ![k], then: [
             iqWordEntries[k] < [ifPushIsPush8, ifPushData].swizzle(),
@@ -2085,7 +2215,7 @@ class CpuCore extends Module {
     exImm8Q.put(0);
     if (useBtb) exPredTargetQ!.put(0);
     exPcPlus1Q.put(0);
-    Sequential(clk, [
+    Sequential(coreClk, [
       If(exHold, then: [
         // Capture any active Stage-4->EX forwarded values while EX is stalled
         // so retiring M/WB data is never lost across stall cycles!
@@ -2111,7 +2241,7 @@ class CpuCore extends Module {
       for (final t in btbTagRegs) {
         t.put(0);
       }
-      Sequential(clk, [
+      Sequential(coreClk, [
         for (var k = 0; k < btbEntries; k++)
           If(
             btbUpdEn &
@@ -2147,7 +2277,7 @@ class CpuCore extends Module {
         ex2BtbUpdIdxQ!.put(0);
         ex2BtbUpdTagQ!.put(0);
       }
-      Sequential(clk, [
+      Sequential(coreClk, [
         If(~ex2Hold, then: [
           ex2G1Q < ksHalf1!.g1,
           ex2P1Q < ksHalf1.p1,
@@ -2198,7 +2328,7 @@ class CpuCore extends Module {
       }
       wbDataQ.put(0);
       if (config.enableShadowRegs) wbShadowDataQ.put(0);
-      Sequential(clk, [
+      Sequential(coreClk, [
         wbDataQ < mDataQ,
         if (config.enableShadowRegs) wbShadowDataQ < mShadowDataQ!,
         mDataQ < nextWbData,
@@ -2218,14 +2348,14 @@ class CpuCore extends Module {
       wbDataQ.put(0);
       wbDataInvQ!.put(0);
       if (config.enableShadowRegs) wbShadowDataQ.put(0);
-      Sequential(clk, [
+      Sequential(coreClk, [
         wbDataQ < nextWbData,
         wbDataInvQ < nextWbDataInv,
         if (config.enableShadowRegs) wbShadowDataQ < effL,
       ]);
     }
     if (use7Stage && useBtb) {
-      Sequential(clk, [
+      Sequential(coreClk, [
         if2BtbSlotQ! < btbRdSlot,
         if2BtbTargetQ! < btbRdTarget,
       ]);
@@ -2248,7 +2378,7 @@ class CpuCore extends Module {
       rfImm4Q!.put(0);
       rfImm8Q!.put(0);
     }
-    Sequential(clk, [
+    Sequential(coreClk, [
       if (useBtb && config.memReadLatency == 2)
         paPred2Q! < (use7Stage ? if2BtbBundleQ! : paPred1Q!),
       If(idNeedsRefill, then: [
@@ -2272,7 +2402,7 @@ class CpuCore extends Module {
     // =========================================================================
     // Sequential Pipeline & Memory State Updates
     // =========================================================================
-    Sequential(clk, reset: resetActive, resetValues: {
+    Sequential(coreClk, reset: resetActive, resetValues: {
       // Register file & EPC
       for (final reg in r) reg: Const(0, width: 16),
       for (final sreg in shadowR) sreg: Const(0, width: 16),
@@ -3301,4 +3431,5 @@ class CpuCore extends Module {
   Logic get portBWdata => output('port_b_wdata_out');
   Logic get portBWe => output('port_b_we_out');
   Logic get portBEn => output('port_b_en_out');
+  Logic get sleeping => output('sleeping');
 }

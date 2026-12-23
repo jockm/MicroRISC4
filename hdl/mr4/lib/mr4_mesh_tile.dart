@@ -214,6 +214,8 @@ class Mr4MeshTile extends Module {
 
     final nocRdataBus = Logic(name: 'noc_rdata_bus', width: 16);
     final nocTrapReq = Logic(name: 'noc_trap_req');
+    final nocRxNotEmpty =
+        baseCfg.enableSleep ? Logic(name: 'noc_rx_not_empty') : null;
 
     final effectiveConfig = CpuConfig(
       coreId: 0, // Runtime identity supplied by strapped `tile_id`
@@ -229,6 +231,7 @@ class Mr4MeshTile extends Module {
       enableVec: baseCfg.enableVec,
       enableSpi: false,
       enableNoc: true,
+      enableSleep: baseCfg.enableSleep,
       enableSdramCache: false,
       isPipelined: true,
       enable5Stage: baseCfg.enable5Stage,
@@ -262,6 +265,7 @@ class Mr4MeshTile extends Module {
       extTrapReq: nocTrapReq,
       extTrapNum: Const(14, width: 4),
       nocRdata: nocRdataBus,
+      wakeNocRx: nocRxNotEmpty,
       coreIdIn: tileId,
       config: effectiveConfig,
       name: 'cpu_core',
@@ -351,6 +355,9 @@ class Mr4MeshTile extends Module {
     }
 
     nocRdataBus <= ni.output('mmioRdata');
+    if (nocRxNotEmpty != null) {
+      nocRxNotEmpty <= ni.output('rxNotEmpty');
+    }
 
     // One-shot-per-doorbell MBOX cross-trap gate (matches Mr4Tile & Ulx3sTop)
     final mboxReq = ni.output('mboxTrapReq');

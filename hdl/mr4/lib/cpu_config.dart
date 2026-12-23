@@ -23,6 +23,7 @@ class CpuConfig {
   final bool enableEth;
   final bool enableSpi;
   final bool enableNoc;
+  final bool enableSleep;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -69,6 +70,7 @@ class CpuConfig {
     this.enableEth = false,
     this.enableSpi = false,
     this.enableNoc = false,
+    this.enableSleep = false,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
@@ -131,8 +133,9 @@ class CpuConfig {
       (enableVec ? MicroRISC4Constants.capVec : 0) |
       (enableEth ? MicroRISC4Constants.capEth : 0);
 
-  /// Read-only CPU_CAPS2 (0x001D): expansion capability word (reserved).
-  int get cpuCaps2Word => cpuCaps2 & 0xFFFF;
+  /// Read-only CPU_CAPS2 (0x001D): expansion capability word.
+  int get cpuCaps2Word =>
+      (cpuCaps2 | (enableSleep ? MicroRISC4Constants.cap2Sleep : 0)) & 0xFFFF;
 
   /// Standalone core with standard peripherals.
   factory CpuConfig.standalone({bool enableMath = true}) => CpuConfig(

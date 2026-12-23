@@ -48,9 +48,18 @@ ADDR_UART_RX    = 0x000E
 ADDR_UART_TX    = 0x000F
 ADDR_CPU_VER    = 0x001B  # RO: {major[7:0], minor[7:0]} = 0x0001 (v0.1)
 ADDR_CPU_CAPS   = 0x001C  # RO: Primary 16-bit capability bitmask
-ADDR_CPU_CAPS2  = 0x001D  # RO: Expansion capability word (reserved = 0x0000)
+ADDR_CPU_CAPS2  = 0x001D  # RO: Expansion capability word (b0 = Sleep/PWR_CTRL)
 ADDR_EPC        = 0x001E
+ADDR_PWR_CTRL   = 0x001F  # R/W: Power & Sleep Control Register (CPU_CAPS2.b0)
 ADDR_RESET_VEC  = 0x0100
+
+CAP2_SLEEP       = 1 << 0  # 0x0001: Hardware core sleep (PWR_CTRL) + wake
+PWR_SLEEP_REQ    = 1 << 0
+PWR_WAKE_NOC_RX  = 1 << 1
+PWR_WAKE_TRAP14  = 1 << 2
+PWR_WAKE_UART_RX = 1 << 3
+PWR_WAKE_TIMER   = 1 << 4
+PWR_LAST_WAKE_SH = 8
 
 CPU_VERSION_WORD = 0x0001  # v0.1
 CAP_SHADOW_REGS  = 1 << 0
@@ -1560,6 +1569,12 @@ class MicroRISC4Sim:
         self.vec_dst_stride = 0x0001
         self.eth_mac = None
         self.enable_eth = False
+        self.enable_sleep = False
+        self.sleeping = False
+        self.wake_mask = 0
+        self.last_wake_src = 0
+        self.wake_timer = False
+        self.sleep_cycles = 0
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -2804,7 +2819,12 @@ class MicroRISC4Sim:
                 caps |= CAP_SDRAM_CACHE
             return caps & WORD_MASK
         if addr == ADDR_CPU_CAPS2:
-            return 0x0000
+            return CAP2_SLEEP if getattr(self, "enable_sleep", False) else 0x0000
+        if addr == ADDR_PWR_CTRL:
+            if not getattr(self, "enable_sleep", False):
+                return 0x0000
+            return (((self.last_wake_src & 0xF) << PWR_LAST_WAKE_SH) |
+                    ((self.wake_mask & 0xF) << 1)) & WORD_MASK
         if addr == ADDR_EPC:
             return self.epc & WORD_MASK
         if addr == ADDR_NOC_SEL_CH:
@@ -2937,6 +2957,17 @@ class MicroRISC4Sim:
         elif addr == ADDR_EPC:
             self.epc = val
             self.mem[addr] = val
+        elif addr == ADDR_PWR_CTRL:
+            if getattr(self, "enable_sleep", False):
+                self.wake_mask = (val >> 1) & 0xF
+                if val & PWR_SLEEP_REQ:
+                    wv = self._compute_wake_vector()
+                    if wv:
+                        self.last_wake_src = wv
+                        self.sleeping = False
+                    else:
+                        self.sleeping = True
+            return
         elif addr == ADDR_NOC_TX_DATA:
             self.noc_ni.send_data(val)
             self.mem[addr] = val
@@ -2994,10 +3025,34 @@ class MicroRISC4Sim:
             self.r[0] = ret_pc
         self._branch_to(target_slot)
 
+    def _compute_wake_vector(self):
+        """Return 4-bit enabled wake source vector {timer, uart_rx, trap14, noc_rx}."""
+        m = self.wake_mask & 0xF
+        wv = 0
+        if (m & 0x1) and self.noc_ni is not None and (self.noc_ni.rx_stat() & 1):
+            wv |= 0x1
+        if (m & 0x2) and (14 in self.pending_traps):
+            wv |= 0x2
+        if (m & 0x4) and getattr(self, "enable_uart", True) and len(self.rx_queue) > 0:
+            wv |= 0x4
+        if (m & 0x8) and getattr(self, "wake_timer", False):
+            wv |= 0x8
+        return wv
+
     def step(self):
         """Executes a single instruction slot."""
         if self.halted:
             return
+
+        if getattr(self, "enable_sleep", False) and self.sleeping:
+            wv = self._compute_wake_vector()
+            if wv:
+                self.sleeping = False
+                self.last_wake_src = wv
+            else:
+                self.sleep_cycles += 1
+                self.cycles += 1
+                return
 
         if self.pending_traps:
             next_vec = self.pending_traps[0]
@@ -3427,6 +3482,7 @@ def main():
     parser.add_argument("--enable-bf16", action="store_true", help="Enable Brain Float16 (BF16) IEEE RNE MMIO at 0x0058-0x005C (sets CAP_BF16)")
     parser.add_argument("--enable-vec", action="store_true", help="Enable SRAM-streaming VectorEngine DMA MMIO at 0x0040-0x0047 (sets CAP_VEC)")
     parser.add_argument("--enable-eth", action="store_true", help="Enable RGMII Ethernet MAC + MDIO MMIO at 0x0048-0x004F (sets CAP_ETH)")
+    parser.add_argument("--enable-sleep", action="store_true", help="Enable hardware core sleep/wake MMIO (PWR_CTRL @ 0x001F, sets CPU_CAPS2.b0)")
     parser.add_argument("--eth-speed", type=int, choices=(1000, 100), default=1000, help="Simulated RTL8211FD link speed in Mbps (default: 1000)")
     parser.add_argument("--eth-link-down", action="store_true", help="Simulate unplugged Ethernet cable (PHY link down)")
     parser.add_argument("--eth-no-dhcp", action="store_true", help="Disable virtual DHCP server on VirtualEthLan")
@@ -3464,6 +3520,7 @@ def main():
     sim.enable_fp8 = args.enable_fp8
     sim.enable_bf16 = args.enable_bf16
     sim.enable_vec = args.enable_vec
+    sim.enable_sleep = args.enable_sleep
     if args.enable_eth or args.eth_thinsrv_dir or args.eth_thinsrv_udp:
         udp_fwd = None
         if args.eth_thinsrv_udp:
@@ -3522,6 +3579,7 @@ def main():
             ws.enable_fp8 = args.enable_fp8
             ws.enable_bf16 = args.enable_bf16
             ws.enable_vec = args.enable_vec
+            ws.enable_sleep = args.enable_sleep
             ws.trap_base = args.trapbase & ADDR_MASK
             ws.load_binary(worker_bin, offset=0)
             ws.pc = 0x0100

@@ -2,9 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase7.md` (Phase 6 archived at `Documentation/Archived/road_to_phase6.md`).
 
-## Current Step: 7.1a — Sleep Architecture & Config Design
-- Goal: Define software-triggered sleep interface (`PWR_CTRL` MMIO or idle instruction), wake sources (Trap 14 / NoC Mailbox, UART RX, optional timer), `CpuConfig.enableSleep` (default `false`), and `CPU_CAPS2.b0` capability bit.
-- Verify: Design spec agreed before implementing clock-gated sleep RTL (`7.1b`) and Mr OS worker sleep (`7.1c`).
+## Current Step: 7.1c — Mr OS Scheduler Integration
+- Goal: Update `mr4src/asm/worker_stub.asm` `_loader_idle` to check `CPU_CAPS2.b0` (`0x001D`) and sleep via `PWR_CTRL` (`0x001F`: `SLEEP_REQ | WAKE_EN_NOC_RX | WAKE_EN_TRAP14`) instead of spin-polling `0x0023`.
+- Verify: `make apps`, `make test-os`, and `mr4sim.py --enable-sleep` wake/doorbell verification with zero regression when `enableSleep=false`.
+- Completed: **7.1a** (design spec approved) & **7.1b** (clock-gated sleep RTL, `ClockGate`, sub-block gating, `mr4sim.py --enable-sleep`, **116/116** ROHD tests passing).
 
 ## Upcoming Phase 7 Queue
 1. **7.1** Core sleep & event-driven wake-up (`enableSleep`, Trap-14 wake, sub-block gating)

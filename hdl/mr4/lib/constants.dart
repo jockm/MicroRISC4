@@ -16,9 +16,21 @@ abstract class MicroRISC4Constants {
   static const int addrUartTx   = 0x000F;
   static const int addrCpuVer   = 0x001B; // RO: {major[7:0], minor[7:0]} (v0.1 = 0x0001)
   static const int addrCpuCaps  = 0x001C; // RO: Primary 16-bit CPU capability bitmask
-  static const int addrCpuCaps2 = 0x001D; // RO: Reserved expansion capability word (0x0000)
+  static const int addrCpuCaps2 = 0x001D; // RO: Expansion capability word (b0 = Sleep/PWR_CTRL)
   static const int addrEpc      = 0x001E; // R/W: Hardware Exception Program Counter (EPC)
+  static const int addrPwrCtrl  = 0x001F; // R/W: Power & Sleep Control Register (CPU_CAPS2.b0)
   static const int opEretByte   = 0x0F;   // 1-byte ERET instruction (PC <- EPC, preserves R0..R3)
+
+  // CPU_CAPS2 (0x001D) Expansion Capability Bits
+  static const int cap2Sleep    = 1 << 0; // 0x0001: Hardware core sleep (PWR_CTRL) + wake
+
+  // PWR_CTRL (0x001F) Bit Definitions
+  static const int pwrSleepReq    = 1 << 0; // W: 1 = enter sleep after store (auto-clears on wake)
+  static const int pwrWakeNocRx   = 1 << 1; // R/W: 1 = wake on NoC RX FIFO non-empty
+  static const int pwrWakeTrap14  = 1 << 2; // R/W: 1 = wake on NoC Mailbox / Trap 14 (ext_trap_req)
+  static const int pwrWakeUartRx  = 1 << 3; // R/W: 1 = wake on UART RX valid
+  static const int pwrWakeTimer   = 1 << 4; // R/W: 1 = wake on optional external wake_timer pin
+  static const int pwrLastWakeShift = 8;    // R: LAST_WAKE_SRC[11:8] (b8=NoC RX, b9=Trap14, b10=UART, b11=Timer)
 
   // Architectural Version & CPU_CAPS (0x001C) Bit Definitions
   static const int cpuVersionMajor = 0;

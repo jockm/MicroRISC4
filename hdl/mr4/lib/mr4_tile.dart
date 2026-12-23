@@ -118,6 +118,8 @@ class Mr4Tile extends Module {
     // Late-bound NoC feedback wires into CpuCore
     final nocRdataBus = Logic(name: 'noc_rdata_bus', width: 16);
     final nocTrapReq = Logic(name: 'noc_trap_req');
+    final nocRxNotEmpty =
+        baseCfg.enableSleep ? Logic(name: 'noc_rx_not_empty') : null;
 
     final effectiveConfig = CpuConfig(
       coreId: 0, // Runtime identity supplied by strapped `tile_id` input port!
@@ -133,6 +135,7 @@ class Mr4Tile extends Module {
       enableVec: baseCfg.enableVec,
       enableSpi: false,
       enableNoc: true,
+      enableSleep: baseCfg.enableSleep,
       enableSdramCache: false,
       isPipelined: true,
       enable5Stage: baseCfg.enable5Stage,
@@ -164,6 +167,7 @@ class Mr4Tile extends Module {
       extTrapReq: nocTrapReq,
       extTrapNum: Const(14, width: 4),
       nocRdata: nocRdataBus,
+      wakeNocRx: nocRxNotEmpty,
       coreIdIn: tileId,
       config: effectiveConfig,
       name: 'cpu_core',
@@ -203,6 +207,9 @@ class Mr4Tile extends Module {
     );
 
     nocRdataBus <= ni.output('mmioRdata');
+    if (nocRxNotEmpty != null) {
+      nocRxNotEmpty <= ni.output('rxNotEmpty');
+    }
 
     // One-shot-per-doorbell MBOX cross-trap gate (matches Ulx3sTop):
     // holds ext_trap_req high until CpuCore acknowledges via extTrapAck, then

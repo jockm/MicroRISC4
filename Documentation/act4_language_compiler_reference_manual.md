@@ -369,7 +369,7 @@ python3 tools/mr4sim.py system_image.hex --startaddr 0x0100
 
 All three types occupy **1 word (16 bits)** and require the matching optional hardware accelerator (`CPU_CAPS.b14` for `FP8x2` @ `0x0050–0x0054`, `CPU_CAPS.b15` for `BF16` @ `0x0058–0x005C`). Both are **OFF by default** in `CpuConfig`.
 
-- **Compiler flags:** `--hw-fp8` (for `fp8` / `fp8x2` intrinsics) and `--hw-bf16` (for `bf16` intrinsics).
+- **Compiler flags:** `--hw-fp8` (for `fp8` / `fp8x2` intrinsics) and `--hw-bf16` (for `bf16` intrinsics) — supported by both host `tools/act4c.py` and resident `mr4src/act4/apps/act4c.a4` (Track 8.6). *(Note: the `-O1` post-BSS `R0`-delta peephole pass remains host-only since `act4c.a4` streams assembly single-pass to disk.)*
 - **Simulator flags:** `mr4sim.py --enable-fp8 --enable-bf16`.
 
 ### `fp8` / `fp8x2` Intrinsics (OCP `E4M3FN` default / `E5M2` via `FP8_CMD_STAT[6]`)

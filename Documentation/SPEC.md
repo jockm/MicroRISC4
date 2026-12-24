@@ -81,13 +81,17 @@
 | `0x000F` | 1 w | **UART_TX** (Read: `0` = idle; Write: `[7:0]` transmits byte). |
 | `0x0010`–`0x0016` | 7 w | Optional **Math Accel** (`A_LO`, `A_HI`, `B_LO`, `B_HI`, `CMD_STAT`, `RES_LO`, `RES_HI`). |
 | `0x0018`–`0x001A` | 3 w | Optional **SPI** (`CTRL`, `STAT`, `DATA`). |
-| `0x001B`–`0x001D` | 3 w | RO **CPU Info**: `CPU_VER` (`0x0001`), `CPU_CAPS` bitmask, `CPU_CAPS2` (`0x0000`). |
+| `0x001B`–`0x001D` | 3 w | RO **CPU Info**: `CPU_VER` (`0x0001`), `CPU_CAPS` bitmask, `CPU_CAPS2` (`b0`=Sleep `0x0001`, `b1`=Conveyor `0x0002`, `b2`=Banking `0x0004`). |
 | `0x001E` | 1 w | **EPC** (Exception Program Counter; latched on Trap 14/15/`TRAP`). |
+| `0x001F` | 1 w | Optional **PWR_CTRL** (`enableSleep`, `CPU_CAPS2.b0`; idle clock-gating & wake source control). |
 | `0x0020`–`0x002A` | 11 w | Optional **Lean Ring NoC**: `0x0020` `TX_DATA` (W), `0x0021` `DST_CORE` (R/W), `0x0022` `RX_DATA` (R), `0x0023` `STAT` (R), `0x0024` `RX_TRYR` (R), `0x0025` `MBOX_SEND` (W, fires Trap 14), `0x0026` `MBOX_DATA` (R), `0x0027` `MBOX_SRC` (R), `0x002A` `INFO` (R: `{fifoDepth, numCores}`). |
+| `0x002C`–`0x002F` | 4 w | Optional **Memory Conveyor** (`enableConveyor`, `CPU_CAPS2.b1`): `CONV_CTRL`, `CONV_STAT`, `CONV_BASE`, `CONV_EPOCH` (pinned `0xFC00`–`0xFFFF`). |
 | `0x0030`–`0x0034` | 5 w | Optional **IEEE-754 binary16 FPU** (`--hw-fpu`). |
 | `0x0038`–`0x003C` | 5 w | Optional **OCP MXFP4 Accelerator** (`--hw-fp4`, `CPU_CAPS.b11`). |
+| `0x0048`–`0x004F` | 8 w | Optional **Ethernet MAC + MDIO** (`CPU_CAPS.b13`): `CTRL_STAT`, `RX_LEN`, `DATA`, `TX_LEN`, `MAC0..2`, `MDIO`. |
 | `0x0050`–`0x0054` | 5 w | Optional **OCP FP8x2 Accelerator** (`--hw-fp8`, `CPU_CAPS.b14`, `E4M3FN`/`E5M2`). |
 | `0x0058`–`0x005C` | 5 w | Optional **BF16 Accelerator** (`--hw-bf16`, `CPU_CAPS.b15`, IEEE RNE). |
+| `0x0060`–`0x0063` | 4 w | Optional **Bank Switching MMU** (`enableBanking`, `CPU_CAPS2.b2`): `BANK_SEL0..3` (`4 × 16K` windows; reset `0,1,2,3`; low MMIO `0x0000`–`0x01FF` & conveyor `0xFC00`–`0xFFFF` always pinned). |
 | `0x0100`–`0x01FF` | 256 w | **Direct Stride Vector Table**: 16 slots × 16 words (`PC = 0x0100 + (vec << 4)`). Trap 0 = Reset (≤ 16 words!). Trap 14 = NoC MBOX. Trap 15 = Slot-1 align fault. |
 | `0x0200`–`TOP` | var | Application code, strings, static data (`--org 0x0200` default; Mr OS userland `.PRG` uses `--org 0x0400 --nopreamble`). |
 

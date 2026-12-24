@@ -802,6 +802,16 @@ void main(void) {
 
 ---
 
+## Phase 7–8 Additions: Networking, Conveyor & `awk`
+
+- **TCP/IP Stack (`mr4src/act4/os/os_tcp.a4`):** Modular RFC 9293-subset FSM (`TCP_MAX_SOCKETS=4`, `TCP_MSS=256`, stop-and-wait retransmit), `SYS_NET_LISTEN` (`0x0E`) / `SYS_NET_ACCEPT` (`0x0F`), wrapped by `lib/net.a4` (`net_listen`, `net_accept`).
+- **TCP/IP Utilities (`build/os/*.prg`):** `netstat.prg` (`1.7 KB`), `ping.prg` (`3.2 KB`), `fget.prg` (`3.7 KB`), `nc.prg` (`4.2 KB`), `httpget.prg` (`4.5 KB`).
+- **Memory Conveyor (`lib/conveyor.a4`, `convdemo.prg`):** Helpers and demo for the opt-in pinned `1K`-word ring window (`0xFC00–0xFFFF`, `CONV_CTRL/STAT/BASE/EPOCH` @ `0x002C–0x002F`, `CPU_CAPS2.b1`).
+- **Bank Switching MMU (`BANK_SEL0..3` @ `0x0060–0x0063`, `CPU_CAPS2.b2`):** Opt-in `4 × 16K`-word banking (default reset `0,1,2,3`); low MMIO/traps (`0x0000–0x01FF`) and conveyor (`0xFC00–0xFFFF`) remain pinned.
+- **AWK (`mr4src/act4/apps/awk.a4` → `build/os/awk.prg`):** Faithful iterative ACT4 port of `Superchig/chawk` (`BEGIN`/`END`, `NR`, `$0..$N`, `local` scopes, functions, `if`/`while`/`for`, iterative regex matcher, `-f`, piped stdin; `tools/test_awk.py` **10/10** pass).
+
+---
+
 ## Related Documentation
 
 - [MicroRISC4 ISA Specification](microrisc4_spec.md)

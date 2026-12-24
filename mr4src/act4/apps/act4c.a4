@@ -397,6 +397,8 @@ u16 act4c_opt_org = 0x0400;
 u16 act4c_opt_nopreamble = 0;
 u16 act4c_opt_preamble = 0;
 u16 act4c_opt_hw_math = 0;
+u16 act4c_opt_hw_fp8 = 0;
+u16 act4c_opt_hw_bf16 = 0;
 u16 act4c_include_dir_count = 0;
 u16 act4c_uses_csp_send = 0;
 u16 act4c_uses_csp_recv = 0;
@@ -611,6 +613,7 @@ u16 act4c_keyword(u16 start, u16 length) {
         return act4c_source_equals(start, length, "u16")
             || act4c_source_equals(start, length, "f16")
             || act4c_source_equals(start, length, "fp4")
+            || act4c_source_equals(start, length, "fp8")
             || act4c_source_equals(start, length, "for")
             || act4c_source_equals(start, length, "asm");
     }
@@ -620,6 +623,7 @@ u16 act4c_keyword(u16 start, u16 length) {
             || act4c_source_equals(start, length, "enum")
             || act4c_source_equals(start, length, "else")
             || act4c_source_equals(start, length, "func")
+            || act4c_source_equals(start, length, "bf16")
             || act4c_source_equals(start, length, "trap")
             || act4c_source_equals(start, length, "true")
             || act4c_source_equals(start, length, "chan")
@@ -634,6 +638,7 @@ u16 act4c_keyword(u16 start, u16 length) {
             || act4c_source_equals(start, length, "break")
             || act4c_source_equals(start, length, "false")
             || act4c_source_equals(start, length, "fp4x4")
+            || act4c_source_equals(start, length, "fp8x2")
             || act4c_source_equals(start, length, "spawn");
     }
     if (length == 6) {
@@ -1026,6 +1031,8 @@ u16 act4c_parse_args(void) {
     act4c_opt_nopreamble = 0;
     act4c_opt_preamble = 0;
     act4c_opt_hw_math = 0;
+    act4c_opt_hw_fp8 = 0;
+    act4c_opt_hw_bf16 = 0;
     act4c_include_dir_count = 0;
     setbyte(act4c_input_path, 0, 0);
     setbyte(act4c_output_path, 0, 0);
@@ -1113,6 +1120,12 @@ u16 act4c_parse_args(void) {
         } else if (act4c_equal_ci(act4c_arg_tok, "--hw-math") != 0) {
             had_flags = 1;
             act4c_opt_hw_math = 1;
+        } else if (act4c_equal_ci(act4c_arg_tok, "--hw-fp8") != 0) {
+            had_flags = 1;
+            act4c_opt_hw_fp8 = 1;
+        } else if (act4c_equal_ci(act4c_arg_tok, "--hw-bf16") != 0) {
+            had_flags = 1;
+            act4c_opt_hw_bf16 = 1;
         } else if (getbyte(act4c_arg_tok, 0) == ACT4C_CH_MINUS) {
             act4c_arg_error = ACT4C_ARG_ERR_OPT;
             return 0;
@@ -1750,6 +1763,9 @@ void act4c_parse_type_atom(void) {
         || act4c_at_text("f16") != 0
         || act4c_at_text("fp4") != 0
         || act4c_at_text("fp4x4") != 0
+        || act4c_at_text("fp8") != 0
+        || act4c_at_text("fp8x2") != 0
+        || act4c_at_text("bf16") != 0
         || act4c_at_text("chan") != 0) {
         act4c_parse_type_kind = ACT4C_TYPE_U16;
         act4c_parse_type_size = 1;
@@ -3096,11 +3112,14 @@ u16 act4c_codegen_is_type_start(u16 token_id) {
     }
     if (act4c_token_equals(token_id, "u16") != 0
         || act4c_token_equals(token_id, "f16") != 0
+        || act4c_token_equals(token_id, "bf16") != 0
         || act4c_token_equals(token_id, "void") != 0
         || act4c_token_equals(token_id, "func") != 0
         || ((act4c_token_equals(token_id, "chan") != 0
                 || act4c_token_equals(token_id, "fp4") != 0
-                || act4c_token_equals(token_id, "fp4x4") != 0)
+                || act4c_token_equals(token_id, "fp4x4") != 0
+                || act4c_token_equals(token_id, "fp8") != 0
+                || act4c_token_equals(token_id, "fp8x2") != 0)
             && (token_id + 1 >= act4c_token_count
                 || act4c_token_equals(token_id + 1, "(") == 0))) {
         return 1;
@@ -3947,6 +3966,90 @@ u16 act4c_find_sys_id(u16 tok) {
 // Emit direct function call `fn(args...)` or indirect function-pointer call
 // `fp(args...)`, leaving return value in R1. Uses `act4c_call_frame_*` stack
 // so nested calls inside arguments (e.g. `add(1, add(2, 3))`) are safe.
+// Lookup OCP FP8 (E4M3FN/E5M2) built-in intrinsic; returns (arity<<8)|cmd or ACT4C_NONE.
+// Special cmds: 0xFE = identity bits cast (no HW MMIO required).
+u16 act4c_find_fp8_intrinsic(u16 tok) {
+    if (act4c_token_equals(tok, "fp8x2_add") != 0) { return 0x0200; }
+    if (act4c_token_equals(tok, "fp8x2_sub") != 0) { return 0x0201; }
+    if (act4c_token_equals(tok, "fp8x2_mul") != 0) { return 0x0202; }
+    if (act4c_token_equals(tok, "fp8x2_min") != 0) { return 0x0203; }
+    if (act4c_token_equals(tok, "fp8x2_max") != 0) { return 0x0204; }
+    if (act4c_token_equals(tok, "fp8x2_abs") != 0) { return 0x0105; }
+    if (act4c_token_equals(tok, "fp8x2_neg") != 0) { return 0x0106; }
+    if (act4c_token_equals(tok, "fp8x2_dot") != 0) { return 0x0207; }
+    if (act4c_token_equals(tok, "f16_to_fp8") != 0) { return 0x0109; }
+    if (act4c_token_equals(tok, "fp8_to_f16") != 0) { return 0x020A; }
+    if (act4c_token_equals(tok, "fp8x2_extract") != 0) { return 0x020C; }
+    if (act4c_token_equals(tok, "fp8x2_bits") != 0) { return 0x01FE; }
+    if (act4c_token_equals(tok, "fp8x2_from_bits") != 0) { return 0x01FE; }
+    if (act4c_token_equals(tok, "fp8_bits") != 0) { return 0x01FE; }
+    if (act4c_token_equals(tok, "fp8_from_bits") != 0) { return 0x01FE; }
+    return ACT4C_NONE;
+}
+
+// Lookup BF16 (IEEE RNE) built-in intrinsic; returns (arity<<8)|cmd or ACT4C_NONE.
+// Special cmds: 0xFE = identity bits cast, 0xFD = bf16_flags, 0xFC = bf16_clear_flags.
+u16 act4c_find_bf16_intrinsic(u16 tok) {
+    if (act4c_token_equals(tok, "bf16_add") != 0) { return 0x0200; }
+    if (act4c_token_equals(tok, "bf16_sub") != 0) { return 0x0201; }
+    if (act4c_token_equals(tok, "bf16_mul") != 0) { return 0x0202; }
+    if (act4c_token_equals(tok, "bf16_div") != 0) { return 0x0203; }
+    if (act4c_token_equals(tok, "bf16_sqrt") != 0) { return 0x0104; }
+    if (act4c_token_equals(tok, "bf16_itof") != 0) { return 0x0105; }
+    if (act4c_token_equals(tok, "bf16_utof") != 0) { return 0x0106; }
+    if (act4c_token_equals(tok, "bf16_ftoi") != 0) { return 0x0107; }
+    if (act4c_token_equals(tok, "bf16_ftou") != 0) { return 0x0108; }
+    if (act4c_token_equals(tok, "bf16_cmp") != 0) { return 0x0209; }
+    if (act4c_token_equals(tok, "bf16_abs") != 0) { return 0x010A; }
+    if (act4c_token_equals(tok, "bf16_neg") != 0) { return 0x010B; }
+    if (act4c_token_equals(tok, "bf16_min") != 0) { return 0x020C; }
+    if (act4c_token_equals(tok, "bf16_max") != 0) { return 0x020D; }
+    if (act4c_token_equals(tok, "f16_to_bf16") != 0) { return 0x010E; }
+    if (act4c_token_equals(tok, "bf16_to_f16") != 0) { return 0x010F; }
+    if (act4c_token_equals(tok, "bf16_flags") != 0) { return 0x00FD; }
+    if (act4c_token_equals(tok, "bf16_clear_flags") != 0) { return 0x00FC; }
+    if (act4c_token_equals(tok, "bf16_bits") != 0) { return 0x01FE; }
+    if (act4c_token_equals(tok, "bf16_from_bits") != 0) { return 0x01FE; }
+    return ACT4C_NONE;
+}
+
+void act4c_emit_fp_mmio_call(u16 cmd, u16 arg_count, u16 base_addr) {
+    if (cmd == 0xFE) {
+        act4c_emit_pop_r1();
+        return;
+    }
+    if (cmd == 0xFD) {
+        act4c_emit_text("LOAD16  R0, 0x005C\r\nLD      R1, (R0)\r\n");
+        return;
+    }
+    if (cmd == 0xFC) {
+        act4c_emit_text("LOAD16  R0, 0x005C\r\nLD0     R1\r\nLD      (R0), R1\r\n");
+        return;
+    }
+    if (arg_count == 2) {
+        act4c_emit_pop_r1();
+        act4c_emit_text("LD      R2, R1\r\n");
+        act4c_emit_pop_r1();
+    } else if (arg_count == 1) {
+        act4c_emit_pop_r1();
+    }
+    act4c_emit_text("LOAD16  R0, ");
+    if (act4c_append_u16(base_addr) == 0) { act4c_fail("output write failed"); }
+    act4c_emit_text("\r\nLD      (R0), R1\r\n");
+    if (arg_count == 2) {
+        act4c_emit_text("LOAD16  R0, ");
+        if (act4c_append_u16(base_addr + 1) == 0) { act4c_fail("output write failed"); }
+        act4c_emit_text("\r\nLD      (R0), R2\r\n");
+    }
+    act4c_emit_text("LOAD16  R0, ");
+    if (act4c_append_u16(base_addr + 2) == 0) { act4c_fail("output write failed"); }
+    act4c_emit_text("\r\nLOAD16  R1, ");
+    if (act4c_append_u16(cmd) == 0) { act4c_fail("output write failed"); }
+    act4c_emit_text("\r\nLD      (R0), R1\r\nLOAD16  R0, ");
+    if (act4c_append_u16(base_addr + 3) == 0) { act4c_fail("output write failed"); }
+    act4c_emit_text("\r\nLD      R1, (R0)\r\n");
+}
+
 void act4c_codegen_call(void) {
     u16 call_token = act4c_parse_pos;
     u16 frame = act4c_call_frame_depth;
@@ -3979,6 +4082,27 @@ void act4c_codegen_call(void) {
             sym = call_token;
         } else {
             sym = act4c_find_symbol(call_token);
+            if (sym == ACT4C_NONE) {
+                idx = act4c_find_fp8_intrinsic(call_token);
+                if (idx != ACT4C_NONE) {
+                    if ((idx & 0x00FF) != 0xFE && act4c_opt_hw_fp8 == 0) {
+                        act4c_parse_fail("fp8 intrinsic requires --hw-fp8");
+                    }
+                    is_indirect = 3;
+                    expected_args = idx >> 8;
+                    sym = idx & 0x00FF;
+                } else {
+                    idx = act4c_find_bf16_intrinsic(call_token);
+                    if (idx != ACT4C_NONE) {
+                        if ((idx & 0x00FF) != 0xFE && act4c_opt_hw_bf16 == 0) {
+                            act4c_parse_fail("bf16 intrinsic requires --hw-bf16");
+                        }
+                        is_indirect = 4;
+                        expected_args = idx >> 8;
+                        sym = idx & 0x00FF;
+                    }
+                }
+            }
             if (sym == ACT4C_NONE) {
                 if (act4c_use_sys != 0) {
                     idx = act4c_find_sys_id(call_token);
@@ -4051,7 +4175,11 @@ void act4c_codegen_call(void) {
     if (expected_args != ACT4C_NONE && arg_count != expected_args) {
         act4c_parse_fail("function argument count mismatch");
     }
-    if (is_indirect == 2) {
+    if (is_indirect == 3) {
+        act4c_emit_fp_mmio_call(sym, arg_count, 0x0050);
+    } else if (is_indirect == 4) {
+        act4c_emit_fp_mmio_call(sym, arg_count, 0x0058);
+    } else if (is_indirect == 2) {
         while (arg_count != 0) {
             arg_count--;
             act4c_emit_pop_r1();

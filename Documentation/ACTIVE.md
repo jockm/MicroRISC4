@@ -2,10 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.6 — Resident `act4c.a4` Parity
+## Current Step: 8.7 — Documentation Sync (Phase 7 + Phase 8)
 - Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** verified at **32c + MII Eth @ 60 MHz** (`CAPS=0x25C7`).
-- Goal: Bring `mr4src/act4/apps/act4c.a4` to parity with `tools/act4c.py` (`fp8`/`fp8x2`/`bf16`, `_f16_min` fix, `-O1` `R0` BSS-delta pass).
-- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`f48e125`), **8.4** (`f3d4208`, `test_awk.py` **10/10**), **8.5** (`dc78f0c`, live rev C `35,089` LUTs / `134` BRAM16 / `85.53 MHz` / `CAPS=0x25C7`).
+- Goal: Sync `Documentation/SPEC.md`, `microrisc4_spec.md`, `mr4os_guide.md`, `act4_language_compiler_reference_manual.md`, `Engineering_Playbook.md`, and `README.md` with all Phase 7 + Phase 8 changes.
+- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`f48e125`), **8.4** (`f3d4208`, `test_awk.py` **10/10**), **8.5** (`dc78f0c`, `ddb66aa`), **8.6** (`act4c.a4` `fp8`/`fp8x2`/`bf16` + `--hw-fp8`/`--hw-bf16`, `build/os/act4c.prg` `92 KB`, `test-act4c` **9/9**).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

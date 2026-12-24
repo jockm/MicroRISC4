@@ -88,11 +88,13 @@ def build_tcp_frame(
 
 
 class TcpEchoPeer:
-    def __init__(self, drop_first_data: bool = False):
+    def __init__(self, drop_first_data: bool = False, send_rst_on_syn: bool = False):
         self.drop_first_data = drop_first_data
+        self.send_rst_on_syn = send_rst_on_syn
         self.dropped_once = False
         self.seen_syn = False
         self.seen_fin = False
+        self.sent_rst = False
         self.retransmits = 0
         self.last_data_seq = None
         self.peer_seq = 0x0002_0000
@@ -142,6 +144,15 @@ class TcpEchoPeer:
         if flags & 0x02:  # SYN
             self.seen_syn = True
             self.peer_ack = (seq + 1) & 0xFFFFFFFF
+            if self.send_rst_on_syn:
+                self.sent_rst = True
+                mac.enqueue_rx(
+                    build_tcp_frame(
+                        self.client_mac, self.client_ip, self.client_port,
+                        0, self.peer_ack, 0x14  # RST|ACK
+                    )
+                )
+                return
             mac.enqueue_rx(
                 build_tcp_frame(
                     self.client_mac, self.client_ip, self.client_port,
@@ -198,11 +209,15 @@ class LoopbackEthLan:
         self.peer.handle_tx(frame, self.mac)
 
 
-def run_case(name: str, drop_first_data: bool) -> None:
+def run_case(
+    name: str,
+    drop_first_data: bool = False,
+    send_rst_on_syn: bool = False,
+) -> None:
     bin_path = os.path.join(REPO_ROOT, "build", "os", "tcp_test.bin")
     assert os.path.exists(bin_path), f"Missing {bin_path}; run ./mbuild first"
 
-    peer = TcpEchoPeer(drop_first_data=drop_first_data)
+    peer = TcpEchoPeer(drop_first_data=drop_first_data, send_rst_on_syn=send_rst_on_syn)
     lan = LoopbackEthLan(peer)
     eth_mac = mr4sim.EthMacSim(lan=lan)
 
@@ -230,8 +245,12 @@ def run_case(name: str, drop_first_data: bool) -> None:
         sim.step()
 
     out = out_bytes.decode("ascii", errors="replace")
-    print(f"[{name}] output={out.strip()!r} syn={peer.seen_syn} fin={peer.seen_fin} rtx={peer.retransmits}")
+    print(f"[{name}] output={out.strip()!r} syn={peer.seen_syn} fin={peer.seen_fin} rst={peer.sent_rst} rtx={peer.retransmits}")
     assert peer.seen_syn, f"[{name}] did not see SYN"
+    if send_rst_on_syn:
+        assert peer.sent_rst, f"[{name}] did not send RST"
+        assert "TCP_ERR:OPEN:4" in out, f"[{name}] expected RST open error, got: {out!r}"
+        return
     assert peer.seen_fin, f"[{name}] did not see FIN"
     assert "TCP_ECHO_OK:HELLO TCP" in out, f"[{name}] unexpected output: {out!r}"
     if drop_first_data:
@@ -241,7 +260,8 @@ def run_case(name: str, drop_first_data: bool) -> None:
 def main() -> int:
     run_case("tcp_echo_clean", drop_first_data=False)
     run_case("tcp_echo_loss_retransmit", drop_first_data=True)
-    print("Track 7.3c TCP verification: 2/2 passed!")
+    run_case("tcp_rst_teardown", send_rst_on_syn=True)
+    print("Track 7.3c TCP verification: 3/3 passed!")
     return 0
 
 

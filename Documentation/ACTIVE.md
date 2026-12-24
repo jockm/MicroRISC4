@@ -2,8 +2,9 @@
 
 Roadmap: `Documentation/road_to_phase7.md` (Phase 7 log at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Status: Phase 7 Complete! (Tracks 7.1–7.6 Committed)
-- All Phase 7 tracks are complete and verified. Ready to plan **Phase 8** (e.g., Memory Conveyor per Track 7.5 memo, Pano G2 100 Mbps MII Ethernet + Mr OS on 32–48 cores, or live ASAP7 Docker Pareto sweep / L2 H-tree & PSM sign-off).
+## Status: Closing Remaining Phase 7 Gaps (7.2c → 7.3 → 7.4)
+- **In progress:** **7.2c** power study memo (done), **7.3** TCP syscall dispatch + RST/multi-segment tests, **7.4** Pano G2 100 Mbps MII Ethernet MAC.
+- **Pending Docker runs:** Live ASAP7 Pareto sweep (`sweep_asap7_pareto.py --execute`) & Track 7.6 L2 H-tree/PSM runs.
 
 ## Completed in Phase 7
 - **7.1 Core Sleep & Wake (`f57dc36`, `77db85d`):** `CpuConfig.enableSleep`, `CPU_CAPS2.b0`, `PWR_CTRL` (`0x001F`), `ClockGate`, accelerator gating, `mr4sim.py --enable-sleep`, `worker_stub.asm`; **116/116** ROHD, **9/9** `test_act4c.py`, **25/25** `test_os.py`.

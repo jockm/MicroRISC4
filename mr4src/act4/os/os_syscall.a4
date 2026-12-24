@@ -341,6 +341,14 @@ void handle_syscall(void) {
         }
         return;
 
+    case SYS_NET_LISTEN:
+        sys_reply(ERR_IO, 0);
+        return;
+
+    case SYS_NET_ACCEPT:
+        sys_reply(ERR_EMPTY, 0);
+        return;
+
     case SYS_WRITE_CON:
         read_fifo_str(wlen);
         sys_reply(stdio_proc_puts(pid, sys_buf), wlen);

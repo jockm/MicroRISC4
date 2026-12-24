@@ -13,10 +13,12 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
   - [x] `serial_gateway_link_test.dart` **3/3 pass** (piggybacked credits, CRC-8 1-bit error drop, full-duplex 2-board `Mr4NodeGateway ↔ Mr4SerialGatewayLink`).
   - [x] Build & test guide: `Documentation/PS3_Multi_FPGA_Cluster_Guide.md`.
   - [ ] Pending physical multi-board hardware bring-up (ULX3S-85F / multiple Colorlight 5A-75B).
-- [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)** *(Next)*
-  - Multi-threaded behavioral simulator running compiled ACT4 SPMD binaries across 65,536 virtual cores with cycle-approximate 2-tier Torus latency/congestion modeling.
-  - Add `lib/csp_cluster.a4` (`csp_node_id`, `csp_tile_id`, `csp_barrier`, `csp_bcast`, `csp_allreduce_sum`, `csp_allreduce_max`).
-- [ ] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim**
+- [x] **PS-4: Fast Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)** — **BUILT & BENCHMARKED**:
+  - [x] Zero-dependency Rust `std` simulator (`tools/mr4cluster_sim/`), builds in `1.37s` release with **0 warnings**.
+  - [x] `--selftest`: **65,536 cores** (`16×16` Nodes × `16×16` Tiles), **1,048,576 insns on 8 threads in `113.8 ms` (`9.2 MIPS`)**; 4 KB boot wave **`2,258` cycles**; 16-step `allreduce_sum` **`root=0x8000` PASS** (`avg_hops=2.13`, `max_hops=8`, `226` cycles).
+  - [x] Added `lib/csp_cluster.a4` (`csp_node_id`, `csp_tile_id`, `csp_global_id`, `csp_bcast`, `csp_allreduce_sum_steps`, `csp_allreduce_max_steps`, `csp_barrier_steps`, `csp_set_cluster`).
+  - [x] Fixed `NOC_STAT` bit mapping (`b1=MBOX_AVAIL`, `b2=TX_READY`), `0x0000`-based `.hex` loading, and Trap 14 `XCHG R0` swap. *Follow-up:* debug worker 2 stall in `node256_boot.hex` after `k=1` reply (`0xC60E` verified).
+- [ ] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim** *(Next)*
   - Add `NOC_DST_CLUSTER` (`0x0064` — updated from `0x002B` to avoid colliding with `NOC_BCAST_SEND` and `CONV_*` at `0x002C–0x002F`).
   - Implement 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, fault injection, and dead-node bypass (`256K–1M+` virtual cores).
 - [ ] **PS-6: Pocket Supercomputer Hardware Target**

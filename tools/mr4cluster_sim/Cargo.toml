@@ -1,0 +1,8 @@
+[package]
+name = "mr4cluster_sim"
+version = "0.1.0"
+edition = "2021"
+description = "Multi-threaded Rust behavioral simulator for 65,536-core MicroRISC4 Clusters (Stage PS-4)"
+
+[dependencies]
+# Zero external dependencies: builds cleanly offline using Rust std only.

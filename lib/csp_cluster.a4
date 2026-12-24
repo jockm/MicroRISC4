@@ -1,0 +1,159 @@
+// ==============================================================================
+// FILE: lib/csp_cluster.a4
+// Stage PS-4: Hierarchical 65,536-Core CSP & Collective Library for ACT4
+//
+// Addressing (16-bit single-word Tier 2 Cluster address):
+//   gid[15:0] = { node_y[3:0], node_x[3:0], tile_y[3:0], tile_x[3:0] }
+//
+// MMIO Map:
+//   0x0012 CPUID           (R): full 16-bit {node_id, tile_id}
+//   0x0020 NOC_TX_DATA     (W): send VC_DATA word to NOC_DST_CORE
+//   0x0021 NOC_DST_CORE  (R/W): 16-bit destination core ID (0..65535)
+//   0x0022 NOC_RX_DATA     (R): pop VC_DATA word from RX FIFO
+//   0x0023 NOC_STAT        (R): b0=rx_avail, b1=tx_ready, b2=mbox_avail
+//   0x0025 NOC_MBOX_SEND   (W): send Trap 14 doorbell (VC_CTRL) to NOC_DST_CORE
+//   0x002B NOC_BCAST_SEND  (W): hardware spanning-tree broadcast wave
+//   0x0064 NOC_DST_CLUSTER (W): Stage PS-5 {mega_id[7:0], cluster_id[7:0]}
+// ==============================================================================
+
+const u16 CLUSTER_DIM_X = 16;
+const u16 CLUSTER_DIM_Y = 16;
+const u16 TILE_DIM_X    = 16;
+const u16 TILE_DIM_Y    = 16;
+const u16 NOC_RX_AVAIL  = 0x0001;
+const u16 NOC_MBOX_AVAIL = 0x0002;
+const u16 NOC_TX_READY  = 0x0004;
+
+u16 _cc_cpuid       @ 0x0012;
+u16 _cc_tx_data     @ 0x0020;
+u16 _cc_dst_core    @ 0x0021;
+u16 _cc_rx_data     @ 0x0022;
+u16 _cc_stat        @ 0x0023;
+u16 _cc_mbox_send   @ 0x0025;
+u16 _cc_bcast_send  @ 0x002B;
+u16 _cc_dst_cluster @ 0x0064;
+
+u16 csp_global_id(void) {
+    return _cc_cpuid;
+}
+
+u16 csp_node_id(void) {
+    return _cc_cpuid >> 8;
+}
+
+u16 csp_tile_id(void) {
+    return _cc_cpuid & 0x00FF;
+}
+
+u16 csp_make_gid(u16 nx, u16 ny, u16 tx, u16 ty) {
+    return ((ny & 0x000F) << 12) | ((nx & 0x000F) << 8)
+         | ((ty & 0x000F) << 4)  |  (tx & 0x000F);
+}
+
+void csp_set_cluster(u16 mega_id, u16 cluster_id) {
+    _cc_dst_cluster = ((mega_id & 0x00FF) << 8) | (cluster_id & 0x00FF);
+}
+
+void csp_send_global(u16 dst_gid, u16 val) {
+    while ((_cc_stat & NOC_TX_READY) == 0) {
+    }
+    _cc_dst_core = dst_gid;
+    _cc_tx_data = val;
+}
+
+u16 csp_recv_global(void) {
+    while ((_cc_stat & NOC_RX_AVAIL) == 0) {
+    }
+    return _cc_rx_data;
+}
+
+void csp_mbox_send_global(u16 dst_gid, u16 val) {
+    while ((_cc_stat & NOC_TX_READY) == 0) {
+    }
+    _cc_dst_core = dst_gid;
+    _cc_mbox_send = val;
+}
+
+// Compute 2D Torus East/West/North/South neighbor global IDs (seamlessly crosses Node edges!)
+u16 csp_east_gid(void) {
+    u16 gid = _cc_cpuid;
+    u16 tx = (gid & 0x000F) + 1;
+    u16 nx = (gid >> 8) & 0x000F;
+    if (tx >= TILE_DIM_X) {
+        tx = 0;
+        nx = (nx + 1) & 0x000F;
+    }
+    return (gid & 0xF0F0) | (nx << 8) | tx;
+}
+
+u16 csp_west_gid(void) {
+    u16 gid = _cc_cpuid;
+    u16 tx = gid & 0x000F;
+    u16 nx = (gid >> 8) & 0x000F;
+    if (tx == 0) {
+        tx = TILE_DIM_X - 1;
+        nx = (nx - 1) & 0x000F;
+    } else {
+        tx = tx - 1;
+    }
+    return (gid & 0xF0F0) | (nx << 8) | tx;
+}
+
+// Spanning-tree hardware broadcast from root core (gid == 0)
+u16 csp_bcast(u16 val) {
+    if (_cc_cpuid == 0) {
+        _cc_bcast_send = val;
+        return val;
+    }
+    return csp_recv_global();
+}
+
+// O(log2 N) binary-tree sum reduction across a power-of-2 cluster of `num_cores` (e.g. 65536 = 0 -> use 16 steps)
+u16 csp_allreduce_sum_steps(u16 val, u16 steps) {
+    u16 gid = _cc_cpuid;
+    u16 acc = val;
+    u16 stride = 1;
+    u16 s = 0;
+    while (s < steps) {
+        u16 pair = gid ^ stride;
+        if ((gid & stride) != 0) {
+            csp_send_global(pair, acc);
+            acc = csp_recv_global();
+        } else {
+            u16 remote = csp_recv_global();
+            acc = acc + remote;
+            csp_send_global(pair, acc);
+        }
+        stride = stride << 1;
+        s = s + 1;
+    }
+    return acc;
+}
+
+u16 csp_allreduce_max_steps(u16 val, u16 steps) {
+    u16 gid = _cc_cpuid;
+    u16 acc = val;
+    u16 stride = 1;
+    u16 s = 0;
+    while (s < steps) {
+        u16 pair = gid ^ stride;
+        if ((gid & stride) != 0) {
+            csp_send_global(pair, acc);
+            acc = csp_recv_global();
+        } else {
+            u16 remote = csp_recv_global();
+            if (remote > acc) {
+                acc = remote;
+            }
+            csp_send_global(pair, acc);
+        }
+        stride = stride << 1;
+        s = s + 1;
+    }
+    return acc;
+}
+
+// 16-step cluster barrier implemented via trivial allreduce_sum
+void csp_barrier_steps(u16 steps) {
+    u16 _ = csp_allreduce_sum_steps(0, steps);
+}

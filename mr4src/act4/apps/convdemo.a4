@@ -1,0 +1,70 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/convdemo.a4
+// Phase 8 Track 8.1c: Mr OS Memory Conveyor Ring Handoff Demo
+//
+// Verifies CPU_CAPS2.b1, reads CONV_BASE (0xFC00), writes a tagged payload into
+// the pinned conveyor slice, advances one ring epoch via conv_ready() +
+// conv_wait_step(), and prints the slice received from the upstream neighbor.
+// ==============================================================================
+
+import "sys.a4";
+import "std_fmt.a4";
+import "conveyor.a4";
+
+u16 demo_buf[48];
+OutBuf demo_ob;
+
+void demo_flush_con(OutBuf *ob) {
+    u16 wlen = (ob->len + 1) >> 1;
+    u16 *ptr = ob->buf;
+    if (wlen == 0) {
+        return;
+    }
+    asm {
+        LOAD16  R1, _demo_flush_con_ptr
+        LD      R1, (R1)
+        LOAD16  R2, _demo_flush_con_wlen
+        LD      R2, (R2)
+        LD0     R3
+        LD      R0, 1
+        TRAP    R0, 0x10
+    }
+}
+
+void main(void) {
+    u16 *win   = 0;
+    u16 epoch0 = 0;
+    u16 epoch1 = 0;
+    u16 tag    = 0;
+    u16 rx_val = 0;
+
+    out_init(&demo_ob, demo_buf, 94);
+
+    if (conv_cap_check() == 0) {
+        out_puts(&demo_ob, "ERR: CPU lacks Memory Conveyor (CPU_CAPS2.b1=0)\r\n");
+        demo_flush_con(&demo_ob);
+        sys_exit(1);
+    }
+
+    win    = conv_base();
+    epoch0 = conv_epoch();
+    tag    = 0xA000 | conv_slot();
+
+    win[0] = tag;
+    win[1] = epoch0;
+    conv_ready();
+    epoch1 = conv_wait_step(epoch0);
+    rx_val = win[0];
+
+    out_puts(&demo_ob, "CONV_OK epoch=");
+    out_put_u16(&demo_ob, epoch1);
+    out_puts(&demo_ob, " slot=");
+    out_put_u16(&demo_ob, conv_slot());
+    out_puts(&demo_ob, " sent=0x");
+    out_put_hex(&demo_ob, tag, 4);
+    out_puts(&demo_ob, " recv=0x");
+    out_put_hex(&demo_ob, rx_val, 4);
+    out_puts(&demo_ob, "\r\n");
+    demo_flush_con(&demo_ob);
+    sys_exit(0);
+}

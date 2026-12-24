@@ -1,0 +1,75 @@
+// ==============================================================================
+// FILE: lib/conveyor.a4
+// Phase 8 Track 8.1c: ACT4 Helper Library for the Memory Conveyor
+//
+// MMIO Map (CPU_CAPS2.b1 = 0x0002, SDRAM-cached cores only):
+//   0x002C CONV_CTRL  (W): b0=READY, b1=FLUSH, b2=RESET
+//   0x002D CONV_STAT  (R): b0=READY_Q, b1=BUSY, b2=STEP_PULSE, [15:8]=SLOT_IDX
+//   0x002E CONV_BASE  (R): logical window base (0xFC00 for 1K-word window)
+//   0x002F CONV_EPOCH (R): monotonic 16-bit step epoch counter
+//
+// Window [CONV_BASE .. 0xFFFF] is always pinned and excluded from banking.
+// ==============================================================================
+
+const u16 CAP2_CONVEYOR_BIT = 0x0002;
+const u16 CONV_CTRL_READY   = 0x0001;
+const u16 CONV_CTRL_FLUSH   = 0x0002;
+const u16 CONV_CTRL_RESET   = 0x0004;
+const u16 CONV_STAT_READY   = 0x0001;
+const u16 CONV_STAT_BUSY    = 0x0002;
+const u16 CONV_STAT_STEP    = 0x0004;
+
+u16 _conv_caps2 @ 0x001D;
+u16 _conv_ctrl  @ 0x002C;
+u16 _conv_stat  @ 0x002D;
+u16 _conv_base  @ 0x002E;
+u16 _conv_epoch @ 0x002F;
+
+// Returns 1 if hardware Memory Conveyor is present (CPU_CAPS2.b1 == 1).
+u16 conv_cap_check(void) {
+    if ((_conv_caps2 & CAP2_CONVEYOR_BIT) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 conv_base(void) {
+    return _conv_base;
+}
+
+u16 conv_stat(void) {
+    return _conv_stat;
+}
+
+u16 conv_slot(void) {
+    return _conv_stat >> 8;
+}
+
+u16 conv_epoch(void) {
+    return _conv_epoch;
+}
+
+void conv_flush(void) {
+    _conv_ctrl = CONV_CTRL_FLUSH;
+    while ((_conv_stat & CONV_STAT_BUSY) != 0) {
+    }
+}
+
+void conv_ready(void) {
+    _conv_ctrl = CONV_CTRL_READY;
+}
+
+void conv_reset(void) {
+    _conv_ctrl = CONV_CTRL_RESET;
+}
+
+// Blocks until global conveyor epoch advances past `prev_epoch`.
+u16 conv_wait_step(u16 prev_epoch) {
+    u16 cur = 0;
+    while (true) {
+        cur = _conv_epoch;
+        if (cur != prev_epoch) {
+            return cur;
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # Active Work: Phase 8 — COMPLETE (Tracks 8.1–8.7)
 
-Roadmap: `Documentation/road_to_phase8.md` (Phase 7: `Documentation/Archived/Roadmap_Phase7_Log.md`, Phase 8: `Documentation/Archived/Roadmap_Phase8_Log.md`).
+Roadmap: `Documentation/Archived/road_to_phase8.md` (Phase 7: `Documentation/Archived/Roadmap_Phase7_Log.md`, Phase 8: `Documentation/Archived/Roadmap_Phase8_Log.md`).
 
 ## Phase 8 Closed Summary
 - **8.1 Memory Conveyor** (`e7ee346`, `ddcb18d`): `CPU_CAPS2.b1`, `CONV_CTRL..EPOCH` (`0x002C–0x002F`), pinned `1K` @ `0xFC00–0xFFFF`, `ConveyorUnit`, `lib/conveyor.a4`, `convdemo.prg`.

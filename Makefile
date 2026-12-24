@@ -865,11 +865,31 @@ PANO_VM_DIR    ?= /tmp/mr4_pano
 PANO_PART      ?= xc6slx100-3-fgg484
 PANO_PORT      ?= $(firstword $(wildcard /dev/cu.usbserial-* /dev/tty.usbserial-* /dev/ttyUSB*))
 PANO_BAUD      ?= 1000000
-PANO_CLOCK_MHZ ?= 24
-PANO_MEM_WORDS ?= 8192
-PANO_HEX       ?= panog2_echo_8k.hex
-PANO_BIT       ?= $(PANO_BLD)/panog2_mr4_top.bit
-SV2V           ?= sv2v
+PANO_CLOCK_MHZ        ?= 24
+PANO_CORES            ?= 1
+PANO_MEM_WORDS        ?= 8192
+PANO_WORKER_MEM_WORDS ?= 4096
+PANO_HEX              ?= panog2_echo_8k.hex
+PANO_WORKER_HEX       ?=
+PANO_ENABLE_SLEEP     ?= 0
+PANO_ENABLE_LOW_POWER ?= 0
+PANO_BIT              ?= $(PANO_BLD)/panog2_mr4_top.bit
+SV2V                  ?= sv2v
+
+# Exact Spartan-6 PLL_BASE presets (from 125 MHz Y13, 0.00% 1Mbaud error!)
+ifeq ($(PANO_CLOCK_MHZ),24)
+  PANO_PLL_GENERICS := CLK_DIVCLK=5 CLK_MULT=24 CLK_DIV=25
+else ifeq ($(PANO_CLOCK_MHZ),40)
+  PANO_PLL_GENERICS := CLK_DIVCLK=5 CLK_MULT=32 CLK_DIV=20
+else ifeq ($(PANO_CLOCK_MHZ),60)
+  PANO_PLL_GENERICS := CLK_DIVCLK=5 CLK_MULT=24 CLK_DIV=10
+else ifeq ($(PANO_CLOCK_MHZ),80)
+  PANO_PLL_GENERICS := CLK_DIVCLK=5 CLK_MULT=32 CLK_DIV=10
+else ifeq ($(PANO_CLOCK_MHZ),100)
+  PANO_PLL_GENERICS := CLK_DIVCLK=5 CLK_MULT=24 CLK_DIV=6
+else
+  PANO_PLL_GENERICS :=
+endif
 
 HELP_TEXT += $(NL)  make pano-vm-check            - Verify ISE 14.7 tools and JTAG chain on $(PANO_VM)
 pano-vm-check:
@@ -877,22 +897,28 @@ pano-vm-check:
 	@scp $(PANO_DIR)/vm_check.sh $(PANO_DIR)/impact_prog.sh $(PANO_VM):$(PANO_VM_DIR)/
 	@ssh $(PANO_VM) 'bash $(PANO_VM_DIR)/vm_check.sh'
 
-HELP_TEXT += $(NL)  make pano-build               - Generate, sv2v, build bitstream on $(PANO_VM) & pull reports
+HELP_TEXT += $(NL)  make pano-build               - Generate, sv2v, build bitstream on $(PANO_VM) (PANO_CORES, PANO_CLOCK_MHZ)
 pano-build: setup
 	@mkdir -p $(PANO_BLD)
 	@cd $(ROHD_DIR) && $(DART) run bin/generate_panog2.dart \
 		--out "$(CURDIR)/$(PANO_BLD)" \
+		--cores $(PANO_CORES) \
 		--mem-words $(PANO_MEM_WORDS) \
+		--worker-mem-words $(PANO_WORKER_MEM_WORDS) \
 		--clk-mhz $(PANO_CLOCK_MHZ) \
 		--baud $(PANO_BAUD) \
-		$(if $(PANO_HEX),--hex "$(PANO_HEX)",)
+		$(if $(filter 1,$(PANO_ENABLE_SLEEP)),--enable-sleep,) \
+		$(if $(filter 1,$(PANO_ENABLE_LOW_POWER)),--enable-low-power,) \
+		$(if $(PANO_HEX),--hex "$(PANO_HEX)",) \
+		$(if $(PANO_WORKER_HEX),--worker-hex "$(PANO_WORKER_HEX)",)
 	@$(SV2V) "$(PANO_BLD)/mr4_panog2_core.sv" > "$(PANO_BLD)/mr4_panog2_core.v"
 	@ssh $(PANO_VM) 'mkdir -p $(PANO_VM_DIR)'
 	@scp $(PANO_DIR)/ise_build.sh $(PANO_DIR)/panog2_mr4.ucf $(PANO_DIR)/panog2_mr4_top.v \
 		"$(PANO_BLD)/mr4_panog2_core.v" \
 		$(if $(PANO_HEX),"$(PANO_BLD)/$(PANO_HEX)",) \
+		$(if $(PANO_WORKER_HEX),"$(PANO_BLD)/$(PANO_WORKER_HEX)",) \
 		$(PANO_VM):$(PANO_VM_DIR)/
-	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && bash ise_build.sh panog2_mr4_top $(PANO_PART) panog2_mr4.ucf panog2_mr4_top.v mr4_panog2_core.v'
+	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && PANO_GENERICS="$(PANO_PLL_GENERICS)" bash ise_build.sh panog2_mr4_top $(PANO_PART) panog2_mr4.ucf panog2_mr4_top.v mr4_panog2_core.v'
 	@scp $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top.{bit,syr,par,twr} $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top_map.mrp "$(PANO_BLD)/"
 
 HELP_TEXT += $(NL)  make pano-prog                - Program $(PANO_BIT) over JTAG via $(PANO_VM) (non-destructive)

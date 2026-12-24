@@ -24,6 +24,7 @@ abstract class MicroRISC4Constants {
   // CPU_CAPS2 (0x001D) Expansion Capability Bits
   static const int cap2Sleep    = 1 << 0; // 0x0001: Hardware core sleep (PWR_CTRL) + wake
   static const int cap2Conveyor = 1 << 1; // 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
+  static const int cap2Banking  = 1 << 2; // 0x0004: 4x16K-word Bank Switching / Simple MMU @ 0x0060-0x0063
 
   // PWR_CTRL (0x001F) Bit Definitions
   static const int pwrSleepReq    = 1 << 0; // W: 1 = enter sleep after store (auto-clears on wake)
@@ -73,6 +74,14 @@ abstract class MicroRISC4Constants {
   static const int addrConvStat     = 0x002D; // R: b0=READY_Q, b1=BUSY, b2=STEP_PULSE, [15:8]=SLOT_IDX
   static const int addrConvBase     = 0x002E; // R: logical window base (MEM_WORDS - conveyorWords)
   static const int addrConvEpoch    = 0x002F; // R: monotonic 16-bit step epoch counter
+
+  // Bank Switching / Simple MMU MMIO Registers (0x0060-0x0063, CPU_CAPS2.b2)
+  static const int addrBankSel0     = 0x0060; // R/W: physical 16K bank for 0x0000-0x3FFF (reset 0)
+  static const int addrBankSel1     = 0x0061; // R/W: physical 16K bank for 0x4000-0x7FFF (reset 1)
+  static const int addrBankSel2     = 0x0062; // R/W: physical 16K bank for 0x8000-0xBFFF (reset 2)
+  static const int addrBankSel3     = 0x0063; // R/W: physical 16K bank for 0xC000-0xFFFF (reset 3)
+  static const int bankWindowWords  = 16384;
+  static const int defaultBankCount = 16;     // 16 x 16K words = 512 KB/core
   static const int convCtrlReady    = 1 << 0;
   static const int convCtrlFlush    = 1 << 1;
   static const int convCtrlReset    = 1 << 2;

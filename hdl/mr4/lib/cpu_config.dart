@@ -27,6 +27,8 @@ class CpuConfig {
   final bool enableLowPower;
   final bool enableConveyor;
   final int conveyorWords;
+  final bool enableBanking;
+  final int bankCount;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -77,6 +79,8 @@ class CpuConfig {
     this.enableLowPower = false,
     this.enableConveyor = false,
     this.conveyorWords = MicroRISC4Constants.defaultConveyorWords,
+    this.enableBanking = false,
+    this.bankCount = MicroRISC4Constants.defaultBankCount,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
@@ -146,7 +150,8 @@ class CpuConfig {
   int get cpuCaps2Word =>
       (cpuCaps2 |
           (enableSleep ? MicroRISC4Constants.cap2Sleep : 0) |
-          (enableConveyor ? MicroRISC4Constants.cap2Conveyor : 0)) &
+          (enableConveyor ? MicroRISC4Constants.cap2Conveyor : 0) |
+          (enableBanking ? MicroRISC4Constants.cap2Banking : 0)) &
       0xFFFF;
 
   /// Standalone core with standard peripherals.

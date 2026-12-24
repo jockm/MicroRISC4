@@ -55,6 +55,12 @@ ADDR_RESET_VEC  = 0x0100
 
 CAP2_SLEEP       = 1 << 0  # 0x0001: Hardware core sleep (PWR_CTRL) + wake
 CAP2_CONVEYOR    = 1 << 1  # 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
+CAP2_BANKING     = 1 << 2  # 0x0004: 4x16K-word Bank Switching / Simple MMU @ 0x0060-0x0063
+
+ADDR_BANK_SEL0   = 0x0060
+ADDR_BANK_SEL3   = 0x0063
+BANK_WIN_WORDS   = 16384
+DEFAULT_BANK_CNT = 16      # 16 x 16K words = 512 KB/core
 
 ADDR_CONV_CTRL   = 0x002C  # W: b0=READY, b1=FLUSH, b2=ABORT/RESET
 ADDR_CONV_STAT   = 0x002D  # R: b0=READY_Q, b1=BUSY, b2=STEP_PULSE, [15:8]=SLOT_IDX
@@ -1637,6 +1643,10 @@ class MicroRISC4Sim:
         self.conv_ready_q = False
         self.conv_step_pulse = False
         self.conv_epoch = 0
+        self.enable_banking = False
+        self.bank_count = DEFAULT_BANK_CNT
+        self.bank_sel = [0, 1, 2, 3]
+        self.bank_mem = None
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -2886,7 +2896,20 @@ class MicroRISC4Sim:
                 caps2 |= CAP2_SLEEP
             if getattr(self, "enable_conveyor", False):
                 caps2 |= CAP2_CONVEYOR
+            if getattr(self, "enable_banking", False):
+                caps2 |= CAP2_BANKING
             return caps2
+        if getattr(self, "enable_banking", False):
+            if ADDR_BANK_SEL0 <= addr <= ADDR_BANK_SEL3:
+                return self.bank_sel[addr - ADDR_BANK_SEL0] & WORD_MASK
+            if addr >= 0x0200 and not (
+                getattr(self, "enable_conveyor", False)
+                and addr >= (0x10000 - self.conveyor_words)
+            ):
+                win = (addr >> 14) & 3
+                bank = self.bank_sel[win]
+                if bank != win and self.bank_mem is not None:
+                    return self.bank_mem[bank][addr & 0x3FFF] & WORD_MASK
         if getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None:
             conv_base = 0x10000 - self.conveyor_words
             if addr == ADDR_CONV_STAT:
@@ -3065,6 +3088,24 @@ class MicroRISC4Sim:
         elif getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None and addr >= (0x10000 - self.conveyor_words):
             slot = self.conveyor_ring.slot_for(self.conveyor_idx)
             self.conveyor_ring.slots[slot][addr - (0x10000 - self.conveyor_words)] = val & WORD_MASK
+            return
+        elif getattr(self, "enable_banking", False) and ADDR_BANK_SEL0 <= addr <= ADDR_BANK_SEL3:
+            if self.bank_mem is None:
+                self.bank_mem = [[0] * BANK_WIN_WORDS for _ in range(self.bank_count)]
+            self.bank_sel[addr - ADDR_BANK_SEL0] = val % self.bank_count
+            return
+        elif getattr(self, "enable_banking", False) and addr >= 0x0200 and not (
+            getattr(self, "enable_conveyor", False)
+            and addr >= (0x10000 - self.conveyor_words)
+        ):
+            win = (addr >> 14) & 3
+            bank = self.bank_sel[win]
+            if bank != win:
+                if self.bank_mem is None:
+                    self.bank_mem = [[0] * BANK_WIN_WORDS for _ in range(self.bank_count)]
+                self.bank_mem[bank][addr & 0x3FFF] = val & WORD_MASK
+            else:
+                self.mem[addr % self.mem_words] = val & WORD_MASK
             return
         elif addr == ADDR_NOC_TX_DATA:
             self.noc_ni.send_data(val)

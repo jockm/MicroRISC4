@@ -2,10 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.2a — Bank Switching / Simple MMU (`4 × 16K`-Word Windows)
+## Current Step: 8.3 — Mr OS TCP/IP Utilities & Dedicated SDRAM-Backed Network Worker
 - Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** saved for Track 8.5 (last).
-- Goal: Add opt-in `CpuConfig.enableBanking` (default `false`), `bankCount` (`4`/`8`), `CPU_CAPS2.b2` (`0x0004`), `BANK_SEL0..3` (`0x0060–0x0063`), `mr4sim.py --enable-banking` (low MMIO/traps & `0xFC00–0xFFFF` conveyor always pinned/unbanked).
-- Completed: **8.1** (`e7ee346` + 8.1b/8.1c: `ConveyorUnit`, `ConveyorBarrier`, `conveyor_unit_test.dart` **2/2**, `lib/conveyor.a4`, `convdemo.prg`).
+- Goal: Build **`ping`**, **`nc`**, **`httpget`**, **`fget`**, **`netstat`** `.PRG` utilities over `SYS_NET_*` + dedicated SDRAM-backed network worker running `os_tcp.a4` (`tcp_test.py` multi-segment >256 B + retransmit + RST/FIN).
+- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`BankMmu` `4 × 16K` windows, `CPU_CAPS2.b2`, `bank_mmu_test.dart` **2/2**, `mr4sim.py` parity **PASS**).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

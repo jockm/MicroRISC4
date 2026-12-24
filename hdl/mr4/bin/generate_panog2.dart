@@ -55,11 +55,12 @@ class Mr4PanoG2Core extends Module {
       name: 'cpu0',
     );
 
+    final rxDivisor = (uartDivisor ~/ 4) < 1 ? 1 : (uartDivisor ~/ 4);
     final rx = UartRx(
       clk: clk,
       reset: uartReset,
       serial: uartRxd,
-      divisor: uartDivisor,
+      divisor: rxDivisor,
       name: 'uart_rx',
     );
     final tx = UartTx(

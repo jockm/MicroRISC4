@@ -20,5 +20,6 @@ Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Document
 2. **8.2** Bank Switching (`4 × 16K` windows, `CPU_CAPS2.b2`, `BANK_SEL0..3`)
 3. **8.3** Dedicated SDRAM-backed net worker + `ping`/`nc`/`httpget`/`fget`/`netstat`
 4. **8.4** Port `chawk` (`Superchig/chawk`) to `awk.a4` / `awk.prg`
-5. **8.5** Pano Logic G2 rev C final check (last)
-6. **8.6** Documentation sync (Phase 7 + Phase 8)
+5. **8.5** Pano Logic G2 rev C final check (`panog2_mii_mac.v` LUT jump, live 32c+Eth, TCP utils, `awk.prg`)
+6. **8.6** Resident `act4c.a4` parity (`fp8`/`fp8x2`/`bf16`, `_f16_min` fix, `-O1` `R0` BSS-delta)
+7. **8.7** Documentation sync (Phase 7 + Phase 8)

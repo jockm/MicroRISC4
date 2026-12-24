@@ -82,6 +82,12 @@ module panog2_mii_mac (
     reg        rx_consumed_tog = 1'b0;
     reg        rx_cons_s0 = 1'b0, rx_cons_s1 = 1'b0;
 
+    wire       tx_ram_we = bus_en && is_eth && bus_we && (reg_off == 3'd2) && !tx_busy_sys;
+    always @(posedge clk) begin
+        if (tx_ram_we)
+            tx_ram[tx_wr_idx] <= bus_wdata;
+    end
+
     // System-clock MMIO logic
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -160,7 +166,6 @@ module panog2_mii_mac (
                         end
                         3'd2: begin // ETH_DATA write = push TX word
                             if (!tx_busy_sys) begin
-                                tx_ram[tx_wr_idx] <= bus_wdata;
                                 tx_wr_idx <= tx_wr_idx + 10'd1;
                             end else begin
                                 tx_ovf <= 1'b1;
@@ -245,6 +250,14 @@ module panog2_mii_mac (
                             (tx_nib_cnt[1:0] == 2'd2) ? tx_word[11:8] :
                                                         tx_word[15:12];
 
+    // Textbook single-read-port dual-clock BRAM template for XST 14.7 RAMB16BWER
+    wire [9:0] tx_rd_addr = (tx_st == TX_IDLE || tx_st == TX_PRE) ? 10'd0 :
+                            (tx_nib_cnt[1:0] == 2'd3) ? (tx_nib_cnt[11:2] + 10'd1) :
+                                                        tx_nib_cnt[11:2];
+    always @(posedge eth_tx_clk) begin
+        tx_word <= tx_ram[tx_rd_addr];
+    end
+
     always @(posedge eth_tx_clk) begin
         tx_req_s0 <= tx_req_tog;
         tx_req_s1 <= tx_req_s0;
@@ -259,7 +272,6 @@ module panog2_mii_mac (
                     tx_nib_cnt   <= 12'd0;
                     tx_data_nib  <= {tx_frame_bytes, 1'b0};
                     tx_total_nib <= (tx_frame_bytes < 11'd60) ? 12'd120 : {tx_frame_bytes, 1'b0};
-                    tx_word      <= tx_ram[10'd0];
                     tx_crc       <= 32'hFFFFFFFF;
                     tx_st        <= TX_PRE;
                 end
@@ -278,8 +290,6 @@ module panog2_mii_mac (
                 eth_tx_en <= 1'b1;
                 eth_txd   <= cur_tx_nib;
                 tx_crc    <= crc32_nibble(tx_crc, cur_tx_nib);
-                if (tx_nib_cnt[1:0] == 2'd2)
-                    tx_word <= tx_ram[tx_nib_cnt[11:2] + 10'd1];
                 if (tx_nib_cnt + 12'd1 >= tx_total_nib) begin
                     tx_nib_cnt <= 12'd0;
                     tx_st      <= TX_FCS;

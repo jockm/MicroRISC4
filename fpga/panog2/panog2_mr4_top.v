@@ -44,7 +44,6 @@ module panog2_mr4_top #(
 );
     // Release Ethernet PHY from reset so Y13 runs at 125 MHz
     assign eth_rst_n = 1'b1;
-    assign eth_tx_er = 1'b0;
 
     // Power-on wait for PHY 125 MHz clock stabilization (~33.6 ms)
     reg [22:0] phy_wait = 23'd0;
@@ -185,6 +184,7 @@ module panog2_mr4_top #(
 `else
     assign eth_mdc   = 1'b0;
     assign eth_tx_en = 1'b0;
+    assign eth_tx_er = 1'b0;
     assign eth_txd   = 4'b0000;
     assign eth_mdio  = 1'bz;
 

@@ -874,6 +874,7 @@ PANO_WORKER_HEX       ?=
 PANO_ENABLE_SLEEP     ?= 0
 PANO_ENABLE_LOW_POWER ?= 0
 PANO_ENABLE_ETH       ?= 0
+PANO_PAR_MINUTES      ?= 20
 PANO_BIT              ?= $(PANO_BLD)/panog2_mr4_top.bit
 SV2V                  ?= sv2v
 
@@ -921,7 +922,7 @@ pano-build: setup
 		$(if $(PANO_HEX),"$(PANO_BLD)/$(PANO_HEX)",) \
 		$(if $(PANO_WORKER_HEX),"$(PANO_BLD)/$(PANO_WORKER_HEX)",) \
 		$(PANO_VM):$(PANO_VM_DIR)/
-	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && PANO_GENERICS="$(PANO_PLL_GENERICS)" $(if $(filter 1,$(PANO_ENABLE_ETH)),PANO_DEFINES="PANO_ENABLE_ETH",) bash ise_build.sh panog2_mr4_top $(PANO_PART) panog2_mr4.ucf panog2_mr4_top.v mr4_panog2_core.v $(if $(filter 1,$(PANO_ENABLE_ETH)),panog2_mii_mac.v,)'
+	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && PANO_GENERICS="$(PANO_PLL_GENERICS)" PANO_PAR_MINUTES="$(PANO_PAR_MINUTES)" $(if $(filter 1,$(PANO_ENABLE_ETH)),PANO_DEFINES="PANO_ENABLE_ETH",) bash ise_build.sh panog2_mr4_top $(PANO_PART) panog2_mr4.ucf panog2_mr4_top.v mr4_panog2_core.v $(if $(filter 1,$(PANO_ENABLE_ETH)),panog2_mii_mac.v,)'
 	@scp $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top.{bit,syr,par,twr} $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top_map.mrp "$(PANO_BLD)/"
 
 HELP_TEXT += $(NL)  make pano-prog                - Program $(PANO_BIT) over JTAG via $(PANO_VM) (non-destructive)

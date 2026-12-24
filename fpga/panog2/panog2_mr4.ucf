@@ -16,6 +16,14 @@ TIMESPEC "TS_clk_125" = PERIOD "clk_125" 6.4 ns HIGH 50%;
 # PLL lock crossing into system clock is async
 NET "pll_locked"  TIG;
 
+# Asynchronous clock-domain crossings between system clock and MII PHY clocks
+TIMESPEC "TS_sys_to_ethtx" = FROM "pll_clk0"   TO "eth_tx_clk" TIG;
+TIMESPEC "TS_ethtx_to_sys" = FROM "eth_tx_clk" TO "pll_clk0"   TIG;
+TIMESPEC "TS_sys_to_ethrx" = FROM "pll_clk0"   TO "eth_rx_clk" TIG;
+TIMESPEC "TS_ethrx_to_sys" = FROM "eth_rx_clk" TO "pll_clk0"   TIG;
+TIMESPEC "TS_ethtx_to_ethrx" = FROM "eth_tx_clk" TO "eth_rx_clk" TIG;
+TIMESPEC "TS_ethrx_to_ethtx" = FROM "eth_rx_clk" TO "eth_tx_clk" TIG;
+
 # Serial Console (DVI DDC pins, 5V idle, 1,000,000 baud)
 NET "uart_rx"     LOC = "C17"  | IOSTANDARD = LVCMOS33;
 NET "uart_tx"     LOC = "C14"  | IOSTANDARD = LVCMOS33;

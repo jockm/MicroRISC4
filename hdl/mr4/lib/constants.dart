@@ -23,6 +23,7 @@ abstract class MicroRISC4Constants {
 
   // CPU_CAPS2 (0x001D) Expansion Capability Bits
   static const int cap2Sleep    = 1 << 0; // 0x0001: Hardware core sleep (PWR_CTRL) + wake
+  static const int cap2Conveyor = 1 << 1; // 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
 
   // PWR_CTRL (0x001F) Bit Definitions
   static const int pwrSleepReq    = 1 << 0; // W: 1 = enter sleep after store (auto-clears on wake)
@@ -66,6 +67,20 @@ abstract class MicroRISC4Constants {
   static const int addrNocChCfg1    = 0x0029; // Reserved (unused in direct ring)
   static const int addrNocInfo      = 0x002A; // R: {fifoDepth[7:0], numCores[7:0]} or {H[3:0], W[3:0], N[7:0]}
   static const int addrNocBcastSend = 0x002B; // W: broadcast 16-bit word via Hardware Boot Wave (Tile 0 -> all workers)
+
+  // Memory Conveyor MMIO Registers (0x002C-0x002F, CPU_CAPS2.b1, SDRAM-cached cores only)
+  static const int addrConvCtrl     = 0x002C; // W: b0=READY, b1=FLUSH, b2=ABORT/RESET
+  static const int addrConvStat     = 0x002D; // R: b0=READY_Q, b1=BUSY, b2=STEP_PULSE, [15:8]=SLOT_IDX
+  static const int addrConvBase     = 0x002E; // R: logical window base (MEM_WORDS - conveyorWords)
+  static const int addrConvEpoch    = 0x002F; // R: monotonic 16-bit step epoch counter
+  static const int convCtrlReady    = 1 << 0;
+  static const int convCtrlFlush    = 1 << 1;
+  static const int convCtrlReset    = 1 << 2;
+  static const int convStatReady    = 1 << 0;
+  static const int convStatBusy     = 1 << 1;
+  static const int convStatStep     = 1 << 2;
+  static const int convSlotShift    = 8;
+  static const int defaultConveyorWords = 1024;
 
   // Compact IEEE-754 Binary16 (fp16) FPU Accelerator MMIO (0x0030-0x0034, CPU_CAPS.b4)
   static const int addrFpuA         = 0x0030; // R/W: Operand A (fp16 or int16/uint16)

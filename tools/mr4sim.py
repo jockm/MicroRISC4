@@ -54,6 +54,20 @@ ADDR_PWR_CTRL   = 0x001F  # R/W: Power & Sleep Control Register (CPU_CAPS2.b0)
 ADDR_RESET_VEC  = 0x0100
 
 CAP2_SLEEP       = 1 << 0  # 0x0001: Hardware core sleep (PWR_CTRL) + wake
+CAP2_CONVEYOR    = 1 << 1  # 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
+
+ADDR_CONV_CTRL   = 0x002C  # W: b0=READY, b1=FLUSH, b2=ABORT/RESET
+ADDR_CONV_STAT   = 0x002D  # R: b0=READY_Q, b1=BUSY, b2=STEP_PULSE, [15:8]=SLOT_IDX
+ADDR_CONV_BASE   = 0x002E  # R: logical window base (MEM_WORDS - conveyor_words)
+ADDR_CONV_EPOCH  = 0x002F  # R: monotonic 16-bit step epoch counter
+CONV_CTRL_READY  = 1 << 0
+CONV_CTRL_FLUSH  = 1 << 1
+CONV_CTRL_RESET  = 1 << 2
+CONV_STAT_READY  = 1 << 0
+CONV_STAT_BUSY   = 1 << 1
+CONV_STAT_STEP   = 1 << 2
+CONV_SLOT_SHIFT  = 8
+DEFAULT_CONVEYOR_WORDS = 1024
 PWR_SLEEP_REQ    = 1 << 0
 PWR_WAKE_NOC_RX  = 1 << 1
 PWR_WAKE_TRAP14  = 1 << 2
@@ -1513,6 +1527,47 @@ class ExecutionProfiler:
         return "\n".join(lines)
 
 
+class ConveyorRing:
+    """Zero-copy rotating Memory Conveyor ring shared across participating cores."""
+
+    def __init__(self, sims: list["MicroRISC4Sim"], words: int = DEFAULT_CONVEYOR_WORDS):
+        self.sims = list(sims)
+        self.n = len(self.sims)
+        self.words = words
+        self.offset = 0
+        self.slots = [[0] * words for _ in range(self.n)]
+        for idx, s in enumerate(self.sims):
+            s.enable_conveyor = True
+            s.conveyor_words = words
+            s.conveyor_ring = self
+            s.conveyor_idx = idx
+            s.conv_ready_q = False
+            s.conv_step_pulse = False
+            s.conv_epoch = 0
+
+    def slot_for(self, idx: int) -> int:
+        return (idx - self.offset) % self.n
+
+    def reset(self) -> None:
+        self.offset = 0
+        for s in self.sims:
+            s.conv_ready_q = False
+            s.conv_step_pulse = False
+            s.conv_epoch = 0
+
+    def try_advance(self) -> bool:
+        if self.n < 2:
+            return False
+        if all(s.conv_ready_q for s in self.sims):
+            self.offset = (self.offset + 1) % self.n
+            for s in self.sims:
+                s.conv_ready_q = False
+                s.conv_step_pulse = True
+                s.conv_epoch = (s.conv_epoch + 1) & WORD_MASK
+            return True
+        return False
+
+
 class MicroRISC4Sim:
     def __init__(self, trace: bool = False, core_id: int = 0, noc_ni: "CoreNetworkInterface | None" = None, mem_words: int = MEM_WORDS, sdram_cache: "SdramCacheSubsystem | None" = None, cache_base_addr: int | None = None, cache_fetch: bool = False, profile: bool = False):
         assert 1 <= mem_words <= MEM_WORDS, "Per-core memory capped at 64K words (128K bytes)"
@@ -1575,6 +1630,13 @@ class MicroRISC4Sim:
         self.last_wake_src = 0
         self.wake_timer = False
         self.sleep_cycles = 0
+        self.enable_conveyor = False
+        self.conveyor_words = DEFAULT_CONVEYOR_WORDS
+        self.conveyor_ring = None
+        self.conveyor_idx = 0
+        self.conv_ready_q = False
+        self.conv_step_pulse = False
+        self.conv_epoch = 0
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -2819,7 +2881,30 @@ class MicroRISC4Sim:
                 caps |= CAP_SDRAM_CACHE
             return caps & WORD_MASK
         if addr == ADDR_CPU_CAPS2:
-            return CAP2_SLEEP if getattr(self, "enable_sleep", False) else 0x0000
+            caps2 = 0
+            if getattr(self, "enable_sleep", False):
+                caps2 |= CAP2_SLEEP
+            if getattr(self, "enable_conveyor", False):
+                caps2 |= CAP2_CONVEYOR
+            return caps2
+        if getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None:
+            conv_base = 0x10000 - self.conveyor_words
+            if addr == ADDR_CONV_STAT:
+                slot = self.conveyor_ring.slot_for(self.conveyor_idx)
+                val = ((slot & 0xFF) << CONV_SLOT_SHIFT)
+                if self.conv_ready_q:
+                    val |= CONV_STAT_READY
+                if self.conv_step_pulse:
+                    val |= CONV_STAT_STEP
+                    self.conv_step_pulse = False
+                return val & WORD_MASK
+            if addr == ADDR_CONV_BASE:
+                return conv_base & WORD_MASK
+            if addr == ADDR_CONV_EPOCH:
+                return self.conv_epoch & WORD_MASK
+            if addr >= conv_base:
+                slot = self.conveyor_ring.slot_for(self.conveyor_idx)
+                return self.conveyor_ring.slots[slot][addr - conv_base] & WORD_MASK
         if addr == ADDR_PWR_CTRL:
             if not getattr(self, "enable_sleep", False):
                 return 0x0000
@@ -2967,6 +3052,19 @@ class MicroRISC4Sim:
                         self.sleeping = False
                     else:
                         self.sleeping = True
+            return
+        elif getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None and addr == ADDR_CONV_CTRL:
+            if val & CONV_CTRL_RESET:
+                self.conv_ready_q = False
+                self.conv_step_pulse = False
+                self.conveyor_ring.reset()
+            elif val & CONV_CTRL_READY:
+                self.conv_ready_q = True
+                self.conveyor_ring.try_advance()
+            return
+        elif getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None and addr >= (0x10000 - self.conveyor_words):
+            slot = self.conveyor_ring.slot_for(self.conveyor_idx)
+            self.conveyor_ring.slots[slot][addr - (0x10000 - self.conveyor_words)] = val & WORD_MASK
             return
         elif addr == ADDR_NOC_TX_DATA:
             self.noc_ni.send_data(val)
@@ -3483,6 +3581,8 @@ def main():
     parser.add_argument("--enable-vec", action="store_true", help="Enable SRAM-streaming VectorEngine DMA MMIO at 0x0040-0x0047 (sets CAP_VEC)")
     parser.add_argument("--enable-eth", action="store_true", help="Enable RGMII Ethernet MAC + MDIO MMIO at 0x0048-0x004F (sets CAP_ETH)")
     parser.add_argument("--enable-sleep", action="store_true", help="Enable hardware core sleep/wake MMIO (PWR_CTRL @ 0x001F, sets CPU_CAPS2.b0)")
+    parser.add_argument("--enable-conveyor", action="store_true", help="Enable zero-copy rotating Memory Conveyor @ 0x002C-0x002F (sets CPU_CAPS2.b1)")
+    parser.add_argument("--conveyor-words", type=lambda x: int(x, 0), default=DEFAULT_CONVEYOR_WORDS, help="Memory Conveyor window size in words (default: 1024)")
     parser.add_argument("--eth-speed", type=int, choices=(1000, 100), default=1000, help="Simulated RTL8211FD link speed in Mbps (default: 1000)")
     parser.add_argument("--eth-link-down", action="store_true", help="Simulate unplugged Ethernet cable (PHY link down)")
     parser.add_argument("--eth-no-dhcp", action="store_true", help="Disable virtual DHCP server on VirtualEthLan")
@@ -3521,6 +3621,8 @@ def main():
     sim.enable_bf16 = args.enable_bf16
     sim.enable_vec = args.enable_vec
     sim.enable_sleep = args.enable_sleep
+    sim.enable_conveyor = args.enable_conveyor
+    sim.conveyor_words = args.conveyor_words
     if args.enable_eth or args.eth_thinsrv_dir or args.eth_thinsrv_udp:
         udp_fwd = None
         if args.eth_thinsrv_udp:
@@ -3580,11 +3682,15 @@ def main():
             ws.enable_bf16 = args.enable_bf16
             ws.enable_vec = args.enable_vec
             ws.enable_sleep = args.enable_sleep
+            ws.enable_conveyor = args.enable_conveyor
+            ws.conveyor_words = args.conveyor_words
             ws.trap_base = args.trapbase & ADDR_MASK
             ws.load_binary(worker_bin, offset=0)
             ws.pc = 0x0100
             worker_sims.append(ws)
         connect_os_workers(sim, worker_sims, mesh_w=mesh_w, mesh_h=mesh_h)
+        if args.enable_conveyor and len(worker_sims) >= 2:
+            ConveyorRing(worker_sims, words=args.conveyor_words)
 
     if args.debug:
         sim.interactive_cli()

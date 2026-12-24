@@ -2,9 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.1a — Memory Conveyor Config, Capability & Simulator Parity
+## Current Step: 8.1b — Dirty D-Cache Flush & Wired-AND Global Barrier RTL
 - Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** saved for Track 8.5 (last) so `Particle` stays unblocked.
-- Goal: Add opt-in `CpuConfig.enableConveyor` (default `false`), `CpuConfig.conveyorWords` (default `1024`, pinned `0xFC00–0xFFFF`, never banked), `CPU_CAPS2.b1` (`0x0002`), `CONV_CTRL/STAT/BASE/EPOCH` (`0x002C–0x002F`), and `mr4sim.py --enable-conveyor`.
+- Goal: Add conveyor dirty-range flush+invalidate FSM to `DataCache`, `conv_ready` gating on `~vec_busy`, top-level wired-AND `all_conv_ready` -> `conv_step` rotating `slot_idx`, plus `lib/conveyor.a4` + `convdemo.prg`.
+- Completed: **8.1a** (`CPU_CAPS2.b1`, `CONV_*` @ `0x002C–0x002F`, `CpuConfig.enableConveyor`, `mr4sim.py` `ConveyorRing` 4-core parity PASS).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

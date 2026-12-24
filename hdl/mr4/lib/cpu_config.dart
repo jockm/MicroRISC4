@@ -25,6 +25,8 @@ class CpuConfig {
   final bool enableNoc;
   final bool enableSleep;
   final bool enableLowPower;
+  final bool enableConveyor;
+  final int conveyorWords;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -73,6 +75,8 @@ class CpuConfig {
     this.enableNoc = false,
     this.enableSleep = false,
     this.enableLowPower = false,
+    this.enableConveyor = false,
+    this.conveyorWords = MicroRISC4Constants.defaultConveyorWords,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
@@ -135,9 +139,15 @@ class CpuConfig {
       (enableVec ? MicroRISC4Constants.capVec : 0) |
       (enableEth ? MicroRISC4Constants.capEth : 0);
 
+  /// Derived Memory Conveyor logical base (always pinned at top of 64K space).
+  int get conveyorBase => MicroRISC4Constants.memDepth - conveyorWords;
+
   /// Read-only CPU_CAPS2 (0x001D): expansion capability word.
   int get cpuCaps2Word =>
-      (cpuCaps2 | (enableSleep ? MicroRISC4Constants.cap2Sleep : 0)) & 0xFFFF;
+      (cpuCaps2 |
+          (enableSleep ? MicroRISC4Constants.cap2Sleep : 0) |
+          (enableConveyor ? MicroRISC4Constants.cap2Conveyor : 0)) &
+      0xFFFF;
 
   /// Standalone core with standard peripherals.
   factory CpuConfig.standalone({bool enableMath = true}) => CpuConfig(

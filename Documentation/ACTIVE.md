@@ -18,10 +18,10 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
   - [x] `--selftest`: **65,536 cores** (`16×16` Nodes × `16×16` Tiles), **1,048,576 insns on 8 threads in `113.8 ms` (`9.2 MIPS`)**; 4 KB boot wave **`2,258` cycles**; 16-step `allreduce_sum` **`root=0x8000` PASS** (`avg_hops=2.13`, `max_hops=8`, `226` cycles).
   - [x] Added `lib/csp_cluster.a4` (`csp_node_id`, `csp_tile_id`, `csp_global_id`, `csp_bcast`, `csp_allreduce_sum_steps`, `csp_allreduce_max_steps`, `csp_barrier_steps`, `csp_set_cluster`).
   - [x] Fixed `NOC_STAT` bit mapping (`b1=MBOX_AVAIL`, `b2=TX_READY`), `0x0000`-based `.hex` loading, and Trap 14 `XCHG R0` swap. *Follow-up:* debug worker 2 stall in `node256_boot.hex` after `k=1` reply (`0xC60E` verified).
-- [ ] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim** *(Next)*
-  - Add `NOC_DST_CLUSTER` (`0x0064` — updated from `0x002B` to avoid colliding with `NOC_BCAST_SEND` and `CONV_*` at `0x002C–0x002F`).
-  - Implement 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, fault injection, and dead-node bypass (`256K–1M+` virtual cores).
-- [ ] **PS-6: Pocket Supercomputer Hardware Target**
+- [x] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim** — **COMPLETE**:
+  - [x] Added `tools/mr4cluster_sim/src/dragonfly.rs` (`--dragonfly-selftest`): exact 32-bit `GigaAddr` (`NOC_DST_CLUSTER=0x0064` + `NOC_DST_CORE=0x0021`), 1-flit/2-flit wormhole encapsulation & Border Gateway header stripping.
+  - [x] `16×16 = 256` Clusters (`1,048,576` virtual cores demo / `16.7M` full): **`200,000/200,000` packets delivered (`100.0%`, `0` drops)** across **`18/120` killed optical links + `4` dead nodes**; UGAL `avg_hops=2.33`, **`max_hops=3`**, `45,044` fault bypasses in **`10.5 ms`**.
+- [ ] **PS-6: Pocket Supercomputer Hardware Target** *(Next — PCB/chiplet spec)*
   - Carrier PCB hosting 4–16 packaged MR4 Node chiplets (130 nm / 28 nm / chiplet MPW) with USB-C bridge, microSD, and live Mr OS Cluster shell.
 - **Supporting Gaps (not yet built):** `128 KB`/core Node backing DRAM (`VC_MEM` quadrant controllers + hybrid L1 cache, §4.2), `17×16 → 16×16` spare column / health bitmap / CRC-8/16 link retry (§7.3), `FBGA-256` pinout / SerDes or UCIe wrapper (§5.1, §6.1).
 

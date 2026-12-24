@@ -14,6 +14,8 @@
 //   - Zero external crate dependencies (Rust `std` only, multi-threaded).
 // ==============================================================================
 
+mod dragonfly;
+
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -134,6 +136,7 @@ struct SimConfig {
     tile_hop_lat: u64,
     program_path: Option<String>,
     selftest: bool,
+    dragonfly_selftest: bool,
     quiet: bool,
 }
 
@@ -863,6 +866,7 @@ fn parse_args() -> SimConfig {
         tile_hop_lat: DEFAULT_TILE_HOP_LAT,
         program_path: None,
         selftest: false,
+        dragonfly_selftest: false,
         quiet: false,
     };
 
@@ -871,6 +875,7 @@ fn parse_args() -> SimConfig {
     while i < args.len() {
         match args[i].as_str() {
             "--selftest" => cfg.selftest = true,
+            "--dragonfly-selftest" => cfg.dragonfly_selftest = true,
             "--quiet" => cfg.quiet = true,
             "--cluster-dim" if i + 1 < args.len() => {
                 i += 1;
@@ -907,6 +912,7 @@ fn parse_args() -> SimConfig {
             "--help" | "-h" => {
                 println!("Usage: mr4cluster_sim [OPTIONS] [program.hex|program.bin]");
                 println!("  --selftest           Run 65,536-core boot wave + allreduce_sum + CPUID check");
+                println!("  --dragonfly-selftest Run Tier-3 Mega-Cluster Dragonfly + UGAL + fault bypass sim");
                 println!("  --cluster-dim N      NxN Nodes (default: 16 -> 256 nodes)");
                 println!("  --tile-dim N         NxN Tiles/Node (default: 16 -> 256 tiles)");
                 println!("  --mem-words N        Words/core RAM (default: 2048)");
@@ -930,7 +936,9 @@ fn parse_args() -> SimConfig {
 
 fn main() {
     let cfg = parse_args();
-    if cfg.selftest || cfg.program_path.is_none() {
+    if cfg.dragonfly_selftest {
+        dragonfly::run_dragonfly_selftest();
+    } else if cfg.selftest || cfg.program_path.is_none() {
         run_selftest(&cfg);
     } else if let Some(ref p) = cfg.program_path {
         run_binary(&cfg, p);

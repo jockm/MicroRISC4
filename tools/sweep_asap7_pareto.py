@@ -112,19 +112,36 @@ def profile_for_freq(freq_mhz: int) -> str:
 def parse_orfs_report(log_text: str) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]:
     wns_m = re.search(r"wns\s+(?:max\s+)?(-?\d+(?:\.\d+)?)", log_text, re.IGNORECASE)
     fmax_m = re.search(r"(\d+(?:\.\d+)?)\s*MHz", log_text)
-    tot_m = re.search(r"^Total\s+\S+\s+\S+\s+\S+\s+(\d+(?:\.\d+)?e[+-]?\d+|\d+(?:\.\d+)?)", log_text, re.MULTILINE)
-    clk_m = re.search(r"^Clock\s+\S+\s+\S+\s+\S+\s+(\d+(?:\.\d+)?e[+-]?\d+|\d+(?:\.\d+)?)", log_text, re.MULTILINE)
-    lkg_m = re.search(r"^Total\s+\S+\s+\S+\s+(\d+(?:\.\d+)?e[+-]?\d+|\d+(?:\.\d+)?)", log_text, re.MULTILINE)
+    # OpenROAD `report_power` columns: Group  Internal  Switching  Leakage  Total  (in Watts)
+    tot_row = re.search(
+        r"^Total\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)",
+        log_text,
+        re.MULTILINE,
+    )
+    clk_row = re.search(
+        r"^Clock\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)",
+        log_text,
+        re.MULTILINE,
+    )
 
-    def _to_mw(m: Optional[re.Match[str]]) -> Optional[float]:
-        return None if not m else float(m.group(1)) * 1000.0
+    def _to_mw(val: Optional[str]) -> Optional[float]:
+        if not val:
+            return None
+        try:
+            return float(val) * 1000.0
+        except ValueError:
+            return None
+
+    total_mw = _to_mw(tot_row.group(4)) if tot_row else None
+    leak_mw = _to_mw(tot_row.group(3)) if tot_row else None
+    clock_mw = _to_mw(clk_row.group(4)) if clk_row else None
 
     return (
         float(fmax_m.group(1)) if fmax_m else None,
         float(wns_m.group(1)) if wns_m else None,
-        _to_mw(tot_m),
-        _to_mw(clk_m),
-        _to_mw(lkg_m),
+        total_mw,
+        clock_mw,
+        leak_mw,
     )
 
 

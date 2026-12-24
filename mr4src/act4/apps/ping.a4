@@ -1,0 +1,88 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/ping.a4
+// Phase 8 Track 8.3b: Minimal Mr OS Network Ping / Reachability Utility
+// Usage: ping <host> <port>
+// ==============================================================================
+
+import "sys.a4";
+import "std_fmt.a4";
+import "net.a4";
+
+u16 _pg_args[24];
+u16 _pg_host[16];
+u16 _pg_con[48];
+OutBuf _pg_ob;
+
+void _pg_flush(void) {
+    u16 wlen = (_pg_ob.len + 1) >> 1;
+    u16 *ptr = _pg_ob.buf;
+    if (wlen == 0) {
+        return;
+    }
+    asm {
+        LOAD16  R1, __pg_flush_ptr
+        LD      R1, (R1)
+        LOAD16  R2, __pg_flush_wlen
+        LD      R2, (R2)
+        LD0     R3
+        LD      R0, 1
+        TRAP    R0, 0x10
+    }
+}
+
+void main(void) {
+    u16 i    = 0;
+    u16 j    = 0;
+    u16 ch   = 0;
+    u16 port = 0;
+    u16 sock = 0;
+    u16 rc   = 0;
+
+    out_init(&_pg_ob, _pg_con, 94);
+    sys_getargs(_pg_args, 24);
+    while (i < 30) {
+        ch = getbyte(_pg_args, i);
+        if (ch == 0 || ch == 32) {
+            break;
+        }
+        setbyte(_pg_host, j, ch);
+        i++;
+        j++;
+    }
+    setbyte(_pg_host, j, 0);
+    while (getbyte(_pg_args, i) == 32) {
+        i++;
+    }
+    while (true) {
+        ch = getbyte(_pg_args, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        port = (port * 10) + (ch - 48);
+        i++;
+    }
+    if (j == 0) {
+        out_puts(&_pg_ob, "Usage: ping <host> [port]\r\n");
+        _pg_flush();
+        sys_exit(1);
+    }
+    if (port == 0) {
+        port = 80;
+    }
+    rc = net_tcp_open(_pg_host, port, &sock);
+    if (rc == ERR_OK) {
+        net_close(sock);
+        out_puts(&_pg_ob, "PING_OK ");
+        out_puts(&_pg_ob, _pg_host);
+        out_puts(&_pg_ob, ":");
+        out_put_u16(&_pg_ob, port);
+        out_puts(&_pg_ob, "\r\n");
+        _pg_flush();
+        sys_exit(0);
+    }
+    out_puts(&_pg_ob, "PING_FAIL err=");
+    out_put_u16(&_pg_ob, net_last_error());
+    out_puts(&_pg_ob, "\r\n");
+    _pg_flush();
+    sys_exit(1);
+}

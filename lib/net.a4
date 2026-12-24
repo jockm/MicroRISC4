@@ -269,3 +269,53 @@ u16 net_read_wait(u16 sock, u16 *dst_buf, u16 max_bytes, u16 *out_nbytes, u16 ma
     }
     return ERR_EMPTY;
 }
+
+// Listen on local TCP `port` (SYS_NET_LISTEN 0x0E).
+u16 net_listen(u16 port, u16 *out_sock) {
+    _net_last_err = 0;
+    _sys_p1 = port;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0E
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK) {
+        _net_last_err = _sys_r2;
+        return _sys_r1;
+    }
+    _sys_w = out_sock;
+    _sys_w[0] = _sys_r2;
+    return ERR_OK;
+}
+
+// Non-blocking accept on listening socket (SYS_NET_ACCEPT 0x0F).
+u16 net_accept(u16 listen_sock, u16 *out_sock) {
+    _net_last_err = 0;
+    _sys_p1 = listen_sock;
+    asm {
+        LOAD16  R0, __sys_p1
+        LD      R1, (R0)
+        LD0     R2
+        LD0     R0
+        INC     R0
+        TRAP    R0, 0x0F
+        LOAD16  R0, __sys_r1
+        LD      (R0), R1
+        LOAD16  R0, __sys_r2
+        LD      (R0), R2
+    }
+    if (_sys_r1 != ERR_OK) {
+        _net_last_err = _sys_r2;
+        return _sys_r1;
+    }
+    _sys_w = out_sock;
+    _sys_w[0] = _sys_r2;
+    return ERR_OK;
+}

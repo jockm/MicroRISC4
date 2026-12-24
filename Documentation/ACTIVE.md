@@ -2,10 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.3 — Mr OS TCP/IP Utilities & Dedicated SDRAM-Backed Network Worker
+## Current Step: 8.4 — Port `chawk` (`Superchig/chawk`) to ACT4 / Mr OS
 - Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** saved for Track 8.5 (last).
-- Goal: Build **`ping`**, **`nc`**, **`httpget`**, **`fget`**, **`netstat`** `.PRG` utilities over `SYS_NET_*` + dedicated SDRAM-backed network worker running `os_tcp.a4` (`tcp_test.py` multi-segment >256 B + retransmit + RST/FIN).
-- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`BankMmu` `4 × 16K` windows, `CPU_CAPS2.b2`, `bank_mmu_test.dart` **2/2**, `mr4sim.py` parity **PASS**).
+- Goal: Faithfully port `Superchig/chawk` to `mr4src/act4/apps/awk.a4` (`awk.prg`) using fixed static arenas, explicit parser stack, `u16` arithmetic, pipe support, and `tools/test_awk.py`.
+- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`lib/net.a4` `net_listen`/`net_accept` + `ping`/`nc`/`httpget`/`fget`/`netstat` `.PRG` apps built cleanly).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

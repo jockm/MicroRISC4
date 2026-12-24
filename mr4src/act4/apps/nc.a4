@@ -1,0 +1,109 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/nc.a4
+// Phase 8 Track 8.3b: Minimal Mr OS Netcat (TCP Client / Listener)
+// Usage: nc <host> <port> [msg]  |  nc -l <port>
+// ==============================================================================
+
+import "sys.a4";
+import "std_fmt.a4";
+import "net.a4";
+
+u16 _nc_args[24];
+u16 _nc_host[16];
+u16 _nc_rx[128];
+u16 _nc_con[48];
+OutBuf _nc_ob;
+
+void _nc_flush(void) {
+    u16 wlen = (_nc_ob.len + 1) >> 1;
+    u16 *ptr = _nc_ob.buf;
+    if (wlen == 0) {
+        return;
+    }
+    asm {
+        LOAD16  R1, __nc_flush_ptr
+        LD      R1, (R1)
+        LOAD16  R2, __nc_flush_wlen
+        LD      R2, (R2)
+        LD0     R3
+        LD      R0, 1
+        TRAP    R0, 0x10
+    }
+}
+
+void main(void) {
+    u16 i      = 0;
+    u16 j      = 0;
+    u16 ch     = 0;
+    u16 port   = 0;
+    u16 sock   = 0;
+    u16 csock  = 0;
+    u16 nbytes = 0;
+    u16 rc     = 0;
+    u16 listen = 0;
+
+    out_init(&_nc_ob, _nc_con, 94);
+    sys_getargs(_nc_args, 24);
+    if (getbyte(_nc_args, 0) == 45 && getbyte(_nc_args, 1) == 108) {
+        listen = 1;
+        i = 2;
+    } else {
+        while (i < 30) {
+            ch = getbyte(_nc_args, i);
+            if (ch == 0 || ch == 32) {
+                break;
+            }
+            setbyte(_nc_host, j, ch);
+            i++;
+            j++;
+        }
+        setbyte(_nc_host, j, 0);
+    }
+    while (getbyte(_nc_args, i) == 32) {
+        i++;
+    }
+    while (true) {
+        ch = getbyte(_nc_args, i);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        port = (port * 10) + (ch - 48);
+        i++;
+    }
+    if (port == 0) {
+        out_puts(&_nc_ob, "Usage: nc <host> <port> | nc -l <port>\r\n");
+        _nc_flush();
+        sys_exit(1);
+    }
+    if (listen != 0) {
+        rc = net_listen(port, &sock);
+        if (rc != ERR_OK) {
+            out_puts(&_nc_ob, "NC_ERR:LISTEN err=");
+            out_put_u16(&_nc_ob, net_last_error());
+            out_puts(&_nc_ob, "\r\n");
+            _nc_flush();
+            sys_exit(1);
+        }
+        while (net_accept(sock, &csock) == ERR_EMPTY) {
+        }
+        net_close(csock);
+        net_close(sock);
+        sys_exit(0);
+    }
+    rc = net_tcp_open(_nc_host, port, &sock);
+    if (rc != ERR_OK) {
+        out_puts(&_nc_ob, "NC_ERR:OPEN err=");
+        out_put_u16(&_nc_ob, net_last_error());
+        out_puts(&_nc_ob, "\r\n");
+        _nc_flush();
+        sys_exit(1);
+    }
+    rc = net_read_wait(sock, _nc_rx, 250, &nbytes, 2000);
+    if (rc == ERR_OK && nbytes > 0) {
+        setbyte(_nc_rx, nbytes, 0);
+        out_puts(&_nc_ob, _nc_rx);
+        _nc_flush();
+    }
+    net_close(sock);
+    sys_exit(0);
+}

@@ -151,9 +151,22 @@ At **1.956 GHz** (511 ps period), the 8-stage `mr4_asic_fakeram` core is near th
 
 ## Where do we go from here? (Phase 8)
 
-#### Memory Conveyer
+### Memory Conveyer
 See (Road to Memory Conveyor)[road_to_memory_conveyor.md]
 
+### Bank Switching/Simple MMU
+Looking at the CL5, ULX3S, and Pano G2 we run out of LUTS before we run out of SDRAM/DDR. This raises the possibility of adding some kind of bank switching/crude memory mapper to the system, so every core could get an additional 64Kx16 bank of memory that could be mapped into regions of memory for additional regions of code/data.  
+
+### Port AWK to Act4/Mr OS
+If you can only have one scripting language, let it be awk.  Look at:
+
+- One True AWK https://github.com/onetrueawk/awk
+- WAK https://github.com/raygard/wak
+- Busybox AWK https://busybox.net/downloads/BusyBox.html
+- **chawk https://github.com/Superchig/chawk** our choice
+- mawk https://invisible-island.net/mawk/
+
+## Where do we go from here? (Phase X)
 
 At this point we have reached a point of completion where I want to start talking about it in public.  It needs hand some hand written things:
 

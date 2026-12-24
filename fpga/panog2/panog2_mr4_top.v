@@ -14,8 +14,8 @@
 
 module panog2_mr4_top #(
     parameter integer CLK_DIVCLK = 5,
-    parameter integer CLK_MULT   = 28,
-    parameter integer CLK_DIV    = 28
+    parameter integer CLK_MULT   = 24,
+    parameter integer CLK_DIV    = 25
 ) (
     input  wire       clk_125,
     input  wire       uart_rx,

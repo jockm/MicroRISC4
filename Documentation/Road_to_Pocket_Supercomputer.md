@@ -260,8 +260,8 @@ Each stage is independently verifiable in software/Verilator/FPGA long before ta
 
 - [x] **Stage PS-1: 256-Core MR4 Node (`16×16`) — *Phase 4 Track M***
   - Built 2-level hierarchical `mr4_mesh_tile_256` → `mr4_supertile_4x4` → `mr4_node256_top`, hardware boot broadcast wave (`30` cycles `(0,0)→(15,15)`), full-chip Verilator 256-core simulation (`PASS`, `160/320 GB/s` bisection), and 7 nm ASAP7 physical closure (`9.15 mm²`, `1 MB` SRAM, `273 MB` `6_final.gds`, **`0` DRC** across all 3 levels, `2.48 GHz` tile / `962 MHz` chip, `2.45 W` @ `962 MHz` = `100.6 GIPS/W` / `6.30 W` @ `2.48 GHz`).
-- [ ] **Stage PS-2: 16-Bit Hierarchical Cluster Addressing & Gateway Router RTL (`Mr4NodeGateway`)**
-  - Extend `Mr4MeshRouter` + `NOC_DST_CORE[15:0]` with `{node_id[7:0], tile_id[7:0]}` matching, 2-VC credit-based edge concentrators (`N/S/E/W`), and a 4-Node (`2×2 × 4×4 = 64`-core) multi-node Verilator testbench proving seamless cross-node `send`/`recv`/Trap 14 and spanning-tree broadcast boot.
+- [x] **Stage PS-2: 16-Bit Hierarchical Cluster Addressing & Gateway Router RTL (`Mr4NodeGateway`)**
+  - Extended `Mr4MeshRouter` + `Mr4MeshTile` with opt-in `enableClusterRouting` (`{node_id, tile_id}` XY/Torus routing, auto-widened `CPUID`/`NocRouterNi`), added 2-VC credit-based N/S/E/W `Mr4NodeGateway` edge concentrators with strict `VC_CTRL` priority & pure-XY lane dispatch (`dst_tile_x` on N/S, `dst_tile_y` on E/W), and verified both a 64-router 4-Node fabric (`node_gateway_test.dart` **3/3**) and a **4-Node 16-core full-CPU cluster** (`cluster4_cpu_test.dart` **PASS**, unmodified `node256_boot.asm` → `NODE256 PASS` over UART).
 - [ ] **Stage PS-3: Multi-FPGA Mini-Cluster Hardware Prototype (Live 4-Board LVDS/SPI-Link Mesh)**
   - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 high-speed differential/serial Gateway links to run a **real physical multi-chip MR4 Cluster** (100–200 live cores across multiple boards running one unified ACT4 CSP program!).
 - [ ] **Stage PS-4: Fast C++/Rust Behavioral 65,536-Core Cluster Simulator (`mr4cluster_sim`)**

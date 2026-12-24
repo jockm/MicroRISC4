@@ -29,7 +29,12 @@ class Mr4MeshTile extends Module {
   late final CpuCore cpu;
   final int meshCols;
   final int meshRows;
+  final int clusterCols;
+  final int clusterRows;
+  final bool enableClusterRouting;
   final int numCores;
+  final int localIdWidth;
+  final int nodeIdWidth;
   final int coreIdWidth;
   final int nocFifoDepth;
   final int uartDivisor;
@@ -43,6 +48,11 @@ class Mr4MeshTile extends Module {
     required Logic rstN,
     required Logic tileId,
     required Logic uartRxd,
+    // Optional Stage PS-2 hierarchical cluster addressing: id = {node_id, tile_id}
+    Logic? nodeId,
+    this.enableClusterRouting = false,
+    this.clusterCols = 16,
+    this.clusterRows = 16,
     // North
     required Logic nInValid,
     required Logic nInType,
@@ -86,12 +96,27 @@ class Mr4MeshTile extends Module {
     CpuConfig? config,
     int? uartDivisor,
     super.name = 'mr4_mesh_tile',
-  })  : numCores = meshCols * meshRows,
-        coreIdWidth = Mr4MeshRouter.coordWidth(meshCols) +
+  })  : numCores = (meshCols * meshRows) *
+            (enableClusterRouting ? (clusterCols * clusterRows) : 1),
+        localIdWidth = Mr4MeshRouter.coordWidth(meshCols) +
             Mr4MeshRouter.coordWidth(meshRows),
+        nodeIdWidth = enableClusterRouting
+            ? (Mr4MeshRouter.coordWidth(clusterCols) +
+                Mr4MeshRouter.coordWidth(clusterRows))
+            : 0,
+        coreIdWidth = (Mr4MeshRouter.coordWidth(meshCols) +
+                Mr4MeshRouter.coordWidth(meshRows)) +
+            (enableClusterRouting
+                ? (Mr4MeshRouter.coordWidth(clusterCols) +
+                    Mr4MeshRouter.coordWidth(clusterRows))
+                : 0),
         uartDivisor = uartDivisor ??
             AsicTop.defaultUartDivisor(
                 (config ?? const CpuConfig(clkFreqMhz: 100)).clkFreqMhz) {
+    if (enableClusterRouting) {
+      assert(nodeId != null,
+          'nodeId is required when enableClusterRouting is true');
+    }
     const dw = MicroRISC4Constants.dataWidth;
     final baseCfg = config ??
         const CpuConfig(
@@ -117,7 +142,13 @@ class Mr4MeshTile extends Module {
 
     clk = addInput('clk', clk);
     rstN = addInput('rst_n', rstN);
-    tileId = addInput('tile_id', tileId, width: coreIdWidth);
+    tileId = addInput('tile_id', tileId, width: localIdWidth);
+    final Logic? myNodeIdIn = enableClusterRouting
+        ? addInput('node_id', nodeId!, width: nodeIdWidth)
+        : null;
+    final Logic fullCoreId = enableClusterRouting
+        ? [myNodeIdIn!, tileId].concat()
+        : tileId;
     uartRxd = addInput('uart_rxd', uartRxd);
 
     // Perimeter N/S/E/W inputs
@@ -267,7 +298,7 @@ class Mr4MeshTile extends Module {
       extTrapNum: Const(14, width: 4),
       nocRdata: nocRdataBus,
       wakeNocRx: nocRxNotEmpty,
-      coreIdIn: tileId,
+      coreIdIn: fullCoreId,
       config: effectiveConfig,
       name: 'cpu_core',
     );
@@ -304,9 +335,9 @@ class Mr4MeshTile extends Module {
     if (enableBootWave) {
       final xWidth = Mr4MeshRouter.coordWidth(meshCols);
       final yWidth = Mr4MeshRouter.coordWidth(meshRows);
-      bwIsRoot = tileId.eq(Const(0, width: coreIdWidth));
+      bwIsRoot = fullCoreId.eq(Const(0, width: coreIdWidth));
       bwIsTopRow =
-          tileId.slice(coreIdWidth - 1, xWidth).eq(Const(0, width: yWidth));
+          tileId.slice(localIdWidth - 1, xWidth).eq(Const(0, width: yWidth));
       bwRegValidQ = Logic(name: 'bw_reg_valid_q');
       bwRegDataQ = Logic(name: 'bw_reg_data_q', width: dw);
       Sequential(clk, reset: sysReset, resetValues: {
@@ -380,6 +411,10 @@ class Mr4MeshTile extends Module {
       clk: clk,
       reset: sysReset,
       tileId: tileId,
+      nodeId: myNodeIdIn,
+      enableClusterRouting: enableClusterRouting,
+      clusterCols: clusterCols,
+      clusterRows: clusterRows,
       nInValid: nInValid,
       nInType: nInType,
       nInSrc: nInSrc,

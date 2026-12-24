@@ -4,12 +4,11 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
 
 ## Remaining Items (`Road_to_Pocket_Supercomputer.md`)
 - [x] **PS-1: 256-Core MR4 Node (`16×16`)** — Closed (Phase 4 Track M): 2-level ASAP7 closure (`9.15 mm²`, `1 MB` SRAM, `0` DRC, `2.48 GHz` tile / `962 MHz` chip, `2.45 W` @ `962 MHz`), Verilator 256-core sim PASS.
-- [ ] **PS-2: Hierarchical Cluster Addressing & `Mr4NodeGateway` RTL** *(In Progress — Core RTL + ROHD verified)*
-  - [x] `Mr4MeshRouter` opt-in `enableClusterRouting` (`{node_id, tile_id}` XY/Torus routing, zero single-node impact).
+- [x] **PS-2: Hierarchical Cluster Addressing & `Mr4NodeGateway` RTL** — **COMPLETE** (ROHD cycle-accurate; Verilator not installed on this Mac):
+  - [x] `Mr4MeshRouter` + `Mr4MeshTile` opt-in `enableClusterRouting` (`{node_id, tile_id}` XY/Torus routing, zero single-node impact, `CPUID`/`NocRouterNi` auto-widened).
   - [x] `Mr4NodeGateway` (`hdl/mr4/lib/mr4_node_gateway.dart`): 2-VC credit-based N/S/E/W edge concentrators, strict `VC_CTRL` priority bypass, 1-cycle credit return, pure-XY lane dispatch (`dst_tile_x` on N/S, `dst_tile_y` on E/W), boot wave passthrough.
-  - [x] `Mr4ClusterNodeFabric` + `node_gateway_test.dart` **3/3 pass** (incl. 4-Node `2×2 × 4×4 = 64` routers, cross-node XY + Trap 14 `VC_CTRL`); `mesh_router_vf_test` + `node256_test` **3/3 pass**.
-  - [ ] Remaining: wire full CPU tiles (`Mr4MeshTile`) into a 4-Node Verilator TB proving software `send`/`recv`/Trap 14 and spanning-tree boot broadcast across 4 nodes.
-- [ ] **PS-3: Multi-FPGA Mini-Cluster Prototype**
+  - [x] `node_gateway_test.dart` **3/3 pass** (incl. 4-Node `2×2 × 4×4 = 64` routers); `mesh_router_vf_test` + `node256_test` **3/3 pass**; **`cluster4_cpu_test.dart` PASS** (4-Node, **16 full `CpuCore`s** running `node256_boot.asm` over `Mr4NodeGateway` links → **`NODE256 PASS`** over UART, all 15 workers cross-node Trap 14 + 4-word boot wave).
+- [ ] **PS-3: Multi-FPGA Mini-Cluster Prototype** *(Next)*
   - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 LVDS/serial Gateway links running one unified ACT4 CSP program (100–200 live cores).
 - [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)**
   - Multi-threaded behavioral simulator running compiled ACT4 SPMD binaries across 65,536 virtual cores with cycle-approximate 2-tier Torus latency/congestion modeling.

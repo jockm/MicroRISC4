@@ -8,9 +8,12 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
   - [x] `Mr4MeshRouter` + `Mr4MeshTile` opt-in `enableClusterRouting` (`{node_id, tile_id}` XY/Torus routing, zero single-node impact, `CPUID`/`NocRouterNi` auto-widened).
   - [x] `Mr4NodeGateway` (`hdl/mr4/lib/mr4_node_gateway.dart`): 2-VC credit-based N/S/E/W edge concentrators, strict `VC_CTRL` priority bypass, 1-cycle credit return, pure-XY lane dispatch (`dst_tile_x` on N/S, `dst_tile_y` on E/W), boot wave passthrough.
   - [x] `node_gateway_test.dart` **3/3 pass** (incl. 4-Node `2×2 × 4×4 = 64` routers); `mesh_router_vf_test` + `node256_test` **3/3 pass**; **`cluster4_cpu_test.dart` PASS** (4-Node, **16 full `CpuCore`s** running `node256_boot.asm` over `Mr4NodeGateway` links → **`NODE256 PASS`** over UART, all 15 workers cross-node Trap 14 + 4-word boot wave).
-- [ ] **PS-3: Multi-FPGA Mini-Cluster Prototype** *(Next)*
-  - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 LVDS/serial Gateway links running one unified ACT4 CSP program (100–200 live cores).
-- [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)**
+- [x] **PS-3: Multi-FPGA Mini-Cluster Prototype** — **RTL & Guide Built (Awaiting Hardware)**:
+  - [x] `Mr4SerialGatewayLink` (`hdl/mr4/lib/mr4_serial_gateway_link.dart`): 6-wire (3 TX + 3 RX + GND) 64-bit framed link, CRC-8/ATM (`0x07`), pending per-VC credit accumulators, configurable `bitDiv`, `crc_err_count`.
+  - [x] `serial_gateway_link_test.dart` **3/3 pass** (piggybacked credits, CRC-8 1-bit error drop, full-duplex 2-board `Mr4NodeGateway ↔ Mr4SerialGatewayLink`).
+  - [x] Build & test guide: `Documentation/PS3_Multi_FPGA_Cluster_Guide.md`.
+  - [ ] Pending physical multi-board hardware bring-up (ULX3S-85F / multiple Colorlight 5A-75B).
+- [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)** *(Next)*
   - Multi-threaded behavioral simulator running compiled ACT4 SPMD binaries across 65,536 virtual cores with cycle-approximate 2-tier Torus latency/congestion modeling.
   - Add `lib/csp_cluster.a4` (`csp_node_id`, `csp_tile_id`, `csp_barrier`, `csp_bcast`, `csp_allreduce_sum`, `csp_allreduce_max`).
 - [ ] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim**

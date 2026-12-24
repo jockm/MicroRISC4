@@ -2,12 +2,11 @@
 
 Roadmap: `Documentation/road_to_phase7.md` (Phase 7 log at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Status: Phase 7 Code-Complete! (Pending Optional Remote/Docker Runs)
-- **Completed:** `7.1`, `7.2a/7.2b/7.2c`, `7.3` (`test_tcp.py` **3/3**, `make test-eth` **7/7**), `7.4` (live Pano G2 rev C + 16/32/48c builds + 100 Mbps MII Ethernet MAC `PANO_ENABLE_ETH=1`), `7.5`, `7.6`.
-- **Optional remote runs:**
-  - Pano G2 32c + MII Ethernet: `make pano-build PANO_CORES=32 PANO_CLOCK_MHZ=60 PANO_ENABLE_ETH=1`
-  - Docker ASAP7 Pareto sweep: `python3 tools/sweep_asap7_pareto.py --level tile --vts rvt,lvt --freqs-mhz 500,1000,2000 --execute`
-  - Docker L2 H-tree/PSM: `L2_HTREE_BUDGET=1 make asap7-node256-flow` / `PDN_PROFILE=psm_lite make asap7-node256-flow ORFS_TARGET=6_report`
+## Status: Track 7.4 Complete — Remaining Phase 7 Exit Runs (Docker)
+- **Completed:** `7.1`, `7.2a/7.2b/7.2c`, `7.3` (`test_tcp.py` **3/3**, `make test-eth` **7/7**), **`7.4`** (live Pano G2 rev C + 16/32/48c builds + **32c + 100 Mbps MII Ethernet** @ **`60 MHz`**, `0` timing score, **`789.00 mW`**), `7.5`, `7.6` configs.
+- **Remaining Docker runs (require `docker desktop start`):**
+  - Track 7.2a ASAP7 Pareto sweep: `python3 tools/sweep_asap7_pareto.py --level tile --vts rvt,lvt --freqs-mhz 500,1000,2000 --execute`
+  - Track 7.6 L2 H-tree/PSM: `L2_HTREE_BUDGET=1 make asap7-node256-flow` / `PDN_PROFILE=psm_lite make asap7-node256-flow ORFS_TARGET=6_report`
 
 ## Completed in Phase 7
 - **7.1 Core Sleep & Wake (`f57dc36`, `77db85d`):** `CpuConfig.enableSleep`, `CPU_CAPS2.b0`, `PWR_CTRL` (`0x001F`), `ClockGate`, accelerator gating, `mr4sim.py --enable-sleep`, `worker_stub.asm`; **116/116** ROHD, **9/9** `test_act4c.py`, **25/25** `test_os.py`.

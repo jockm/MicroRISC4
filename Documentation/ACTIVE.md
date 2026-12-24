@@ -21,8 +21,10 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
 - [x] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim** — **COMPLETE**:
   - [x] Added `tools/mr4cluster_sim/src/dragonfly.rs` (`--dragonfly-selftest`): exact 32-bit `GigaAddr` (`NOC_DST_CLUSTER=0x0064` + `NOC_DST_CORE=0x0021`), 1-flit/2-flit wormhole encapsulation & Border Gateway header stripping.
   - [x] `16×16 = 256` Clusters (`1,048,576` virtual cores demo / `16.7M` full): **`200,000/200,000` packets delivered (`100.0%`, `0` drops)** across **`18/120` killed optical links + `4` dead nodes**; UGAL `avg_hops=2.33`, **`max_hops=3`**, `45,044` fault bypasses in **`10.5 ms`**.
-- [ ] **PS-6: Pocket Supercomputer Hardware Target** *(Next — PCB/chiplet spec)*
-  - Carrier PCB hosting 4–16 packaged MR4 Node chiplets (130 nm / 28 nm / chiplet MPW) with USB-C bridge, microSD, and live Mr OS Cluster shell.
+- [x] **PS-6: Pocket Supercomputer Hardware Target** — **v1 Spec COMPLETE** (`Documentation/PS6_Carrier_PCB_Spec.md`):
+  - [x] Open-source **130 nm `IHP SG13G2` MPW** (~64-core `8×8` die) · **`2×2` = 4 Nodes (256 real-silicon cores)** on `~100×100 mm` 4-layer PCB.
+  - [x] `Mr4SerialGatewayLink` (6 LVCMOS pins/edge, CRC-8/ATM) · `4 KB`/tile SRAM + optional Octal HyperRAM (`13` pins, DNP-safe) · USB-C + microSD + QSPI + JTAG daisy-chain · `28 nm / 7 nm FBGA-256` upgrade path.
+  - [ ] Pending future MPW shuttle submission & KiCad layout when package footprint is assigned.
 - **Supporting Gaps (not yet built):** `128 KB`/core Node backing DRAM (`VC_MEM` quadrant controllers + hybrid L1 cache, §4.2), `17×16 → 16×16` spare column / health bitmap / CRC-8/16 link retry (§7.3), `FBGA-256` pinout / SerDes or UCIe wrapper (§5.1, §6.1).
 
 ## Phase 8 Closed Summary (Tracks 8.1–8.7)

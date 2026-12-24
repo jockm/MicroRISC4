@@ -140,11 +140,53 @@ module panog2_mr4_top #(
     assign led_green = rst_n & hb_cnt[24];
     assign led_blue  = (act_cnt != 21'd0);
 
-    // Unused MII TX/RX placeholder tie-offs until MicroRISC4 MII adapter is wired
-    assign eth_mdc  = 1'b0;
+`ifdef PANO_ENABLE_ETH
+    wire [15:0] eth_bus_addr;
+    wire [15:0] eth_bus_wdata;
+    wire        eth_bus_we;
+    wire        eth_bus_en;
+    wire [15:0] eth_rdata;
+
+    panog2_mii_mac u_eth (
+        .clk(clk_sys),
+        .rst_n(rst_n),
+        .bus_addr(eth_bus_addr),
+        .bus_wdata(eth_bus_wdata),
+        .bus_we(eth_bus_we),
+        .bus_en(eth_bus_en),
+        .rdata(eth_rdata),
+        .eth_tx_clk(eth_tx_clk),
+        .eth_rx_clk(eth_rx_clk),
+        .eth_tx_en(eth_tx_en),
+        .eth_tx_er(eth_tx_er),
+        .eth_txd(eth_txd),
+        .eth_rx_dv(eth_rx_dv),
+        .eth_rx_er(eth_rx_er),
+        .eth_rxd(eth_rxd),
+        .eth_mdc(eth_mdc),
+        .eth_mdio(eth_mdio)
+    );
+
+    Mr4PanoG2Core u_mr4 (
+        .clk(clk_sys),
+        .rst_n(rst_n),
+        .uart_rxd(uart_rx),
+        .uart_txd(uart_tx),
+        .spi_cs_n(spi_cs_n),
+        .spi_sck(spi_sck),
+        .spi_mosi(spi_mosi),
+        .spi_miso(spi_miso),
+        .eth_rdata(eth_rdata),
+        .eth_bus_addr(eth_bus_addr),
+        .eth_bus_wdata(eth_bus_wdata),
+        .eth_bus_we(eth_bus_we),
+        .eth_bus_en(eth_bus_en)
+    );
+`else
+    assign eth_mdc   = 1'b0;
     assign eth_tx_en = 1'b0;
-    assign eth_txd  = 4'b0000;
-    assign eth_mdio = 1'bz;
+    assign eth_txd   = 4'b0000;
+    assign eth_mdio  = 1'bz;
 
     // MicroRISC4 multi-core cluster core (generated via `sv2v` from ROHD)
     Mr4PanoG2Core u_mr4 (
@@ -157,4 +199,5 @@ module panog2_mr4_top #(
         .spi_mosi(spi_mosi),
         .spi_miso(spi_miso)
     );
+`endif
 endmodule

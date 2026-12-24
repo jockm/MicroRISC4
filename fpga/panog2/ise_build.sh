@@ -55,6 +55,9 @@ EOF
 if [ -n "$PANO_GENERICS" ]; then
     echo "-generics {$PANO_GENERICS}" >> "$top.xst"
 fi
+if [ -n "$PANO_DEFINES" ]; then
+    echo "-define {$PANO_DEFINES}" >> "$top.xst"
+fi
 
 echo "==> XST (log: $top.syr)"
 xst -intstyle silent -ifn "$top.xst" -ofn "$top.syr"

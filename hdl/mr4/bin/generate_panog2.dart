@@ -43,6 +43,15 @@ class Mr4PanoG2Core extends Module {
     final spiCsN = addOutput('spi_cs_n');
     final spiSck = addOutput('spi_sck');
     final spiMosI = addOutput('spi_mosi');
+    final Logic? ethRdataIn = config.enableEth
+        ? addInput('eth_rdata', Logic(name: 'eth_rdata_dflt', width: 16), width: 16)
+        : null;
+    final Logic? ethBusAddr =
+        config.enableEth ? addOutput('eth_bus_addr', width: 16) : null;
+    final Logic? ethBusWdata =
+        config.enableEth ? addOutput('eth_bus_wdata', width: 16) : null;
+    final Logic? ethBusWe = config.enableEth ? addOutput('eth_bus_we') : null;
+    final Logic? ethBusEn = config.enableEth ? addOutput('eth_bus_en') : null;
 
     final useNoc = numCores >= 2;
     final coreCount = useNoc ? numCores : 1;
@@ -78,6 +87,7 @@ class Mr4PanoG2Core extends Module {
       enableSleep: config.enableSleep,
       enableLowPower: config.enableLowPower,
       enableSpi: config.enableSpi,
+      enableEth: config.enableEth,
       enableNoc: useNoc,
       nocChannels: 1,
       nocFifoDepth: nocFifoDepth,
@@ -97,6 +107,7 @@ class Mr4PanoG2Core extends Module {
         extTrapReq: useNoc ? coreExtTrapReq[0] : null,
         extTrapNum: useNoc ? mboxTrapVecConst : null,
         nocRdata: useNoc ? nocRdataPerCore[0] : null,
+        ethRdata: ethRdataIn,
         spiMiso: spiMiso,
         config: core0Cfg,
         initHexFile: initHexFile,
@@ -240,6 +251,12 @@ class Mr4PanoG2Core extends Module {
     ]);
 
     uartTxd <= tx.serial;
+    if (config.enableEth) {
+      ethBusAddr! <= cores[0].output('port_b_addr_out');
+      ethBusWdata! <= cores[0].output('port_b_wdata_out');
+      ethBusWe! <= cores[0].output('port_b_we_out');
+      ethBusEn! <= cores[0].output('port_b_en_out');
+    }
     if (config.enableSpi) {
       spiCsN <= cores[0].output('spi_cs_n');
       spiSck <= cores[0].output('spi_sck');
@@ -264,6 +281,7 @@ void main(List<String> args) async {
   var enableSleep = false;
   var enableLowPower = false;
   var enableSpi = false;
+  var enableEth = false;
   String? hexPath;
   String? workerHexPath;
 
@@ -294,6 +312,8 @@ void main(List<String> args) async {
       enableLowPower = true;
     } else if (args[i] == '--enable-spi') {
       enableSpi = true;
+    } else if (args[i] == '--enable-eth') {
+      enableEth = true;
     }
   }
 
@@ -308,6 +328,7 @@ void main(List<String> args) async {
     enableSleep: enableSleep,
     enableLowPower: enableLowPower,
     enableSpi: enableSpi,
+    enableEth: enableEth,
     memoryTarget: MemoryTarget.fpgaEcp5,
     memReadLatency: 2,
     clkFreqMhz: clkFreqMhz,

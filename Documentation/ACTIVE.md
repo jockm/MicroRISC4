@@ -2,10 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.5 — Pano Logic G2 rev C Final Check (Last)
-- Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** saved for Track 8.5 (last).
-- Goal: Investigate `panog2_mii_mac.v` +14.5K LUT delta on 32c+Eth, verify live 32c/48c + Ethernet, TCP/IP utils, and `awk.prg`.
-- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`f48e125`), **8.4** (`mr4src/act4/apps/awk.a4` → `build/os/awk.prg`, `tools/test_awk.py` **10/10** pass).
+## Current Step: 8.6 — Resident `act4c.a4` Parity
+- Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** verified at **32c + MII Eth @ 60 MHz** (`CAPS=0x25C7`).
+- Goal: Bring `mr4src/act4/apps/act4c.a4` to parity with `tools/act4c.py` (`fp8`/`fp8x2`/`bf16`, `_f16_min` fix, `-O1` `R0` BSS-delta pass).
+- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`f48e125`), **8.4** (`f3d4208`, `test_awk.py` **10/10**), **8.5** (`dc78f0c`, live rev C `35,089` LUTs / `134` BRAM16 / `85.53 MHz` / `CAPS=0x25C7`).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

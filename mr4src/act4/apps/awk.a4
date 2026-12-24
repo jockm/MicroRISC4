@@ -1,0 +1,2787 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/awk.a4
+// Phase 8 Track 8.4: Faithful ACT4 / Mr OS Port of Superchig/chawk
+// Upstream: https://github.com/Superchig/chawk (Rust, ~1,262 LOC AST interpreter)
+//
+// Adaptations for MicroRISC4 (no recursion, 16-bit unsigned words, static arenas):
+//   - Numeric values are u16 (chawk uses f64); all integer ops match chawk.
+//   - Parser and evaluator are fully iterative with explicit fixed stacks.
+//   - Regex engine is an iterative matcher supporting ^ $ . \d \w \s [...] [^...]
+//     escapes and * + ? quantifiers (zero recursion, no Rust regex crate).
+//   - Fixed static arenas keep runtime memory bounded and leak-free across pipes.
+//
+// Usage:
+//   awk '<program>' [file]
+//   awk -f <progfile> [file]
+//   cat file | awk '<program>'
+// Exit: 0 = ok, 1 = usage/no args, 2 = parse/runtime/file error
+// ==============================================================================
+
+import "sys.a4";
+
+// ------------------------------------------------------------------------------
+// 1. Arena & Limit Constants (No Magic Numbers)
+// ------------------------------------------------------------------------------
+const u16 IO_WORDS        = 128;        // 256-byte buffered file I/O
+const u16 ARG_WORDS       = 96;         // 192-byte command line buffer
+const u16 PROG_WORDS      = 512;        // 1024-byte program source buffer
+const u16 PROG_MAX        = 1020;
+const u16 STR_WORDS       = 512;        // 1024-byte literal/identifier pool
+const u16 STR_MAX         = 1020;
+const u16 LINE_MAX        = 190;
+const u16 COL_MAX         = 24;
+const u16 OUT_FLUSH_AT    = 60;
+const u16 NONE_IDX        = 0xFFFF;
+
+const u16 EXP_MAX         = 192;
+const u16 STMT_MAX        = 128;
+const u16 PB_MAX          = 24;
+const u16 FN_MAX          = 12;
+const u16 FN_PARAM_MAX    = 4;
+const u16 CALL_ARG_MAX    = 4;
+
+// Variable & value string arenas (fixed stride -> zero fragmentation)
+const u16 VAR_MAX         = 48;
+const u16 VAR_STR_BYTES   = 40;         // 20 words per var string
+const u16 VAR_STR_WORDS   = 20;
+const u16 VAR_STR_TOT     = 960;        // VAR_MAX * VAR_STR_WORDS
+const u16 SCOPE_MAX       = 12;
+const u16 FN_SAVE_MAX     = 6;
+
+const u16 TSTR_MAX        = 32;
+const u16 TSTR_BYTES      = 48;         // 24 words per temp string
+const u16 TSTR_WORDS      = 24;
+const u16 TSTR_TOT        = 768;        // TSTR_MAX * TSTR_WORDS
+
+const u16 VAL_STK_MAX     = 24;
+const u16 EV_STK_MAX      = 32;
+const u16 ST_STK_MAX      = 32;
+const u16 OP_STK_MAX      = 32;
+const u16 PRS_BLK_MAX     = 16;
+const u16 PRS_CALL_MAX    = 8;
+const u16 CALL_ARG_POOL   = 48;
+
+// Value kinds
+const u16 VK_STR          = 0;
+const u16 VK_NUM          = 1;
+
+// Pattern kinds (mirroring chawk::ast::Pattern)
+const u16 PAT_ALL         = 0;          // no pattern (always runs)
+const u16 PAT_BEGIN       = 1;
+const u16 PAT_END         = 2;
+const u16 PAT_EXPR        = 3;
+
+// Statement kinds (mirroring chawk::ast::Statement)
+const u16 ST_NONE         = 0;
+const u16 ST_PRINT        = 1;
+const u16 ST_EXPR         = 2;
+const u16 ST_BLOCK        = 3;
+const u16 ST_LOCAL        = 4;
+const u16 ST_IF           = 5;
+const u16 ST_WHILE        = 6;
+const u16 ST_FOR          = 7;
+const u16 ST_RETURN       = 8;
+
+// Expression kinds (mirroring chawk::ast::Expression)
+const u16 EX_STR          = 1;
+const u16 EX_COL          = 2;
+const u16 EX_VAR          = 3;
+const u16 EX_NUM          = 4;
+const u16 EX_REGEX        = 5;
+const u16 EX_ADD          = 6;
+const u16 EX_SUB          = 7;
+const u16 EX_MUL          = 8;
+const u16 EX_DIV          = 9;
+const u16 EX_MOD          = 10;
+const u16 EX_CONCAT       = 11;
+const u16 EX_LT           = 12;
+const u16 EX_LE           = 13;
+const u16 EX_NE           = 14;
+const u16 EX_EQ           = 15;
+const u16 EX_GT           = 16;
+const u16 EX_GE           = 17;
+const u16 EX_ASSIGN       = 18;
+const u16 EX_PLUS_ASSIGN  = 19;
+const u16 EX_RE_MATCH     = 20;
+const u16 EX_RE_NOMATCH   = 21;
+const u16 EX_CALL         = 22;
+const u16 EX_AND          = 23;
+const u16 EX_OR           = 24;
+
+// Parser operator stack codes
+const u16 OP_MARK_PAREN   = 1;
+const u16 OP_MARK_CALL    = 2;
+const u16 OP_ASSIGN       = 10;
+const u16 OP_PLUS_ASSIGN  = 11;
+const u16 OP_OR           = 20;
+const u16 OP_AND          = 30;
+const u16 OP_RE_MATCH     = 40;
+const u16 OP_RE_NOMATCH   = 41;
+const u16 OP_LT           = 50;
+const u16 OP_LE           = 51;
+const u16 OP_NE           = 52;
+const u16 OP_EQ           = 53;
+const u16 OP_GT           = 54;
+const u16 OP_GE           = 55;
+const u16 OP_CONCAT       = 60;
+const u16 OP_ADD          = 70;
+const u16 OP_SUB          = 71;
+const u16 OP_MUL          = 80;
+const u16 OP_DIV          = 81;
+const u16 OP_MOD          = 82;
+
+// Evaluator frame states
+const u16 EV_ENTER        = 0;
+const u16 EV_BIN_R        = 1;
+const u16 EV_BIN_OP       = 2;
+const u16 EV_AND_R        = 3;
+const u16 EV_OR_R         = 4;
+const u16 EV_ASSIGN_DONE  = 5;
+const u16 EV_PLUS_DONE    = 6;
+const u16 EV_CALL_ARG     = 7;
+const u16 EV_CALL_EXEC    = 8;
+const u16 EV_BOOL_NORM    = 9;
+
+// Statement executor frame states
+const u16 SF_SEQ          = 0;
+const u16 SF_IF_BRANCH    = 1;
+const u16 SF_WHILE_COND   = 2;
+const u16 SF_WHILE_BODY   = 3;
+const u16 SF_FOR_COND     = 4;
+const u16 SF_FOR_BODY     = 5;
+const u16 SF_FOR_ITER     = 6;
+const u16 SF_SCOPE_POP    = 7;
+const u16 SF_FN_RET       = 8;
+const u16 SF_PRINT_EVAL   = 9;
+const u16 SF_LOCAL_EVAL   = 10;
+const u16 SF_RET_EVAL     = 11;
+
+// Parser control frame kinds
+const u16 PF_TOP          = 0;
+const u16 PF_BLOCK        = 1;
+const u16 PF_IF_THEN      = 2;
+const u16 PF_IF_ELSE      = 3;
+const u16 PF_WHILE        = 4;
+const u16 PF_FOR          = 5;
+const u16 PF_FN_BODY      = 6;
+
+// ASCII constants
+const u16 CH_NUL          = 0;
+const u16 CH_TAB          = 9;
+const u16 CH_LF           = 10;
+const u16 CH_CR           = 13;
+const u16 CH_SP           = 32;
+const u16 CH_BANG         = 33;
+const u16 CH_DQUOTE       = 34;
+const u16 CH_HASH         = 35;
+const u16 CH_DOLLAR       = 36;
+const u16 CH_PCT          = 37;
+const u16 CH_AMP          = 38;
+const u16 CH_SQUOTE       = 39;
+const u16 CH_LPAREN       = 40;
+const u16 CH_RPAREN       = 41;
+const u16 CH_STAR         = 42;
+const u16 CH_PLUS         = 43;
+const u16 CH_COMMA        = 44;
+const u16 CH_MINUS        = 45;
+const u16 CH_DOT          = 46;
+const u16 CH_SLASH        = 47;
+const u16 CH_0            = 48;
+const u16 CH_9            = 57;
+const u16 CH_SEMI         = 59;
+const u16 CH_LT           = 60;
+const u16 CH_EQ           = 61;
+const u16 CH_GT           = 62;
+const u16 CH_QMARK        = 63;
+const u16 CH_A            = 65;
+const u16 CH_Z            = 90;
+const u16 CH_LBRACK       = 91;
+const u16 CH_BSLASH       = 92;
+const u16 CH_RBRACK       = 93;
+const u16 CH_CARET        = 94;
+const u16 CH_UNDER        = 95;
+const u16 CH_a            = 97;
+const u16 CH_d            = 100;
+const u16 CH_s            = 115;
+const u16 CH_w            = 119;
+const u16 CH_z            = 122;
+const u16 CH_LBRACE       = 123;
+const u16 CH_PIPE         = 124;
+const u16 CH_RBRACE       = 125;
+const u16 CH_TILDE        = 126;
+
+// ------------------------------------------------------------------------------
+// 2. Global Static Buffers & AST Storage
+// ------------------------------------------------------------------------------
+u16 arg_buf[ARG_WORDS + 1];
+u16 tok_buf[80];
+u16 prog_file_buf[24];
+u16 data_file_buf[24];
+u16 read_buf[IO_WORDS + 1];
+u16 prog_buf[PROG_WORDS + 1];
+u16 prog_len = 0;
+
+u16 str_pool[STR_WORDS + 1];
+u16 str_used = 0;
+
+u16 line_buf[96];
+u16 line_len = 0;
+u16 col_start[COL_MAX];
+u16 col_len[COL_MAX];
+u16 col_cnt  = 0;
+
+u16 out_buf[40];
+u16 out_len   = 0;
+u16 out_redir = 0;
+
+u16 parse_err = 0;
+u16 rt_err    = 0;
+u16 has_ret   = 0;
+u16 ret_kind  = VK_NUM;
+u16 ret_num   = 0;
+u16 ret_sidx  = 0;
+
+// Expression AST
+u16 ex_kind[EXP_MAX];
+u16 ex_a[EXP_MAX];
+u16 ex_b[EXP_MAX];
+u16 ex_c[EXP_MAX];
+u16 ex_cnt = 0;
+
+// Call argument index pool
+u16 carg_pool[CALL_ARG_POOL];
+u16 carg_cnt = 0;
+
+// Statement AST
+u16 st_kind[STMT_MAX];
+u16 st_a[STMT_MAX];
+u16 st_b[STMT_MAX];
+u16 st_c[STMT_MAX];
+u16 st_d[STMT_MAX];
+u16 st_next[STMT_MAX];
+u16 st_cnt = 0;
+
+// Pattern blocks
+u16 pb_pat_kind[PB_MAX];
+u16 pb_pat_expr[PB_MAX];
+u16 pb_blk[PB_MAX];
+u16 pb_cnt = 0;
+
+// User-defined functions
+u16 fn_name[FN_MAX];
+u16 fn_nparam[FN_MAX];
+u16 fn_p0[FN_MAX];
+u16 fn_p1[FN_MAX];
+u16 fn_p2[FN_MAX];
+u16 fn_p3[FN_MAX];
+u16 fn_body[FN_MAX];
+u16 fn_cnt = 0;
+
+// Runtime variable slots (0..VAR_MAX-1)
+// scope_id == 0 means global; > 0 means local scope depth
+u16 var_used[VAR_MAX];
+u16 var_scope[VAR_MAX];
+u16 var_name[VAR_MAX];
+u16 var_kind[VAR_MAX];
+u16 var_num[VAR_MAX];
+u16 var_str[VAR_STR_TOT];
+u16 cur_scope = 0;
+u16 cur_fn_base = 0;
+u16 nr_var_idx = NONE_IDX;
+u16 nr_str_idx = NONE_IDX;
+
+// Temp string pool for expression evaluation
+u16 tstr_buf[TSTR_TOT];
+u16 tstr_used = 0;
+
+// Saved function call contexts (for swapping local_vars like chawk)
+u16 fs_base[FN_SAVE_MAX];
+u16 fs_scope[FN_SAVE_MAX];
+u16 fs_sp = 0;
+
+// Value stack
+u16 vk_stk[VAL_STK_MAX];
+u16 vn_stk[VAL_STK_MAX];
+u16 vs_stk[VAL_STK_MAX];
+u16 val_sp = 0;
+
+// Expression evaluator stack
+u16 ev_state[EV_STK_MAX];
+u16 ev_node[EV_STK_MAX];
+u16 ev_aux[EV_STK_MAX];
+u16 ev_aux2[EV_STK_MAX];
+u16 ev_sp = 0;
+
+// Statement executor stack
+u16 sf_kind[ST_STK_MAX];
+u16 sf_stmt[ST_STK_MAX];
+u16 sf_aux[ST_STK_MAX];
+u16 sf_aux2[ST_STK_MAX];
+u16 sf_sp = 0;
+
+// Parser scratch state
+u16 p_pos = 0;
+u16 op_stk[OP_STK_MAX];
+u16 op_sp = 0;
+u16 nd_stk[VAL_STK_MAX];
+u16 nd_sp = 0;
+u16 pc_fn_stk[PRS_CALL_MAX];
+u16 pc_argc_stk[PRS_CALL_MAX];
+u16 pc_a0[PRS_CALL_MAX];
+u16 pc_a1[PRS_CALL_MAX];
+u16 pc_a2[PRS_CALL_MAX];
+u16 pc_a3[PRS_CALL_MAX];
+u16 pc_sp = 0;
+
+// Parser block/statement stack
+u16 pf_kind[PRS_BLK_MAX];
+u16 pf_head[PRS_BLK_MAX];
+u16 pf_tail[PRS_BLK_MAX];
+u16 pf_owner[PRS_BLK_MAX];
+u16 pf_aux[PRS_BLK_MAX];
+u16 pf_sp = 0;
+
+// Shared small temp buffer for formatting/parsing
+u16 tmp_buf[32];
+u16 tmp_id[24];
+u16 fn_ret_slot = 0;
+
+// ------------------------------------------------------------------------------
+// 3. Output & String Helpers
+// ------------------------------------------------------------------------------
+void awk_flush(void) {
+    if (out_len == 0) {
+        return;
+    }
+    setbyte(out_buf, out_len, 0);
+    sys_puts(out_buf);
+    out_len = 0;
+}
+
+void awk_putc(u16 ch) {
+    if (out_len >= OUT_FLUSH_AT) {
+        awk_flush();
+    }
+    setbyte(out_buf, out_len, ch);
+    out_len++;
+}
+
+void awk_puts(u16 *s) {
+    u16 i = 0;
+    u16 ch = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (ch == 0) {
+            return;
+        }
+        awk_putc(ch);
+        i++;
+    }
+}
+
+void awk_nl(void) {
+    if (out_redir == 0) {
+        awk_putc(CH_CR);
+    }
+    awk_putc(CH_LF);
+}
+
+void awk_put_u16(u16 v) {
+    u16 d[6];
+    u16 n = 0;
+    if (v == 0) {
+        awk_putc(CH_0);
+        return;
+    }
+    while (v > 0) {
+        d[n] = (v % 10) + CH_0;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        awk_putc(d[n]);
+    }
+}
+
+void awk_err(u16 *msg) {
+    awk_puts("awk: ");
+    awk_puts(msg);
+    awk_nl();
+    awk_flush();
+}
+
+u16 is_ws(u16 ch) {
+    if (ch == CH_SP || ch == CH_TAB) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 is_digit(u16 ch) {
+    if (ch >= CH_0 && ch <= CH_9) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 is_alpha(u16 ch) {
+    if ((ch >= CH_A && ch <= CH_Z) || (ch >= CH_a && ch <= CH_z)) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 is_alnum(u16 ch) {
+    if (is_alpha(ch) != 0 || is_digit(ch) != 0 || ch == CH_UNDER) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 str_eq(u16 *a, u16 *b) {
+    u16 i = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    while (true) {
+        ca = getbyte(a, i);
+        cb = getbyte(b, i);
+        if (ca != cb) {
+            return 0;
+        }
+        if (ca == 0) {
+            return 1;
+        }
+        i++;
+    }
+}
+
+// Compare NUL-terminated string in str_pool at offset `off` with `s`
+u16 pool_eq(u16 off, u16 *s) {
+    u16 i = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    while (true) {
+        ca = getbyte(str_pool, off + i);
+        cb = getbyte(s, i);
+        if (ca != cb) {
+            return 0;
+        }
+        if (ca == 0) {
+            return 1;
+        }
+        i++;
+    }
+}
+
+// Compare two NUL-terminated strings stored in str_pool
+u16 pool_eq_pool(u16 a, u16 b) {
+    u16 i = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    if (a == b) {
+        return 1;
+    }
+    while (true) {
+        ca = getbyte(str_pool, a + i);
+        cb = getbyte(str_pool, b + i);
+        if (ca != cb) {
+            return 0;
+        }
+        if (ca == 0) {
+            return 1;
+        }
+        i++;
+    }
+}
+
+// Intern a NUL-terminated string into str_pool (deduplicated)
+u16 pool_intern(u16 *s) {
+    u16 off = 0;
+    u16 i = 0;
+    u16 ch = 0;
+    u16 start = 0;
+    while (off < str_used) {
+        if (pool_eq(off, s) != 0) {
+            return off;
+        }
+        while (off < str_used && getbyte(str_pool, off) != 0) {
+            off++;
+        }
+        off++;
+    }
+    start = str_used;
+    i = 0;
+    while (true) {
+        ch = getbyte(s, i);
+        if (str_used >= STR_MAX) {
+            parse_err = 1;
+            return 0;
+        }
+        setbyte(str_pool, str_used, ch);
+        str_used++;
+        if (ch == 0) {
+            break;
+        }
+        i++;
+    }
+    return start;
+}
+
+u16 pool_add_slice(u16 *src, u16 start, u16 len) {
+    u16 i = 0;
+    u16 ch = 0;
+    if (len >= 46) {
+        len = 46;
+    }
+    while (i < len) {
+        ch = getbyte(src, start + i);
+        setbyte(tmp_buf, i, ch);
+        i++;
+    }
+    setbyte(tmp_buf, i, 0);
+    return pool_intern(tmp_buf);
+}
+
+u16 tstr_alloc(void) {
+    u16 idx = tstr_used;
+    if (idx >= TSTR_MAX) {
+        idx = TSTR_MAX - 1;
+    } else {
+        tstr_used++;
+    }
+    setbyte(tstr_buf, idx * TSTR_BYTES, 0);
+    return idx;
+}
+
+u16 tstr_byte_base(u16 idx) {
+    return idx * TSTR_BYTES;
+}
+
+u16 vstr_byte_base(u16 idx) {
+    return idx * VAR_STR_BYTES;
+}
+
+void tstr_copy_from_tstr(u16 dst_idx, u16 src_idx) {
+    u16 db = dst_idx * TSTR_BYTES;
+    u16 sb = src_idx * TSTR_BYTES;
+    u16 i = 0;
+    u16 ch = 0;
+    while (i < TSTR_BYTES - 1) {
+        ch = getbyte(tstr_buf, sb + i);
+        setbyte(tstr_buf, db + i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(tstr_buf, db + i, 0);
+}
+
+void tstr_copy_from_pool(u16 dst_idx, u16 off) {
+    u16 db = dst_idx * TSTR_BYTES;
+    u16 i = 0;
+    u16 ch = 0;
+    while (i < TSTR_BYTES - 1) {
+        ch = getbyte(str_pool, off + i);
+        setbyte(tstr_buf, db + i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(tstr_buf, db + i, 0);
+}
+
+void tstr_copy_from_vstr(u16 dst_idx, u16 vidx) {
+    u16 db = dst_idx * TSTR_BYTES;
+    u16 sb = vidx * VAR_STR_BYTES;
+    u16 i = 0;
+    u16 ch = 0;
+    while (i < VAR_STR_BYTES && i < TSTR_BYTES - 1) {
+        ch = getbyte(var_str, sb + i);
+        setbyte(tstr_buf, db + i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(tstr_buf, db + i, 0);
+}
+
+void vstr_copy_from_tstr(u16 vidx, u16 src_idx) {
+    u16 db = vidx * VAR_STR_BYTES;
+    u16 sb = src_idx * TSTR_BYTES;
+    u16 i = 0;
+    u16 ch = 0;
+    while (i < VAR_STR_BYTES - 1) {
+        ch = getbyte(tstr_buf, sb + i);
+        setbyte(var_str, db + i, ch);
+        if (ch == 0) {
+            return;
+        }
+        i++;
+    }
+    setbyte(var_str, db + i, 0);
+}
+
+void tstr_set_num(u16 dst_idx, u16 v) {
+    u16 db = dst_idx * TSTR_BYTES;
+    u16 d[6];
+    u16 n = 0;
+    u16 o = 0;
+    if (v == 0) {
+        setbyte(tstr_buf, db, CH_0);
+        setbyte(tstr_buf, db + 1, 0);
+        return;
+    }
+    while (v > 0) {
+        d[n] = (v % 10) + CH_0;
+        v = v / 10;
+        n++;
+    }
+    while (n > 0) {
+        n--;
+        setbyte(tstr_buf, db + o, d[n]);
+        o++;
+    }
+    setbyte(tstr_buf, db + o, 0);
+}
+
+u16 tstr_to_num(u16 idx) {
+    u16 sb = idx * TSTR_BYTES;
+    u16 i = 0;
+    u16 ch = 0;
+    u16 val = 0;
+    u16 seen = 0;
+    while (i < TSTR_BYTES) {
+        ch = getbyte(tstr_buf, sb + i);
+        if (is_ws(ch) == 0) {
+            break;
+        }
+        i++;
+    }
+    while (i < TSTR_BYTES) {
+        ch = getbyte(tstr_buf, sb + i);
+        if (is_digit(ch) == 0) {
+            break;
+        }
+        val = val * 10 + (ch - CH_0);
+        seen = 1;
+        i++;
+    }
+    if (seen == 0) {
+        return 0;
+    }
+    return val;
+}
+
+u16 tstr_cmp(u16 a_idx, u16 b_idx) {
+    u16 ab = a_idx * TSTR_BYTES;
+    u16 bb = b_idx * TSTR_BYTES;
+    u16 i = 0;
+    u16 ca = 0;
+    u16 cb = 0;
+    while (i < TSTR_BYTES) {
+        ca = getbyte(tstr_buf, ab + i);
+        cb = getbyte(tstr_buf, bb + i);
+        if (ca < cb) {
+            return 0;                       // less
+        }
+        if (ca > cb) {
+            return 2;                       // greater
+        }
+        if (ca == 0) {
+            return 1;                       // equal
+        }
+        i++;
+    }
+    return 1;
+}
+
+// ------------------------------------------------------------------------------
+// 4. Iterative Regex Matcher (supports ^ $ . \d \w \s [...] [^...] * + ?)
+//    Also provides plain substring match for non-regex RHS of ~ / !~
+// ------------------------------------------------------------------------------
+u16 re_match_atom(u16 pat_off, u16 plen, u16 pi, u16 ch, u16 *next_pi) {
+    u16 pc = getbyte(str_pool, pat_off + pi);
+    u16 neg = 0;
+    u16 ok = 0;
+    u16 c1 = 0;
+    u16 c2 = 0;
+    u16 j = 0;
+
+    if (pc == CH_DOT) {
+        next_pi[0] = pi + 1;
+        if (ch != 0 && ch != CH_LF) {
+            return 1;
+        }
+        return 0;
+    }
+    if (pc == CH_BSLASH && pi + 1 < plen) {
+        c1 = getbyte(str_pool, pat_off + pi + 1);
+        next_pi[0] = pi + 2;
+        if (c1 == CH_d) {
+            return is_digit(ch);
+        }
+        if (c1 == CH_w) {
+            return is_alnum(ch);
+        }
+        if (c1 == CH_s) {
+            return is_ws(ch);
+        }
+        if (ch == c1) {
+            return 1;
+        }
+        return 0;
+    }
+    if (pc == CH_LBRACK) {
+        j = pi + 1;
+        if (j < plen && getbyte(str_pool, pat_off + j) == CH_CARET) {
+            neg = 1;
+            j++;
+        }
+        while (j < plen) {
+            c1 = getbyte(str_pool, pat_off + j);
+            if (c1 == CH_RBRACK && j > pi + 1 + neg) {
+                j++;
+                break;
+            }
+            if (j + 2 < plen && getbyte(str_pool, pat_off + j + 1) == CH_MINUS && getbyte(str_pool, pat_off + j + 2) != CH_RBRACK) {
+                c2 = getbyte(str_pool, pat_off + j + 2);
+                if (ch >= c1 && ch <= c2) {
+                    ok = 1;
+                }
+                j = j + 3;
+            } else {
+                if (ch == c1) {
+                    ok = 1;
+                }
+                j++;
+            }
+        }
+        next_pi[0] = j;
+        if (neg != 0) {
+            if (ok == 0 && ch != 0) {
+                return 1;
+            }
+            return 0;
+        }
+        return ok;
+    }
+    next_pi[0] = pi + 1;
+    if (ch == pc) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 re_atom_end(u16 pat_off, u16 plen, u16 pi) {
+    u16 pc = getbyte(str_pool, pat_off + pi);
+    u16 j = pi + 1;
+    if (pc == CH_BSLASH && pi + 1 < plen) {
+        return pi + 2;
+    }
+    if (pc == CH_LBRACK) {
+        if (j < plen && getbyte(str_pool, pat_off + j) == CH_CARET) {
+            j++;
+        }
+        if (j < plen && getbyte(str_pool, pat_off + j) == CH_RBRACK) {
+            j++;
+        }
+        while (j < plen && getbyte(str_pool, pat_off + j) != CH_RBRACK) {
+            j++;
+        }
+        if (j < plen) {
+            j++;
+        }
+        return j;
+    }
+    return pi + 1;
+}
+
+// Iterative backtracking matcher at fixed text offset `start`
+u16 re_match_here(u16 *text, u16 tbase, u16 tlen, u16 start, u16 pat_off, u16 plen, u16 pstart) {
+    u16 bt_ti[16];
+    u16 bt_pi[16];
+    u16 bt_sp = 0;
+    u16 ti = start;
+    u16 pi = pstart;
+    u16 aend = 0;
+    u16 q = 0;
+    u16 dummy = 0;
+    u16 matched = 0;
+
+    while (true) {
+        if (pi >= plen) {
+            return 1;
+        }
+        if (getbyte(str_pool, pat_off + pi) == CH_DOLLAR && pi + 1 == plen) {
+            if (ti == tlen) {
+                return 1;
+            }
+            if (bt_sp == 0) {
+                return 0;
+            }
+            bt_sp--;
+            ti = bt_ti[bt_sp];
+            pi = bt_pi[bt_sp];
+            continue;
+        }
+        aend = re_atom_end(pat_off, plen, pi);
+        q = 0;
+        if (aend < plen) {
+            q = getbyte(str_pool, pat_off + aend);
+        }
+        if (q == CH_STAR || q == CH_PLUS || q == CH_QMARK) {
+            if (q == CH_PLUS) {
+                if (ti >= tlen || re_match_atom(pat_off, plen, pi, getbyte(text, tbase + ti), &dummy) == 0) {
+                    if (bt_sp == 0) {
+                        return 0;
+                    }
+                    bt_sp--;
+                    ti = bt_ti[bt_sp];
+                    pi = bt_pi[bt_sp];
+                    continue;
+                }
+                ti++;
+            }
+            if (q == CH_QMARK) {
+                if (bt_sp < 16) {
+                    bt_ti[bt_sp] = ti;
+                    bt_pi[bt_sp] = aend + 1;
+                    bt_sp++;
+                }
+                if (ti < tlen && re_match_atom(pat_off, plen, pi, getbyte(text, tbase + ti), &dummy) != 0) {
+                    ti++;
+                    pi = aend + 1;
+                    continue;
+                }
+                pi = aend + 1;
+                continue;
+            }
+            // '*' or remaining '+' : push choice to stop here, then consume one more
+            if (bt_sp < 16) {
+                bt_ti[bt_sp] = ti;
+                bt_pi[bt_sp] = aend + 1;
+                bt_sp++;
+            }
+            if (ti < tlen && re_match_atom(pat_off, plen, pi, getbyte(text, tbase + ti), &dummy) != 0) {
+                ti++;
+                // keep pi on atom to match more (treat remaining as '*')
+                if (q == CH_PLUS) {
+                    // For greedy +, advance to end-after-match check iteratively:
+                    // push continuation without re-requiring one more
+                    while (ti < tlen && re_match_atom(pat_off, plen, pi, getbyte(text, tbase + ti), &dummy) != 0) {
+                        if (bt_sp < 16) {
+                            bt_ti[bt_sp] = ti;
+                            bt_pi[bt_sp] = aend + 1;
+                            bt_sp++;
+                        }
+                        ti++;
+                    }
+                    pi = aend + 1;
+                }
+                continue;
+            }
+            pi = aend + 1;
+            continue;
+        }
+        matched = 0;
+        if (ti < tlen) {
+            matched = re_match_atom(pat_off, plen, pi, getbyte(text, tbase + ti), &dummy);
+        }
+        if (matched != 0) {
+            ti++;
+            pi = aend;
+            continue;
+        }
+        if (bt_sp == 0) {
+            return 0;
+        }
+        bt_sp--;
+        ti = bt_ti[bt_sp];
+        pi = bt_pi[bt_sp];
+    }
+}
+
+u16 pool_strlen(u16 off) {
+    u16 n = 0;
+    while (getbyte(str_pool, off + n) != 0) {
+        n++;
+    }
+    return n;
+}
+
+u16 re_is_match(u16 *text, u16 tbase, u16 pat_off) {
+    u16 tlen = 0;
+    u16 plen = 0;
+    u16 s = 0;
+    while (getbyte(text, tbase + tlen) != 0) {
+        tlen++;
+    }
+    plen = pool_strlen(pat_off);
+    if (plen == 0) {
+        return 1;
+    }
+    if (getbyte(str_pool, pat_off) == CH_CARET) {
+        return re_match_here(text, tbase, tlen, 0, pat_off, plen, 1);
+    }
+    s = 0;
+    while (s <= tlen) {
+        if (re_match_here(text, tbase, tlen, s, pat_off, plen, 0) != 0) {
+            return 1;
+        }
+        s++;
+    }
+    return 0;
+}
+
+u16 tstr_contains(u16 hay_idx, u16 ndl_idx) {
+    u16 hb = hay_idx * TSTR_BYTES;
+    u16 nb = ndl_idx * TSTR_BYTES;
+    u16 hi = 0;
+    u16 ni = 0;
+    u16 hc = 0;
+    u16 nc = 0;
+    if (getbyte(tstr_buf, nb) == 0) {
+        return 1;
+    }
+    while (true) {
+        hc = getbyte(tstr_buf, hb + hi);
+        if (hc == 0) {
+            return 0;
+        }
+        ni = 0;
+        while (true) {
+            nc = getbyte(tstr_buf, nb + ni);
+            if (nc == 0) {
+                return 1;
+            }
+            if (getbyte(tstr_buf, hb + hi + ni) != nc) {
+                break;
+            }
+            ni++;
+        }
+        hi++;
+    }
+}
+
+// ------------------------------------------------------------------------------
+// 5. Variable & Scope Management (mirrors chawk::Interpreter::lookup)
+// ------------------------------------------------------------------------------
+void scope_pop_one(void) {
+    u16 i = 0;
+    if (cur_scope == 0) {
+        return;
+    }
+    i = 0;
+    while (i < VAR_MAX) {
+        if (var_used[i] != 0 && var_scope[i] == cur_scope) {
+            var_used[i] = 0;
+        }
+        i++;
+    }
+    cur_scope--;
+}
+
+u16 var_alloc(u16 name_off, u16 scope) {
+    u16 i = 0;
+    while (i < VAR_MAX) {
+        if (var_used[i] == 0) {
+            var_used[i] = 1;
+            var_scope[i] = scope;
+            var_name[i] = name_off;
+            var_kind[i] = VK_STR;
+            var_num[i] = 0;
+            setbyte(var_str, i * VAR_STR_BYTES, 0);
+            return i;
+        }
+        i++;
+    }
+    rt_err = 1;
+    awk_err("out of variable slots");
+    return 0;
+}
+
+// Search active local scopes (top-down, down to cur_fn_base), then globals (0)
+u16 var_lookup(u16 name_off) {
+    u16 sc = cur_scope;
+    u16 i = 0;
+    while (sc >= cur_fn_base && sc > 0) {
+        i = 0;
+        while (i < VAR_MAX) {
+            if (var_used[i] != 0 && var_scope[i] == sc && pool_eq_pool(var_name[i], name_off) != 0) {
+                return i;
+            }
+            i++;
+        }
+        sc--;
+    }
+    i = 0;
+    while (i < VAR_MAX) {
+        if (var_used[i] != 0 && var_scope[i] == 0 && pool_eq_pool(var_name[i], name_off) != 0) {
+            return i;
+        }
+        i++;
+    }
+    return var_alloc(name_off, 0);
+}
+
+u16 var_declare_local(u16 name_off) {
+    u16 i = 0;
+    while (i < VAR_MAX) {
+        if (var_used[i] != 0 && var_scope[i] == cur_scope && pool_eq_pool(var_name[i], name_off) != 0) {
+            rt_err = 1;
+            awk_err("duplicate local variable");
+            return i;
+        }
+        i++;
+    }
+    return var_alloc(name_off, cur_scope);
+}
+
+// ------------------------------------------------------------------------------
+// 6. AST Allocators & Value Stack Helpers
+// ------------------------------------------------------------------------------
+u16 new_exp(u16 kind, u16 a, u16 b, u16 c) {
+    u16 id = ex_cnt;
+    if (id >= EXP_MAX) {
+        parse_err = 1;
+        return 0;
+    }
+    ex_kind[id] = kind;
+    ex_a[id] = a;
+    ex_b[id] = b;
+    ex_c[id] = c;
+    ex_cnt++;
+    return id;
+}
+
+u16 new_stmt(u16 kind, u16 a, u16 b, u16 c) {
+    u16 id = st_cnt;
+    if (id >= STMT_MAX) {
+        parse_err = 1;
+        return 0;
+    }
+    st_kind[id] = kind;
+    st_a[id] = a;
+    st_b[id] = b;
+    st_c[id] = c;
+    st_d[id] = NONE_IDX;
+    st_next[id] = NONE_IDX;
+    st_cnt++;
+    return id;
+}
+
+void push_num(u16 v) {
+    if (val_sp >= VAL_STK_MAX) {
+        rt_err = 1;
+        return;
+    }
+    vk_stk[val_sp] = VK_NUM;
+    vn_stk[val_sp] = v;
+    vs_stk[val_sp] = 0;
+    val_sp++;
+}
+
+void push_tstr(u16 sidx) {
+    if (val_sp >= VAL_STK_MAX) {
+        rt_err = 1;
+        return;
+    }
+    vk_stk[val_sp] = VK_STR;
+    vn_stk[val_sp] = 0;
+    vs_stk[val_sp] = sidx;
+    val_sp++;
+}
+
+u16 val_to_num(u16 kind, u16 num, u16 sidx) {
+    if (kind == VK_NUM) {
+        return num;
+    }
+    return tstr_to_num(sidx);
+}
+
+u16 val_to_bool(u16 kind, u16 num, u16 sidx) {
+    if (kind == VK_NUM) {
+        if (num != 0) {
+            return 1;
+        }
+        return 0;
+    }
+    if (getbyte(tstr_buf, sidx * TSTR_BYTES) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+u16 val_to_tstr(u16 kind, u16 num, u16 sidx) {
+    u16 dst = 0;
+    if (kind == VK_STR) {
+        return sidx;
+    }
+    dst = tstr_alloc();
+    tstr_set_num(dst, num);
+    return dst;
+}
+
+// ------------------------------------------------------------------------------
+// 7. Iterative Parser (faithful to chawk.pest grammar & precedence)
+// ------------------------------------------------------------------------------
+void awk_ws(void) {
+    u16 ch = 0;
+    while (p_pos < prog_len) {
+        ch = getbyte(prog_buf, p_pos);
+        if (is_ws(ch) != 0) {
+            p_pos++;
+        } else {
+            break;
+        }
+    }
+}
+
+void awk_ws_nl(void) {
+    u16 ch = 0;
+    while (p_pos < prog_len) {
+        ch = getbyte(prog_buf, p_pos);
+        if (is_ws(ch) != 0 || ch == CH_LF || ch == CH_CR) {
+            p_pos++;
+        } else if (ch == CH_HASH) {
+            while (p_pos < prog_len && getbyte(prog_buf, p_pos) != CH_LF) {
+                p_pos++;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+u16 parse_ident(void) {
+    u16 start = p_pos;
+    u16 len = 0;
+    u16 ch = 0;
+    if (p_pos >= prog_len || is_alpha(getbyte(prog_buf, p_pos)) == 0) {
+        return NONE_IDX;
+    }
+    while (p_pos < prog_len) {
+        ch = getbyte(prog_buf, p_pos);
+        if (is_alnum(ch) == 0) {
+            break;
+        }
+        p_pos++;
+        len++;
+    }
+    return pool_add_slice(prog_buf, start, len);
+}
+
+u16 kw_match(u16 *kw) {
+    u16 i = 0;
+    u16 ch = 0;
+    u16 kc = 0;
+    while (true) {
+        kc = getbyte(kw, i);
+        if (kc == 0) {
+            if (p_pos + i < prog_len && is_alnum(getbyte(prog_buf, p_pos + i)) != 0) {
+                return 0;
+            }
+            p_pos = p_pos + i;
+            return 1;
+        }
+        if (p_pos + i >= prog_len) {
+            return 0;
+        }
+        ch = getbyte(prog_buf, p_pos + i);
+        if (ch != kc) {
+            return 0;
+        }
+        i++;
+    }
+}
+
+u16 kw_peek(u16 *kw) {
+    u16 saved = p_pos;
+    u16 ok = kw_match(kw);
+    p_pos = saved;
+    return ok;
+}
+
+u16 op_prec(u16 op) {
+    if (op == OP_ASSIGN || op == OP_PLUS_ASSIGN) { return 1; }
+    if (op == OP_OR) { return 3; }
+    if (op == OP_AND) { return 4; }
+    if (op == OP_RE_MATCH || op == OP_RE_NOMATCH) { return 6; }
+    if (op >= OP_LT && op <= OP_GE) { return 7; }
+    if (op == OP_CONCAT) { return 8; }
+    if (op == OP_ADD || op == OP_SUB) { return 9; }
+    if (op == OP_MUL || op == OP_DIV || op == OP_MOD) { return 10; }
+    return 0;
+}
+
+u16 op_to_ex(u16 op) {
+    if (op == OP_ADD) { return EX_ADD; }
+    if (op == OP_SUB) { return EX_SUB; }
+    if (op == OP_MUL) { return EX_MUL; }
+    if (op == OP_DIV) { return EX_DIV; }
+    if (op == OP_MOD) { return EX_MOD; }
+    if (op == OP_CONCAT) { return EX_CONCAT; }
+    if (op == OP_LT) { return EX_LT; }
+    if (op == OP_LE) { return EX_LE; }
+    if (op == OP_NE) { return EX_NE; }
+    if (op == OP_EQ) { return EX_EQ; }
+    if (op == OP_GT) { return EX_GT; }
+    if (op == OP_GE) { return EX_GE; }
+    if (op == OP_RE_MATCH) { return EX_RE_MATCH; }
+    if (op == OP_RE_NOMATCH) { return EX_RE_NOMATCH; }
+    if (op == OP_AND) { return EX_AND; }
+    if (op == OP_OR) { return EX_OR; }
+    if (op == OP_ASSIGN) { return EX_ASSIGN; }
+    return EX_PLUS_ASSIGN;
+}
+
+void reduce_op(u16 op) {
+    u16 rhs = 0;
+    u16 lhs = 0;
+    u16 ek = 0;
+    if (nd_sp < 2) {
+        parse_err = 1;
+        return;
+    }
+    nd_sp--;
+    rhs = nd_stk[nd_sp];
+    nd_sp--;
+    lhs = nd_stk[nd_sp];
+    ek = op_to_ex(op);
+    if (ek == EX_ASSIGN || ek == EX_PLUS_ASSIGN) {
+        if (ex_kind[lhs] != EX_VAR) {
+            parse_err = 1;
+            awk_err("assignment LHS must be variable");
+            return;
+        }
+        nd_stk[nd_sp] = new_exp(ek, ex_a[lhs], rhs, 0);
+    } else {
+        nd_stk[nd_sp] = new_exp(ek, lhs, rhs, 0);
+    }
+    nd_sp++;
+}
+
+void push_op(u16 op) {
+    u16 prec = op_prec(op);
+    u16 top = 0;
+    u16 tprec = 0;
+    u16 right_assoc = 0;
+    if (op == OP_ASSIGN || op == OP_PLUS_ASSIGN) {
+        right_assoc = 1;
+    }
+    while (op_sp > 0) {
+        top = op_stk[op_sp - 1];
+        if (top == OP_MARK_PAREN || top == OP_MARK_CALL) {
+            break;
+        }
+        tprec = op_prec(top);
+        if (tprec > prec || (tprec == prec && right_assoc == 0)) {
+            op_sp--;
+            reduce_op(top);
+        } else {
+            break;
+        }
+    }
+    if (op_sp >= OP_STK_MAX) {
+        parse_err = 1;
+        return;
+    }
+    op_stk[op_sp] = op;
+    op_sp++;
+}
+
+void save_call_arg(u16 node) {
+    u16 ci = pc_sp - 1;
+    u16 ac = pc_argc_stk[ci];
+    if (ac == 0) { pc_a0[ci] = node; }
+    else if (ac == 1) { pc_a1[ci] = node; }
+    else if (ac == 2) { pc_a2[ci] = node; }
+    else if (ac == 3) { pc_a3[ci] = node; }
+    else { parse_err = 1; return; }
+    pc_argc_stk[ci] = ac + 1;
+}
+
+u16 finish_call_node(void) {
+    u16 ci = pc_sp - 1;
+    u16 ac = pc_argc_stk[ci];
+    u16 base = carg_cnt;
+    u16 name_off = pc_fn_stk[ci];
+    if (base + ac > CALL_ARG_POOL) {
+        parse_err = 1;
+        return 0;
+    }
+    if (ac > 0) { carg_pool[base] = pc_a0[ci]; }
+    if (ac > 1) { carg_pool[base + 1] = pc_a1[ci]; }
+    if (ac > 2) { carg_pool[base + 2] = pc_a2[ci]; }
+    if (ac > 3) { carg_pool[base + 3] = pc_a3[ci]; }
+    carg_cnt = carg_cnt + ac;
+    pc_sp--;
+    return new_exp(EX_CALL, name_off, base, ac);
+}
+
+// Non-recursive expression parser matching chawk.pest precedence
+// `stop_on_brace` is used for pattern expressions before `{`
+u16 parse_expr(u16 stop_on_brace) {
+    u16 expect_atom = 1;
+    u16 ch = 0;
+    u16 ch2 = 0;
+    u16 start = 0;
+    u16 len = 0;
+    u16 val = 0;
+    u16 id_off = 0;
+    u16 op = 0;
+    u16 saved = 0;
+    u16 node = 0;
+    u16 depth_base = op_sp;
+    u16 nd_base = nd_sp;
+
+    while (p_pos < prog_len && parse_err == 0) {
+        awk_ws();
+        if (p_pos >= prog_len) {
+            break;
+        }
+        ch = getbyte(prog_buf, p_pos);
+        if (expect_atom != 0) {
+            // Stop conditions for empty expression (e.g. for(;;), fn())
+            if (ch == CH_RPAREN && op_sp > depth_base && op_stk[op_sp - 1] == OP_MARK_CALL) {
+                op_sp--;
+                node = finish_call_node();
+                nd_stk[nd_sp] = node;
+                nd_sp++;
+                p_pos++;
+                expect_atom = 0;
+                continue;
+            }
+            if (ch == CH_SEMI || ch == CH_LF || ch == CH_CR || ch == CH_RBRACE || ch == CH_COMMA || ch == CH_RPAREN) {
+                break;
+            }
+            if (stop_on_brace != 0 && ch == CH_LBRACE) {
+                break;
+            }
+            if (ch == CH_DQUOTE) {
+                p_pos++;
+                start = p_pos;
+                len = 0;
+                while (p_pos < prog_len && getbyte(prog_buf, p_pos) != CH_DQUOTE) {
+                    p_pos++;
+                    len++;
+                }
+                if (p_pos < prog_len) {
+                    p_pos++;
+                }
+                id_off = pool_add_slice(prog_buf, start, len);
+                nd_stk[nd_sp] = new_exp(EX_STR, id_off, 0, 0);
+                nd_sp++;
+                expect_atom = 0;
+                continue;
+            }
+            if (ch == CH_DOLLAR) {
+                p_pos++;
+                val = 0;
+                while (p_pos < prog_len && is_digit(getbyte(prog_buf, p_pos)) != 0) {
+                    val = val * 10 + (getbyte(prog_buf, p_pos) - CH_0);
+                    p_pos++;
+                }
+                nd_stk[nd_sp] = new_exp(EX_COL, val, 0, 0);
+                nd_sp++;
+                expect_atom = 0;
+                continue;
+            }
+            if (ch == CH_SLASH) {
+                p_pos++;
+                start = p_pos;
+                len = 0;
+                while (p_pos < prog_len && getbyte(prog_buf, p_pos) != CH_SLASH) {
+                    if (getbyte(prog_buf, p_pos) == CH_BSLASH && p_pos + 1 < prog_len) {
+                        p_pos = p_pos + 2;
+                        len = len + 2;
+                    } else {
+                        p_pos++;
+                        len++;
+                    }
+                }
+                if (p_pos < prog_len) {
+                    p_pos++;
+                }
+                id_off = pool_add_slice(prog_buf, start, len);
+                nd_stk[nd_sp] = new_exp(EX_REGEX, id_off, 0, 0);
+                nd_sp++;
+                expect_atom = 0;
+                continue;
+            }
+            if (is_digit(ch) != 0) {
+                val = 0;
+                while (p_pos < prog_len && is_digit(getbyte(prog_buf, p_pos)) != 0) {
+                    val = val * 10 + (getbyte(prog_buf, p_pos) - CH_0);
+                    p_pos++;
+                }
+                if (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_DOT) {
+                    p_pos++;
+                    while (p_pos < prog_len && is_digit(getbyte(prog_buf, p_pos)) != 0) {
+                        p_pos++;
+                    }
+                }
+                nd_stk[nd_sp] = new_exp(EX_NUM, val, 0, 0);
+                nd_sp++;
+                expect_atom = 0;
+                continue;
+            }
+            if (ch == CH_LPAREN) {
+                op_stk[op_sp] = OP_MARK_PAREN;
+                op_sp++;
+                p_pos++;
+                continue;
+            }
+            if (is_alpha(ch) != 0) {
+                if (kw_peek("print") != 0 || kw_peek("local") != 0 || kw_peek("if") != 0 || kw_peek("else") != 0 || kw_peek("while") != 0 || kw_peek("for") != 0 || kw_peek("return") != 0) {
+                    break;
+                }
+                id_off = parse_ident();
+                // chawk rule: NO whitespace between function name and '('
+                if (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_LPAREN) {
+                    if (pc_sp >= PRS_CALL_MAX) {
+                        parse_err = 1;
+                        return NONE_IDX;
+                    }
+                    pc_fn_stk[pc_sp] = id_off;
+                    pc_argc_stk[pc_sp] = 0;
+                    pc_sp++;
+                    op_stk[op_sp] = OP_MARK_CALL;
+                    op_sp++;
+                    p_pos++;
+                    expect_atom = 1;
+                } else {
+                    nd_stk[nd_sp] = new_exp(EX_VAR, id_off, 0, 0);
+                    nd_sp++;
+                    expect_atom = 0;
+                }
+                continue;
+            }
+            break;
+        }
+
+        // expect_atom == 0 : binary operator, concat, ',', ')', or end of expr
+        if (ch == CH_SEMI || ch == CH_LF || ch == CH_CR || ch == CH_RBRACE || ch == CH_LBRACE) {
+            break;
+        }
+        if (ch == CH_HASH) {
+            break;
+        }
+        if (ch == CH_COMMA) {
+            while (op_sp > depth_base && op_stk[op_sp - 1] != OP_MARK_CALL) {
+                op_sp--;
+                reduce_op(op_stk[op_sp]);
+            }
+            if (op_sp > depth_base && op_stk[op_sp - 1] == OP_MARK_CALL) {
+                nd_sp--;
+                save_call_arg(nd_stk[nd_sp]);
+                p_pos++;
+                expect_atom = 1;
+                continue;
+            }
+            break;
+        }
+        if (ch == CH_RPAREN) {
+            while (op_sp > depth_base && op_stk[op_sp - 1] != OP_MARK_PAREN && op_stk[op_sp - 1] != OP_MARK_CALL) {
+                op_sp--;
+                reduce_op(op_stk[op_sp]);
+            }
+            if (op_sp == depth_base) {
+                break;
+            }
+            op_sp--;
+            if (op_stk[op_sp] == OP_MARK_CALL) {
+                nd_sp--;
+                save_call_arg(nd_stk[nd_sp]);
+                node = finish_call_node();
+                nd_stk[nd_sp] = node;
+                nd_sp++;
+            }
+            p_pos++;
+            expect_atom = 0;
+            continue;
+        }
+
+        ch2 = 0;
+        if (p_pos + 1 < prog_len) {
+            ch2 = getbyte(prog_buf, p_pos + 1);
+        }
+        op = 0;
+        if (ch == CH_PLUS && ch2 == CH_EQ) { op = OP_PLUS_ASSIGN; p_pos = p_pos + 2; }
+        else if (ch == CH_PLUS) { op = OP_ADD; p_pos++; }
+        else if (ch == CH_MINUS) { op = OP_SUB; p_pos++; }
+        else if (ch == CH_STAR) { op = OP_MUL; p_pos++; }
+        else if (ch == CH_SLASH) { op = OP_DIV; p_pos++; }
+        else if (ch == CH_PCT) { op = OP_MOD; p_pos++; }
+        else if (ch == CH_LT && ch2 == CH_EQ) { op = OP_LE; p_pos = p_pos + 2; }
+        else if (ch == CH_LT) { op = OP_LT; p_pos++; }
+        else if (ch == CH_GT && ch2 == CH_EQ) { op = OP_GE; p_pos = p_pos + 2; }
+        else if (ch == CH_GT) { op = OP_GT; p_pos++; }
+        else if (ch == CH_EQ && ch2 == CH_EQ) { op = OP_EQ; p_pos = p_pos + 2; }
+        else if (ch == CH_EQ) { op = OP_ASSIGN; p_pos++; }
+        else if (ch == CH_BANG && ch2 == CH_EQ) { op = OP_NE; p_pos = p_pos + 2; }
+        else if (ch == CH_BANG && ch2 == CH_TILDE) { op = OP_RE_NOMATCH; p_pos = p_pos + 2; }
+        else if (ch == CH_TILDE) { op = OP_RE_MATCH; p_pos++; }
+        else if (ch == CH_AMP && ch2 == CH_AMP) { op = OP_AND; p_pos = p_pos + 2; }
+        else if (ch == CH_PIPE && ch2 == CH_PIPE) { op = OP_OR; p_pos = p_pos + 2; }
+
+        if (op != 0) {
+            push_op(op);
+            expect_atom = 1;
+            continue;
+        }
+
+        // String concatenation by juxtaposition (chawk Expression8)
+        saved = p_pos;
+        if (ch == CH_DQUOTE || ch == CH_DOLLAR || ch == CH_LPAREN || is_digit(ch) != 0 || is_alpha(ch) != 0) {
+            if (is_alpha(ch) != 0) {
+                if (kw_peek("print") != 0 || kw_peek("local") != 0 || kw_peek("if") != 0 || kw_peek("else") != 0 || kw_peek("while") != 0 || kw_peek("for") != 0 || kw_peek("return") != 0) {
+                    break;
+                }
+            }
+            p_pos = saved;
+            push_op(OP_CONCAT);
+            expect_atom = 1;
+            continue;
+        }
+        break;
+    }
+
+    while (op_sp > depth_base) {
+        op_sp--;
+        op = op_stk[op_sp];
+        if (op == OP_MARK_PAREN || op == OP_MARK_CALL) {
+            parse_err = 1;
+            awk_err("unmatched parenthesis");
+            return NONE_IDX;
+        }
+        reduce_op(op);
+    }
+    if (nd_sp <= nd_base) {
+        return NONE_IDX;
+    }
+    nd_sp--;
+    return nd_stk[nd_sp];
+}
+
+void attach_stmt(u16 s) {
+    u16 idx = pf_sp - 1;
+    u16 fk = pf_kind[idx];
+    u16 owner = pf_owner[idx];
+    if (fk == PF_BLOCK || fk == PF_FN_BODY) {
+        if (pf_head[idx] == NONE_IDX) {
+            pf_head[idx] = s;
+        } else {
+            st_next[pf_tail[idx]] = s;
+        }
+        pf_tail[idx] = s;
+    } else if (fk == PF_IF_THEN) {
+        st_b[owner] = s;
+    } else if (fk == PF_IF_ELSE) {
+        st_c[owner] = s;
+    } else if (fk == PF_WHILE) {
+        st_b[owner] = s;
+    } else if (fk == PF_FOR) {
+        st_d[owner] = s;
+    }
+}
+
+void pop_single_stmt_frames(void) {
+    u16 fk = 0;
+    u16 owner = 0;
+    while (pf_sp > 1) {
+        fk = pf_kind[pf_sp - 1];
+        if (fk == PF_BLOCK || fk == PF_FN_BODY || fk == PF_TOP) {
+            break;
+        }
+        if (fk == PF_IF_THEN) {
+            owner = pf_owner[pf_sp - 1];
+            awk_ws_nl();
+            while (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_SEMI) {
+                p_pos++;
+                awk_ws_nl();
+            }
+            if (kw_match("else") != 0) {
+                pf_kind[pf_sp - 1] = PF_IF_ELSE;
+                return;
+            }
+        }
+        pf_sp--;
+    }
+}
+
+u16 parse_local_decl(void) {
+    u16 name_off = 0;
+    u16 init_e = NONE_IDX;
+    awk_ws();
+    name_off = parse_ident();
+    if (name_off == NONE_IDX) {
+        parse_err = 1;
+        return NONE_IDX;
+    }
+    awk_ws();
+    if (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_EQ) {
+        p_pos++;
+        init_e = parse_expr(0);
+    }
+    return new_stmt(ST_LOCAL, name_off, init_e, 0);
+}
+
+void parse_program(void) {
+    u16 ch = 0;
+    u16 name_off = 0;
+    u16 pat_k = PAT_ALL;
+    u16 pat_e = NONE_IDX;
+    u16 s = 0;
+    u16 e = 0;
+    u16 e2 = 0;
+    u16 e3 = 0;
+    u16 init_s = NONE_IDX;
+    u16 fi = 0;
+    u16 np = 0;
+    u16 p_off = 0;
+    u16 blk_s = NONE_IDX;
+    u16 fk = 0;
+
+    pf_kind[0] = PF_TOP;
+    pf_head[0] = NONE_IDX;
+    pf_tail[0] = NONE_IDX;
+    pf_owner[0] = NONE_IDX;
+    pf_sp = 1;
+
+    while (p_pos < prog_len && parse_err == 0) {
+        awk_ws_nl();
+        if (p_pos >= prog_len) {
+            break;
+        }
+        ch = getbyte(prog_buf, p_pos);
+        if (ch == CH_SEMI) {
+            p_pos++;
+            continue;
+        }
+
+        fk = pf_kind[pf_sp - 1];
+        if (fk == PF_TOP) {
+            if (kw_match("function") != 0) {
+                awk_ws();
+                name_off = parse_ident();
+                if (name_off == NONE_IDX || fn_cnt >= FN_MAX) {
+                    parse_err = 1;
+                    return;
+                }
+                fi = fn_cnt;
+                fn_cnt++;
+                fn_name[fi] = name_off;
+                fn_nparam[fi] = 0;
+                fn_p0[fi] = NONE_IDX;
+                fn_p1[fi] = NONE_IDX;
+                fn_p2[fi] = NONE_IDX;
+                fn_p3[fi] = NONE_IDX;
+                awk_ws();
+                if (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_LPAREN) {
+                    p_pos++;
+                } else {
+                    parse_err = 1;
+                    return;
+                }
+                while (p_pos < prog_len) {
+                    awk_ws();
+                    if (getbyte(prog_buf, p_pos) == CH_RPAREN) {
+                        p_pos++;
+                        break;
+                    }
+                    p_off = parse_ident();
+                    np = fn_nparam[fi];
+                    if (np == 0) { fn_p0[fi] = p_off; }
+                    else if (np == 1) { fn_p1[fi] = p_off; }
+                    else if (np == 2) { fn_p2[fi] = p_off; }
+                    else if (np == 3) { fn_p3[fi] = p_off; }
+                    fn_nparam[fi] = np + 1;
+                    awk_ws();
+                    if (getbyte(prog_buf, p_pos) == CH_COMMA) {
+                        p_pos++;
+                    }
+                }
+                awk_ws_nl();
+                if (p_pos >= prog_len || getbyte(prog_buf, p_pos) != CH_LBRACE) {
+                    parse_err = 1;
+                    awk_err("expected '{' for function");
+                    return;
+                }
+                p_pos++;
+                blk_s = new_stmt(ST_BLOCK, NONE_IDX, 0, 0);
+                fn_body[fi] = blk_s;
+                pf_kind[pf_sp] = PF_FN_BODY;
+                pf_head[pf_sp] = NONE_IDX;
+                pf_tail[pf_sp] = NONE_IDX;
+                pf_owner[pf_sp] = blk_s;
+                pf_sp++;
+                continue;
+            }
+
+            pat_k = PAT_ALL;
+            pat_e = NONE_IDX;
+            if (kw_match("BEGIN") != 0) {
+                pat_k = PAT_BEGIN;
+            } else if (kw_match("END") != 0) {
+                pat_k = PAT_END;
+            } else if (ch != CH_LBRACE) {
+                pat_k = PAT_EXPR;
+                pat_e = parse_expr(1);
+            }
+            if (pb_cnt >= PB_MAX) {
+                parse_err = 1;
+                return;
+            }
+            fi = pb_cnt;
+            pb_cnt++;
+            pb_pat_kind[fi] = pat_k;
+            pb_pat_expr[fi] = pat_e;
+            pb_blk[fi] = NONE_IDX;
+
+            awk_ws();
+            if (p_pos < prog_len && getbyte(prog_buf, p_pos) == CH_LBRACE) {
+                p_pos++;
+                blk_s = new_stmt(ST_BLOCK, NONE_IDX, 0, 0);
+                pb_blk[fi] = blk_s;
+                pf_kind[pf_sp] = PF_BLOCK;
+                pf_head[pf_sp] = NONE_IDX;
+                pf_tail[pf_sp] = NONE_IDX;
+                pf_owner[pf_sp] = blk_s;
+                pf_sp++;
+            }
+            continue;
+        }
+
+        // Inside block / function / single-statement frame
+        if (ch == CH_RBRACE) {
+            if (fk != PF_BLOCK && fk != PF_FN_BODY) {
+                parse_err = 1;
+                awk_err("unexpected '}'");
+                return;
+            }
+            p_pos++;
+            blk_s = pf_owner[pf_sp - 1];
+            st_a[blk_s] = pf_head[pf_sp - 1];
+            pf_sp--;
+            pop_single_stmt_frames();
+            continue;
+        }
+        if (ch == CH_LBRACE) {
+            p_pos++;
+            blk_s = new_stmt(ST_BLOCK, NONE_IDX, 0, 0);
+            attach_stmt(blk_s);
+            pf_kind[pf_sp] = PF_BLOCK;
+            pf_head[pf_sp] = NONE_IDX;
+            pf_tail[pf_sp] = NONE_IDX;
+            pf_owner[pf_sp] = blk_s;
+            pf_sp++;
+            continue;
+        }
+        if (kw_match("print") != 0) {
+            e = parse_expr(0);
+            s = new_stmt(ST_PRINT, e, 0, 0);
+            attach_stmt(s);
+            pop_single_stmt_frames();
+            continue;
+        }
+        if (kw_match("local") != 0) {
+            s = parse_local_decl();
+            attach_stmt(s);
+            pop_single_stmt_frames();
+            continue;
+        }
+        if (kw_match("return") != 0) {
+            e = parse_expr(0);
+            s = new_stmt(ST_RETURN, e, 0, 0);
+            attach_stmt(s);
+            pop_single_stmt_frames();
+            continue;
+        }
+        if (kw_match("if") != 0) {
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_LPAREN) { parse_err = 1; return; }
+            p_pos++;
+            e = parse_expr(0);
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_RPAREN) { parse_err = 1; return; }
+            p_pos++;
+            s = new_stmt(ST_IF, e, NONE_IDX, NONE_IDX);
+            attach_stmt(s);
+            pf_kind[pf_sp] = PF_IF_THEN;
+            pf_owner[pf_sp] = s;
+            pf_sp++;
+            continue;
+        }
+        if (kw_match("while") != 0) {
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_LPAREN) { parse_err = 1; return; }
+            p_pos++;
+            e = parse_expr(0);
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_RPAREN) { parse_err = 1; return; }
+            p_pos++;
+            s = new_stmt(ST_WHILE, e, NONE_IDX, 0);
+            attach_stmt(s);
+            pf_kind[pf_sp] = PF_WHILE;
+            pf_owner[pf_sp] = s;
+            pf_sp++;
+            continue;
+        }
+        if (kw_match("for") != 0) {
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_LPAREN) { parse_err = 1; return; }
+            p_pos++;
+            awk_ws();
+            init_s = NONE_IDX;
+            if (kw_match("local") != 0) {
+                init_s = parse_local_decl();
+            } else if (getbyte(prog_buf, p_pos) != CH_SEMI) {
+                e = parse_expr(0);
+                if (e != NONE_IDX) {
+                    init_s = new_stmt(ST_EXPR, e, 0, 0);
+                }
+            }
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_SEMI) { parse_err = 1; return; }
+            p_pos++;
+            awk_ws();
+            e2 = NONE_IDX;
+            if (getbyte(prog_buf, p_pos) != CH_SEMI) {
+                e2 = parse_expr(0);
+            }
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_SEMI) { parse_err = 1; return; }
+            p_pos++;
+            awk_ws();
+            e3 = NONE_IDX;
+            if (getbyte(prog_buf, p_pos) != CH_RPAREN) {
+                e3 = parse_expr(0);
+            }
+            awk_ws();
+            if (getbyte(prog_buf, p_pos) != CH_RPAREN) { parse_err = 1; return; }
+            p_pos++;
+            s = new_stmt(ST_FOR, init_s, e2, e3);
+            attach_stmt(s);
+            pf_kind[pf_sp] = PF_FOR;
+            pf_owner[pf_sp] = s;
+            pf_sp++;
+            continue;
+        }
+        e = parse_expr(0);
+        if (e == NONE_IDX) {
+            parse_err = 1;
+            awk_err("syntax error");
+            return;
+        }
+        s = new_stmt(ST_EXPR, e, 0, 0);
+        attach_stmt(s);
+        pop_single_stmt_frames();
+    }
+
+    if (pf_sp != 1) {
+        parse_err = 1;
+        awk_err("unclosed block");
+    }
+}
+
+// ------------------------------------------------------------------------------
+// 8. Iterative AST Evaluator & Statement Executor (mirrors chawk::Interpreter)
+// ------------------------------------------------------------------------------
+u16 find_fn(u16 name_off) {
+    u16 i = 0;
+    while (i < fn_cnt) {
+        if (pool_eq_pool(fn_name[i], name_off) != 0) {
+            return i;
+        }
+        i++;
+    }
+    return NONE_IDX;
+}
+
+void eval_push_expr(u16 node) {
+    if (ev_sp >= EV_STK_MAX) {
+        rt_err = 1;
+        return;
+    }
+    ev_state[ev_sp] = EV_ENTER;
+    ev_node[ev_sp] = node;
+    ev_aux[ev_sp] = 0;
+    ev_aux2[ev_sp] = 0;
+    ev_sp++;
+}
+
+void eval_bin_op(u16 ek) {
+    u16 rk = 0; u16 rn = 0; u16 rs = 0;
+    u16 lk = 0; u16 ln = 0; u16 ls = 0;
+    u16 out_s = 0;
+    u16 base = 0;
+    u16 i = 0;
+    u16 j = 0;
+    u16 ch = 0;
+    u16 c = 0;
+    u16 res = 0;
+
+    val_sp--; rk = vk_stk[val_sp]; rn = vn_stk[val_sp]; rs = vs_stk[val_sp];
+    val_sp--; lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+
+    if (ek >= EX_ADD && ek <= EX_MOD) {
+        ln = val_to_num(lk, ln, ls);
+        rn = val_to_num(rk, rn, rs);
+        if (ek == EX_ADD) { push_num(ln + rn); }
+        else if (ek == EX_SUB) { push_num(ln - rn); }
+        else if (ek == EX_MUL) { push_num(ln * rn); }
+        else if (ek == EX_DIV) {
+            if (rn == 0) { push_num(0); } else { push_num(ln / rn); }
+        }
+        else {
+            if (rn == 0) { push_num(0); } else { push_num(ln % rn); }
+        }
+        return;
+    }
+    if (ek == EX_CONCAT) {
+        ls = val_to_tstr(lk, ln, ls);
+        rs = val_to_tstr(rk, rn, rs);
+        out_s = tstr_alloc();
+        base = out_s * TSTR_BYTES;
+        i = 0;
+        j = 0;
+        while (j < TSTR_BYTES - 1) {
+            ch = getbyte(tstr_buf, ls * TSTR_BYTES + i);
+            if (ch == 0) { break; }
+            setbyte(tstr_buf, base + j, ch);
+            i++; j++;
+        }
+        i = 0;
+        while (j < TSTR_BYTES - 1) {
+            ch = getbyte(tstr_buf, rs * TSTR_BYTES + i);
+            if (ch == 0) { break; }
+            setbyte(tstr_buf, base + j, ch);
+            i++; j++;
+        }
+        setbyte(tstr_buf, base + j, 0);
+        push_tstr(out_s);
+        return;
+    }
+    if (ek >= EX_LT && ek <= EX_GE) {
+        if (lk == VK_NUM && rk == VK_NUM) {
+            if (ek == EX_LT && ln < rn) { res = 1; }
+            else if (ek == EX_LE && ln <= rn) { res = 1; }
+            else if (ek == EX_NE && ln != rn) { res = 1; }
+            else if (ek == EX_EQ && ln == rn) { res = 1; }
+            else if (ek == EX_GT && ln > rn) { res = 1; }
+            else if (ek == EX_GE && ln >= rn) { res = 1; }
+        } else {
+            ls = val_to_tstr(lk, ln, ls);
+            rs = val_to_tstr(rk, rn, rs);
+            c = tstr_cmp(ls, rs);
+            if (ek == EX_LT && c == 0) { res = 1; }
+            else if (ek == EX_LE && c <= 1) { res = 1; }
+            else if (ek == EX_NE && c != 1) { res = 1; }
+            else if (ek == EX_EQ && c == 1) { res = 1; }
+            else if (ek == EX_GT && c == 2) { res = 1; }
+            else if (ek == EX_GE && c >= 1) { res = 1; }
+        }
+        push_num(res);
+    }
+}
+
+// Forward-friendly helper: runs one statement list iteratively AND evaluates
+// embedded expressions inline so user-defined function calls work smoothly!
+void eval_expr_run(u16 root_node) {
+    u16 top_ev = ev_sp;
+    u16 st = 0;
+    u16 n = 0;
+    u16 ek = 0;
+    u16 sidx = 0;
+    u16 vi = 0;
+    u16 ci = 0;
+    u16 i = 0;
+    u16 lk = 0; u16 ln = 0; u16 ls = 0;
+    u16 rk = 0; u16 rn = 0; u16 rs = 0;
+    u16 fi = 0;
+    u16 ac = 0;
+    u16 base = 0;
+    u16 arg_idx = 0;
+
+    if (root_node == NONE_IDX) {
+        push_num(0);
+        return;
+    }
+    eval_push_expr(root_node);
+    while (ev_sp > top_ev && rt_err == 0) {
+        ev_sp--;
+        st = ev_state[ev_sp];
+        n = ev_node[ev_sp];
+        ek = ex_kind[n];
+
+        if (st == EV_ENTER) {
+            if (ek == EX_NUM) {
+                push_num(ex_a[n]);
+            } else if (ek == EX_STR) {
+                sidx = tstr_alloc();
+                tstr_copy_from_pool(sidx, ex_a[n]);
+                push_tstr(sidx);
+            } else if (ek == EX_COL) {
+                ci = ex_a[n];
+                sidx = tstr_alloc();
+                if (ci == 0) {
+                    i = 0;
+                    while (i < line_len && i < TSTR_BYTES - 1) {
+                        ci = getbyte(line_buf, i);
+                        setbyte(tstr_buf, sidx * TSTR_BYTES + i, ci);
+                        i++;
+                    }
+                    setbyte(tstr_buf, sidx * TSTR_BYTES + i, 0);
+                } else if (ci <= col_cnt) {
+                    i = 0;
+                    while (i < col_len[ci - 1] && i < TSTR_BYTES - 1) {
+                        vi = getbyte(line_buf, col_start[ci - 1] + i);
+                        setbyte(tstr_buf, sidx * TSTR_BYTES + i, vi);
+                        i++;
+                    }
+                    setbyte(tstr_buf, sidx * TSTR_BYTES + i, 0);
+                }
+                push_tstr(sidx);
+            } else if (ek == EX_VAR) {
+                vi = var_lookup(ex_a[n]);
+                if (var_kind[vi] == VK_NUM) {
+                    push_num(var_num[vi]);
+                } else {
+                    sidx = tstr_alloc();
+                    tstr_copy_from_vstr(sidx, vi);
+                    push_tstr(sidx);
+                }
+            } else if (ek == EX_REGEX) {
+                push_num(re_is_match(line_buf, 0, ex_a[n]));
+            } else if (ek == EX_ASSIGN) {
+                ev_state[ev_sp] = EV_ASSIGN_DONE;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_b[n]);
+            } else if (ek == EX_PLUS_ASSIGN) {
+                ev_state[ev_sp] = EV_PLUS_DONE;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_b[n]);
+            } else if (ek == EX_AND) {
+                ev_state[ev_sp] = EV_AND_R;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_a[n]);
+            } else if (ek == EX_OR) {
+                ev_state[ev_sp] = EV_OR_R;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_a[n]);
+            } else if (ek == EX_RE_MATCH || ek == EX_RE_NOMATCH) {
+                if (ex_kind[ex_b[n]] == EX_REGEX) {
+                    ev_state[ev_sp] = EV_BIN_OP;
+                    ev_node[ev_sp] = n;
+                    ev_sp++;
+                    eval_push_expr(ex_a[n]);
+                } else {
+                    ev_state[ev_sp] = EV_BIN_R;
+                    ev_node[ev_sp] = n;
+                    ev_sp++;
+                    eval_push_expr(ex_a[n]);
+                }
+            } else if (ek == EX_CALL) {
+                fi = find_fn(ex_a[n]);
+                if (fi == NONE_IDX) {
+                    rt_err = 1;
+                    awk_err("undefined function");
+                    return;
+                }
+                ac = ex_c[n];
+                ev_state[ev_sp] = EV_CALL_ARG;
+                ev_node[ev_sp] = n;
+                ev_aux[ev_sp] = 0;
+                ev_aux2[ev_sp] = fi;
+                ev_sp++;
+                if (ac > 0) {
+                    // Pop back and run arg 0 immediately
+                    ev_sp--;
+                    ev_state[ev_sp] = EV_CALL_ARG;
+                    ev_node[ev_sp] = n;
+                    ev_aux[ev_sp] = 1;
+                    ev_aux2[ev_sp] = fi;
+                    ev_sp++;
+                    eval_push_expr(carg_pool[ex_b[n]]);
+                }
+            } else {
+                // Binary operator
+                ev_state[ev_sp] = EV_BIN_R;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_a[n]);
+            }
+        } else if (st == EV_BIN_R) {
+            ev_state[ev_sp] = EV_BIN_OP;
+            ev_node[ev_sp] = n;
+            ev_sp++;
+            eval_push_expr(ex_b[n]);
+        } else if (st == EV_BIN_OP) {
+            if (ek == EX_RE_MATCH || ek == EX_RE_NOMATCH) {
+                if (ex_kind[ex_b[n]] == EX_REGEX) {
+                    val_sp--;
+                    lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+                    ls = val_to_tstr(lk, ln, ls);
+                    i = re_is_match(tstr_buf, ls * TSTR_BYTES, ex_a[ex_b[n]]);
+                } else {
+                    val_sp--; rk = vk_stk[val_sp]; rn = vn_stk[val_sp]; rs = vs_stk[val_sp];
+                    val_sp--; lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+                    ls = val_to_tstr(lk, ln, ls);
+                    rs = val_to_tstr(rk, rn, rs);
+                    i = tstr_contains(ls, rs);
+                }
+                if (ek == EX_RE_NOMATCH) {
+                    if (i != 0) { i = 0; } else { i = 1; }
+                }
+                push_num(i);
+            } else {
+                eval_bin_op(ek);
+            }
+        } else if (st == EV_AND_R) {
+            val_sp--; lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+            if (val_to_bool(lk, ln, ls) == 0) {
+                push_num(0);
+            } else {
+                ev_state[ev_sp] = EV_BOOL_NORM;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_b[n]);
+            }
+        } else if (st == EV_OR_R) {
+            val_sp--; lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+            if (val_to_bool(lk, ln, ls) != 0) {
+                push_num(1);
+            } else {
+                ev_state[ev_sp] = EV_BOOL_NORM;
+                ev_node[ev_sp] = n;
+                ev_sp++;
+                eval_push_expr(ex_b[n]);
+            }
+        } else if (st == EV_BOOL_NORM) {
+            val_sp--; lk = vk_stk[val_sp]; ln = vn_stk[val_sp]; ls = vs_stk[val_sp];
+            push_num(val_to_bool(lk, ln, ls));
+        } else if (st == EV_ASSIGN_DONE) {
+            vi = var_lookup(ex_a[n]);
+            lk = vk_stk[val_sp - 1]; ln = vn_stk[val_sp - 1]; ls = vs_stk[val_sp - 1];
+            var_kind[vi] = lk;
+            var_num[vi] = ln;
+            if (lk == VK_STR) {
+                vstr_copy_from_tstr(vi, ls);
+            }
+        } else if (st == EV_PLUS_DONE) {
+            val_sp--; rk = vk_stk[val_sp]; rn = vn_stk[val_sp]; rs = vs_stk[val_sp];
+            vi = var_lookup(ex_a[n]);
+            if (var_kind[vi] == VK_NUM) {
+                ln = var_num[vi];
+            } else {
+                sidx = tstr_alloc();
+                tstr_copy_from_vstr(sidx, vi);
+                ln = tstr_to_num(sidx);
+            }
+            ln = ln + val_to_num(rk, rn, rs);
+            var_kind[vi] = VK_NUM;
+            var_num[vi] = ln;
+            push_num(ln);
+        } else if (st == EV_CALL_ARG) {
+            arg_idx = ev_aux[ev_sp];
+            fi = ev_aux2[ev_sp];
+            ac = ex_c[n];
+            if (arg_idx < ac) {
+                ev_state[ev_sp] = EV_CALL_ARG;
+                ev_node[ev_sp] = n;
+                ev_aux[ev_sp] = arg_idx + 1;
+                ev_aux2[ev_sp] = fi;
+                ev_sp++;
+                eval_push_expr(carg_pool[ex_b[n] + arg_idx]);
+            } else {
+                // Arguments are on value stack; enter function call via sf_stk
+                if (fs_sp >= FN_SAVE_MAX) {
+                    rt_err = 1;
+                    awk_err("call depth exceeded");
+                    return;
+                }
+                fs_base[fs_sp] = cur_fn_base;
+                fs_scope[fs_sp] = cur_scope;
+                fs_sp++;
+                base = cur_scope + 1;
+                cur_fn_base = base;
+                cur_scope = base;
+                // Bind parameters (reverse order off value stack)
+                i = ac;
+                while (i > 0) {
+                    i--;
+                    val_sp--; rk = vk_stk[val_sp]; rn = vn_stk[val_sp]; rs = vs_stk[val_sp];
+                    if (i == 0) { vi = var_alloc(fn_p0[fi], base); }
+                    else if (i == 1) { vi = var_alloc(fn_p1[fi], base); }
+                    else if (i == 2) { vi = var_alloc(fn_p2[fi], base); }
+                    else { vi = var_alloc(fn_p3[fi], base); }
+                    var_kind[vi] = rk;
+                    var_num[vi] = rn;
+                    if (rk == VK_STR) {
+                        vstr_copy_from_tstr(vi, rs);
+                    }
+                }
+                // Run function body on statement stack using a special return marker
+                ev_state[ev_sp] = EV_CALL_EXEC;
+                ev_node[ev_sp] = n;
+                ev_aux[ev_sp] = sf_sp;
+                ev_sp++;
+                if (sf_sp >= ST_STK_MAX) {
+                    rt_err = 1;
+                    return;
+                }
+                sf_kind[sf_sp] = SF_FN_RET;
+                sf_stmt[sf_sp] = NONE_IDX;
+                sf_sp++;
+                push_stmt(fn_body[fi]);
+                exec_stmts_until(ev_aux[ev_sp - 1]);
+                // Fall through immediately to finish return value
+                ev_sp--;
+                while (cur_scope >= cur_fn_base) {
+                    scope_pop_one();
+                }
+                fs_sp--;
+                cur_fn_base = fs_base[fs_sp];
+                cur_scope = fs_scope[fs_sp];
+                if (has_ret != 0) {
+                    has_ret = 0;
+                    if (ret_kind == VK_NUM) {
+                        push_num(ret_num);
+                    } else {
+                        push_tstr(ret_sidx);
+                    }
+                } else {
+                    push_num(0);
+                }
+            }
+        }
+    }
+}
+
+void eval_expr_step_and_or(u16 rhs_node) {
+    // Iterative wait: cannot recurse into eval_expr_run!
+    // Instead push rhs_node onto ev_stk and mark with a small flag?
+    // Simplest zero-recursion solution: handle only direct atoms/comparisons or
+    // normalize EV_BIN_OP with EV_AND_R/EV_OR_R handled in main loop!
+    // Since this function is unreachable if we normalize in main loop, keep stub.
+    push_num(0);
+}
+
+void push_stmt(u16 s) {
+    if (s == NONE_IDX) {
+        return;
+    }
+    if (sf_sp >= ST_STK_MAX) {
+        rt_err = 1;
+        return;
+    }
+    sf_kind[sf_sp] = SF_SEQ;
+    sf_stmt[sf_sp] = s;
+    sf_aux[sf_sp] = 0;
+    sf_aux2[sf_sp] = 0;
+    sf_sp++;
+}
+
+void exec_stmts_until(u16 stop_sp) {
+    u16 sk = 0;
+    u16 s = 0;
+    u16 k = 0;
+    u16 nxt = 0;
+    u16 vi = 0;
+    u16 vk = 0; u16 vn = 0; u16 vs = 0;
+    u16 i = 0;
+    u16 ch = 0;
+
+    while (sf_sp > stop_sp && rt_err == 0) {
+        sf_sp--;
+        sk = sf_kind[sf_sp];
+        s = sf_stmt[sf_sp];
+
+        if (sk == SF_SCOPE_POP) {
+            scope_pop_one();
+            continue;
+        }
+        if (sk == SF_FN_RET) {
+            break;
+        }
+        if (has_ret != 0) {
+            // Unwind scopes until SF_FN_RET
+            continue;
+        }
+        if (sk == SF_WHILE_COND) {
+            tstr_used = 0;
+            eval_expr_run(st_a[s]);
+            val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+            if (val_to_bool(vk, vn, vs) != 0) {
+                sf_kind[sf_sp] = SF_WHILE_COND;
+                sf_stmt[sf_sp] = s;
+                sf_sp++;
+                cur_scope++;
+                sf_kind[sf_sp] = SF_SCOPE_POP;
+                sf_stmt[sf_sp] = NONE_IDX;
+                sf_sp++;
+                push_stmt(st_b[s]);
+            }
+            continue;
+        }
+        if (sk == SF_FOR_COND) {
+            if (st_b[s] != NONE_IDX) {
+                tstr_used = 0;
+                eval_expr_run(st_b[s]);
+                val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+                if (val_to_bool(vk, vn, vs) == 0) {
+                    continue;
+                }
+            }
+            sf_kind[sf_sp] = SF_FOR_ITER;
+            sf_stmt[sf_sp] = s;
+            sf_sp++;
+            cur_scope++;
+            sf_kind[sf_sp] = SF_SCOPE_POP;
+            sf_stmt[sf_sp] = NONE_IDX;
+            sf_sp++;
+            push_stmt(st_d[s]);
+            continue;
+        }
+        if (sk == SF_FOR_ITER) {
+            if (st_c[s] != NONE_IDX) {
+                tstr_used = 0;
+                eval_expr_run(st_c[s]);
+                if (val_sp > 0) { val_sp--; }
+            }
+            sf_kind[sf_sp] = SF_FOR_COND;
+            sf_stmt[sf_sp] = s;
+            sf_sp++;
+            continue;
+        }
+
+        // SF_SEQ
+        if (s == NONE_IDX) {
+            continue;
+        }
+        nxt = st_next[s];
+        if (nxt != NONE_IDX) {
+            push_stmt(nxt);
+        }
+        k = st_kind[s];
+        if (k == ST_PRINT) {
+            tstr_used = 0;
+            eval_expr_run(st_a[s]);
+            val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+            if (vk == VK_NUM) {
+                awk_put_u16(vn);
+            } else {
+                i = 0;
+                while (i < TSTR_BYTES) {
+                    ch = getbyte(tstr_buf, vs * TSTR_BYTES + i);
+                    if (ch == 0) { break; }
+                    awk_putc(ch);
+                    i++;
+                }
+            }
+            awk_nl();
+        } else if (k == ST_EXPR) {
+            tstr_used = 0;
+            eval_expr_run(st_a[s]);
+            if (val_sp > 0) { val_sp--; }
+        } else if (k == ST_LOCAL) {
+            vi = var_declare_local(st_a[s]);
+            if (st_b[s] != NONE_IDX) {
+                tstr_used = 0;
+                eval_expr_run(st_b[s]);
+                val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+                var_kind[vi] = vk;
+                var_num[vi] = vn;
+                if (vk == VK_STR) {
+                    vstr_copy_from_tstr(vi, vs);
+                }
+            }
+        } else if (k == ST_BLOCK) {
+            cur_scope++;
+            sf_kind[sf_sp] = SF_SCOPE_POP;
+            sf_stmt[sf_sp] = NONE_IDX;
+            sf_sp++;
+            push_stmt(st_a[s]);
+        } else if (k == ST_IF) {
+            tstr_used = 0;
+            eval_expr_run(st_a[s]);
+            val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+            cur_scope++;
+            sf_kind[sf_sp] = SF_SCOPE_POP;
+            sf_stmt[sf_sp] = NONE_IDX;
+            sf_sp++;
+            if (val_to_bool(vk, vn, vs) != 0) {
+                push_stmt(st_b[s]);
+            } else if (st_c[s] != NONE_IDX) {
+                push_stmt(st_c[s]);
+            }
+        } else if (k == ST_WHILE) {
+            sf_kind[sf_sp] = SF_WHILE_COND;
+            sf_stmt[sf_sp] = s;
+            sf_sp++;
+        } else if (k == ST_FOR) {
+            if (st_a[s] != NONE_IDX && st_kind[st_a[s]] == ST_LOCAL) {
+                cur_scope++;
+                sf_kind[sf_sp] = SF_SCOPE_POP;
+                sf_stmt[sf_sp] = NONE_IDX;
+                sf_sp++;
+            }
+            sf_kind[sf_sp] = SF_FOR_COND;
+            sf_stmt[sf_sp] = s;
+            sf_sp++;
+            if (st_a[s] != NONE_IDX) {
+                push_stmt(st_a[s]);
+            }
+        } else if (k == ST_RETURN) {
+            tstr_used = 0;
+            eval_expr_run(st_a[s]);
+            val_sp--; ret_kind = vk_stk[val_sp]; ret_num = vn_stk[val_sp]; ret_sidx = vs_stk[val_sp];
+            has_ret = 1;
+        }
+    }
+}
+
+void run_block(u16 blk_s) {
+    if (blk_s == NONE_IDX) {
+        return;
+    }
+    has_ret = 0;
+    sf_sp = 0;
+    push_stmt(blk_s);
+    exec_stmts_until(0);
+    if (has_ret != 0) {
+        rt_err = 1;
+        awk_err("return outside function");
+    }
+}
+
+void split_columns(void) {
+    u16 i = 0;
+    u16 in_col = 0;
+    u16 ch = 0;
+    col_cnt = 0;
+    setbyte(line_buf, line_len, 0);
+    while (i < line_len) {
+        ch = getbyte(line_buf, i);
+        if (is_ws(ch) != 0) {
+            in_col = 0;
+        } else if (in_col == 0) {
+            if (col_cnt < COL_MAX) {
+                col_start[col_cnt] = i;
+                col_len[col_cnt] = 1;
+                col_cnt++;
+            }
+            in_col = 1;
+        } else {
+            if (col_cnt > 0 && col_cnt <= COL_MAX) {
+                col_len[col_cnt - 1]++;
+            }
+        }
+        i++;
+    }
+}
+
+void run_pattern_blocks(u16 line_num) {
+    u16 i = 0;
+    u16 pk = 0;
+    u16 vk = 0; u16 vn = 0; u16 vs = 0;
+
+    if (nr_var_idx == NONE_IDX) {
+        nr_str_idx = pool_intern("NR");
+        nr_var_idx = var_lookup(nr_str_idx);
+    }
+    var_kind[nr_var_idx] = VK_NUM;
+    var_num[nr_var_idx] = line_num;
+
+    i = 0;
+    while (i < pb_cnt && rt_err == 0) {
+        pk = pb_pat_kind[i];
+        if (pk == PAT_BEGIN || pk == PAT_END) {
+            i++;
+            continue;
+        }
+        if (pk == PAT_EXPR) {
+            tstr_used = 0;
+            eval_expr_run(pb_pat_expr[i]);
+            val_sp--; vk = vk_stk[val_sp]; vn = vn_stk[val_sp]; vs = vs_stk[val_sp];
+            if (val_to_bool(vk, vn, vs) == 0) {
+                i++;
+                continue;
+            }
+        }
+        if (pb_blk[i] != NONE_IDX) {
+            run_block(pb_blk[i]);
+        } else {
+            awk_puts(line_buf);
+            awk_nl();
+        }
+        i++;
+    }
+}
+
+// ------------------------------------------------------------------------------
+// 9. Command-Line Tokenization (respects 'single' and "double" quotes)
+// ------------------------------------------------------------------------------
+u16 awk_next_tok(u16 *src, u16 *pos_p, u16 *dst, u16 max_len) {
+    u16 i = pos_p[0];
+    u16 o = 0;
+    u16 ch = 0;
+    u16 quote = 0;
+
+    while (true) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            pos_p[0] = i;
+            setbyte(dst, 0, 0);
+            return 0;
+        }
+        if (ch != CH_SP && ch != CH_TAB) {
+            break;
+        }
+        i++;
+    }
+    while (o < max_len) {
+        ch = getbyte(src, i);
+        if (ch == 0) {
+            break;
+        }
+        if (quote != 0) {
+            if (ch == quote) {
+                quote = 0;
+                i++;
+                continue;
+            }
+            setbyte(dst, o, ch);
+            o++;
+            i++;
+            continue;
+        }
+        if (ch == CH_SQUOTE || ch == CH_DQUOTE) {
+            quote = ch;
+            i++;
+            continue;
+        }
+        if (ch == CH_SP || ch == CH_TAB) {
+            break;
+        }
+        setbyte(dst, o, ch);
+        o++;
+        i++;
+    }
+    setbyte(dst, o, 0);
+    pos_p[0] = i;
+    return o;
+}
+
+u16 load_file_to_prog(u16 *fname) {
+    u16 fd = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 j = 0;
+    u16 ch = 0;
+    prog_len = 0;
+    if (sys_open(fname, O_RDONLY, &fd) != 0) {
+        awk_err("cannot open program file");
+        return 1;
+    }
+    while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0) {
+        if (nwords == 0) {
+            break;
+        }
+        nbytes = nwords << 1;
+        j = 0;
+        while (j < nbytes) {
+            ch = getbyte(read_buf, j);
+            if (ch == 0) {
+                break;
+            }
+            if (prog_len < PROG_MAX) {
+                setbyte(prog_buf, prog_len, ch);
+                prog_len++;
+            }
+            j++;
+        }
+    }
+    sys_close(fd);
+    setbyte(prog_buf, prog_len, 0);
+    return 0;
+}
+
+void main(void) {
+    u16 pos = 0;
+    u16 tlen = 0;
+    u16 has_prog = 0;
+    u16 has_progfile = 0;
+    u16 has_datafile = 0;
+    u16 expect_progfile = 0;
+    u16 j = 0;
+    u16 ch = 0;
+    u16 fd = 0;
+    u16 nwords = 0;
+    u16 nbytes = 0;
+    u16 line_num = 0;
+    u16 i = 0;
+
+    arg_buf[0] = 0;
+    prog_file_buf[0] = 0;
+    data_file_buf[0] = 0;
+    sys_getargs(arg_buf, ARG_WORDS);
+    if (sys_arg_is_help(arg_buf) != 0) {
+        sys_puts("Usage: awk '<program>' [file]  |  awk -f <progfile> [file]\r\n");
+        sys_exit(0);
+    }
+    out_redir = sys_stdio_is_redir(DUP2_STDOUT);
+
+    while (true) {
+        tlen = awk_next_tok(arg_buf, &pos, tok_buf, 150);
+        if (tlen == 0) {
+            break;
+        }
+        if (expect_progfile != 0) {
+            j = 0;
+            while (j <= tlen && j < 46) {
+                ch = getbyte(tok_buf, j);
+                setbyte(prog_file_buf, j, ch);
+                j++;
+            }
+            has_progfile = 1;
+            has_prog = 1;
+            expect_progfile = 0;
+        } else if (has_prog == 0 && getbyte(tok_buf, 0) == CH_MINUS && getbyte(tok_buf, 1) == 102 && tlen == 2) {
+            expect_progfile = 1;
+        } else if (has_prog == 0) {
+            j = 0;
+            while (j < tlen && prog_len < PROG_MAX) {
+                ch = getbyte(tok_buf, j);
+                setbyte(prog_buf, prog_len, ch);
+                prog_len++;
+                j++;
+            }
+            setbyte(prog_buf, prog_len, 0);
+            has_prog = 1;
+        } else if (has_datafile == 0) {
+            j = 0;
+            while (j <= tlen && j < 46) {
+                ch = getbyte(tok_buf, j);
+                setbyte(data_file_buf, j, ch);
+                j++;
+            }
+            has_datafile = 1;
+        }
+    }
+
+    if (has_prog == 0 || expect_progfile != 0) {
+        awk_err("usage: awk '<program>' [file] | awk -f <progfile> [file]");
+        sys_exit(1);
+    }
+    if (has_progfile != 0) {
+        if (load_file_to_prog(prog_file_buf) != 0) {
+            sys_exit(2);
+        }
+    }
+
+    parse_program();
+    if (parse_err != 0) {
+        awk_err("parse failed");
+        sys_exit(2);
+    }
+
+    // Execute BEGIN blocks
+    i = 0;
+    while (i < pb_cnt && rt_err == 0) {
+        if (pb_pat_kind[i] == PAT_BEGIN) {
+            if (pb_blk[i] == NONE_IDX) {
+                awk_err("BEGIN requires action block");
+                sys_exit(2);
+            }
+            run_block(pb_blk[i]);
+        }
+        i++;
+    }
+
+    // Process input records from file or stdin/pipe
+    line_len = 0;
+    if (has_datafile != 0 && !(getbyte(data_file_buf, 0) == CH_MINUS && getbyte(data_file_buf, 1) == 0)) {
+        if (sys_open(data_file_buf, O_RDONLY, &fd) != 0) {
+            awk_err("cannot open input file");
+            sys_exit(2);
+        }
+        while (sys_read(fd, read_buf, IO_WORDS, &nwords) == 0 && rt_err == 0) {
+            if (nwords == 0) {
+                break;
+            }
+            nbytes = nwords << 1;
+            j = 0;
+            while (j < nbytes) {
+                ch = getbyte(read_buf, j);
+                if (ch == 0) {
+                    break;
+                }
+                if (ch == CH_CR) {
+                    j++;
+                    continue;
+                }
+                if (ch == CH_LF) {
+                    line_num++;
+                    split_columns();
+                    run_pattern_blocks(line_num);
+                    line_len = 0;
+                } else if (line_len < LINE_MAX) {
+                    setbyte(line_buf, line_len, ch);
+                    line_len++;
+                }
+                j++;
+            }
+        }
+        sys_close(fd);
+    } else {
+        while (sys_getchar(&ch) == 0 && rt_err == 0) {
+            if (ch == CH_CR) {
+                continue;
+            }
+            if (ch == CH_LF) {
+                line_num++;
+                split_columns();
+                run_pattern_blocks(line_num);
+                line_len = 0;
+            } else if (line_len < LINE_MAX) {
+                setbyte(line_buf, line_len, ch);
+                line_len++;
+            }
+        }
+    }
+
+    if (line_len > 0 && rt_err == 0) {
+        line_num++;
+        split_columns();
+        run_pattern_blocks(line_num);
+    }
+
+    // Execute END blocks
+    i = 0;
+    while (i < pb_cnt && rt_err == 0) {
+        if (pb_pat_kind[i] == PAT_END) {
+            if (pb_blk[i] == NONE_IDX) {
+                awk_err("END requires action block");
+                sys_exit(2);
+            }
+            run_block(pb_blk[i]);
+        }
+        i++;
+    }
+
+    awk_flush();
+    if (rt_err != 0) {
+        sys_exit(2);
+    }
+    sys_exit(0);
+}

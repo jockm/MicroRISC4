@@ -2,10 +2,10 @@
 
 Roadmap: `Documentation/road_to_phase8.md` (Phase 7 closed & logged at `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Current Step: 8.4 — Port `chawk` (`Superchig/chawk`) to ACT4 / Mr OS
+## Current Step: 8.5 — Pano Logic G2 rev C Final Check (Last)
 - Primary target: **Colorlight 5A-75B** (`cl5-sdram-8core`); **Pano Logic G2** saved for Track 8.5 (last).
-- Goal: Faithfully port `Superchig/chawk` to `mr4src/act4/apps/awk.a4` (`awk.prg`) using fixed static arenas, explicit parser stack, `u16` arithmetic, pipe support, and `tools/test_awk.py`.
-- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`lib/net.a4` `net_listen`/`net_accept` + `ping`/`nc`/`httpget`/`fget`/`netstat` `.PRG` apps built cleanly).
+- Goal: Investigate `panog2_mii_mac.v` +14.5K LUT delta on 32c+Eth, verify live 32c/48c + Ethernet, TCP/IP utils, and `awk.prg`.
+- Completed: **8.1** (`e7ee346`, `ddcb18d`), **8.2** (`9f656a4`), **8.3** (`f48e125`), **8.4** (`mr4src/act4/apps/awk.a4` → `build/os/awk.prg`, `tools/test_awk.py` **10/10** pass).
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

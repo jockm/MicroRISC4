@@ -4,10 +4,11 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
 
 ## Remaining Items (`Road_to_Pocket_Supercomputer.md`)
 - [x] **PS-1: 256-Core MR4 Node (`16×16`)** — Closed (Phase 4 Track M): 2-level ASAP7 closure (`9.15 mm²`, `1 MB` SRAM, `0` DRC, `2.48 GHz` tile / `962 MHz` chip, `2.45 W` @ `962 MHz`), Verilator 256-core sim PASS.
-- [ ] **PS-2: Hierarchical Cluster Addressing & `Mr4NodeGateway` RTL** *(Next)*
-  - Extend `Mr4MeshRouter` + `NOC_DST_CORE[15:0]` for `{node_id[7:0], tile_id[7:0]}` matching (move MBOX bit out of address or use `NOC_MBOX_SEND`).
-  - Add 2-VC credit-based N/S/E/W edge concentrators (`Mr4NodeGateway`) with `VC_DATA`/`VC_CTRL` separation.
-  - Add 4-Node (`2×2 × 4×4 = 64`-core) multi-node Verilator TB verifying cross-node `send`/`recv`/Trap 14 and spanning-tree broadcast boot.
+- [ ] **PS-2: Hierarchical Cluster Addressing & `Mr4NodeGateway` RTL** *(In Progress — Core RTL + ROHD verified)*
+  - [x] `Mr4MeshRouter` opt-in `enableClusterRouting` (`{node_id, tile_id}` XY/Torus routing, zero single-node impact).
+  - [x] `Mr4NodeGateway` (`hdl/mr4/lib/mr4_node_gateway.dart`): 2-VC credit-based N/S/E/W edge concentrators, strict `VC_CTRL` priority bypass, 1-cycle credit return, pure-XY lane dispatch (`dst_tile_x` on N/S, `dst_tile_y` on E/W), boot wave passthrough.
+  - [x] `Mr4ClusterNodeFabric` + `node_gateway_test.dart` **3/3 pass** (incl. 4-Node `2×2 × 4×4 = 64` routers, cross-node XY + Trap 14 `VC_CTRL`); `mesh_router_vf_test` + `node256_test` **3/3 pass**.
+  - [ ] Remaining: wire full CPU tiles (`Mr4MeshTile`) into a 4-Node Verilator TB proving software `send`/`recv`/Trap 14 and spanning-tree boot broadcast across 4 nodes.
 - [ ] **PS-3: Multi-FPGA Mini-Cluster Prototype**
   - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 LVDS/serial Gateway links running one unified ACT4 CSP program (100–200 live cores).
 - [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)**

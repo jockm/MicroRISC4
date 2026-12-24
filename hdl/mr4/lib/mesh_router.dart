@@ -25,6 +25,12 @@ class Mr4MeshRouter extends Module {
   final int xWidth;
   final int yWidth;
   final int coreIdWidth;
+  final int nodeXWidth;
+  final int nodeYWidth;
+  final int nodeIdWidth;
+  final bool enableClusterRouting;
+  final int clusterCols;
+  final int clusterRows;
   final bool torus;
   final bool pipelineRouter;
   final bool lowPowerIdleHold;
@@ -37,6 +43,11 @@ class Mr4MeshRouter extends Module {
     required Logic clk,
     required Logic reset,
     required Logic tileId,
+    // Optional Stage PS-2 hierarchical cluster addressing: id = {node_id, tile_id}
+    Logic? nodeId,
+    this.enableClusterRouting = false,
+    this.clusterCols = 16,
+    this.clusterRows = 16,
     // North port
     required Logic nInValid,
     required Logic nInType,
@@ -80,17 +91,38 @@ class Mr4MeshRouter extends Module {
     super.definitionName,
   })  : xWidth = coordWidth(meshCols),
         yWidth = coordWidth(meshRows),
-        coreIdWidth = coordWidth(meshCols) + coordWidth(meshRows) {
+        nodeXWidth = enableClusterRouting ? coordWidth(clusterCols) : 0,
+        nodeYWidth = enableClusterRouting ? coordWidth(clusterRows) : 0,
+        nodeIdWidth = enableClusterRouting
+            ? (coordWidth(clusterCols) + coordWidth(clusterRows))
+            : 0,
+        coreIdWidth = (coordWidth(meshCols) + coordWidth(meshRows)) +
+            (enableClusterRouting
+                ? (coordWidth(clusterCols) + coordWidth(clusterRows))
+                : 0) {
     assert(_isPow2(meshCols) && meshRows >= 2,
         'meshCols must be power of two >= 2 and meshRows >= 2 (got ${meshCols}x$meshRows)');
     assert(!torus || _isPow2(meshRows),
         'Torus wrap-around requires meshRows to be a power of two >= 2 (got ${meshCols}x$meshRows)');
+    if (enableClusterRouting) {
+      assert(_isPow2(clusterCols) && _isPow2(clusterRows),
+          'clusterCols/clusterRows must be power of two >= 2 (got ${clusterCols}x$clusterRows)');
+      assert(nodeId != null,
+          'nodeId is required when enableClusterRouting is true');
+    }
 
     const dw = MicroRISC4Constants.dataWidth;
+    final localIdWidth = xWidth + yWidth;
 
     clk = addInput('clk', clk);
     reset = addInput('reset', reset);
-    tileId = addInput('tile_id', tileId, width: coreIdWidth);
+    tileId = addInput('tile_id', tileId, width: localIdWidth);
+    final Logic? myNodeIdIn = enableClusterRouting
+        ? addInput('node_id', nodeId!, width: nodeIdWidth)
+        : null;
+    final Logic fullMyId = enableClusterRouting
+        ? [myNodeIdIn!, tileId].concat()
+        : tileId;
 
     // Direction inputs
     final inV = [
@@ -195,7 +227,7 @@ class Mr4MeshRouter extends Module {
         reset: reset,
         inValid: lV,
         inType: lT,
-        inSrcCore: tileId,
+        inSrcCore: fullMyId,
         inDstCore: lDc,
         inPayload: lP,
         coreIdWidth: coreIdWidth,
@@ -213,43 +245,106 @@ class Mr4MeshRouter extends Module {
     // Unified 5-input stream array: 0=N, 1=S, 2=E, 3=W, 4=L
     final srcV = pipelineRouter ? bufV : [...bufV, lV];
     final srcT = pipelineRouter ? bufT : [...bufT, lT];
-    final srcSc = pipelineRouter ? bufSc : [...bufSc, tileId];
+    final srcSc = pipelineRouter ? bufSc : [...bufSc, fullMyId];
     final srcDc = pipelineRouter ? bufDc : [...bufDc, lDc];
     final srcP = pipelineRouter ? bufP : [...bufP, lP];
 
     // 2. XY Route Decode per input port (purely from registered head-of-line dst!)
+    //    When enableClusterRouting=true, id = {node_y, node_x, tile_y, tile_x}:
+    //      - If dst_node == my_node: route locally on (tile_x, tile_y).
+    //      - If dst_node != my_node: route toward the inter-node XY edge
+    //        (node_x first -> E/W die edge, then node_y -> S/N die edge).
     final myX = tileId.slice(xWidth - 1, 0);
-    final myY = tileId.slice(coreIdWidth - 1, xWidth);
+    final myY = tileId.slice(localIdWidth - 1, xWidth);
     final halfX = Const(meshCols >> 1, width: xWidth);
     final halfY = Const(meshRows >> 1, width: yWidth);
+
+    final myNX = enableClusterRouting
+        ? myNodeIdIn!.slice(nodeXWidth - 1, 0)
+        : null;
+    final myNY = enableClusterRouting
+        ? myNodeIdIn!.slice(nodeIdWidth - 1, nodeXWidth)
+        : null;
+    final halfNX = enableClusterRouting
+        ? Const(clusterCols >> 1, width: nodeXWidth)
+        : null;
+    final halfNY = enableClusterRouting
+        ? Const(clusterRows >> 1, width: nodeYWidth)
+        : null;
 
     // routeReq[inPort][outPort]: 1 if inPort is valid and targets outPort
     // Out ports: 0=N, 1=S, 2=E, 3=W, 4=L
     final routeReq = List.generate(5, (i) {
       final dstX = srcDc[i].slice(xWidth - 1, 0);
-      final dstY = srcDc[i].slice(coreIdWidth - 1, xWidth);
+      final dstY = srcDc[i].slice(localIdWidth - 1, xWidth);
       final xEq = dstX.eq(myX);
       final yEq = dstY.eq(myY);
+
+      final Logic localEast;
+      final Logic localWest;
+      final Logic localSouth;
+      final Logic localNorth;
+
+      if (torus) {
+        final dx = dstX - myX;
+        final dy = dstY - myY;
+        localEast = (~xEq) & dx.lte(halfX);
+        localWest = (~xEq) & (~dx.lte(halfX));
+        localSouth = xEq & (~yEq) & dy.lte(halfY);
+        localNorth = xEq & (~yEq) & (~dy.lte(halfY));
+      } else {
+        localEast = (~xEq) & dstX.gt(myX);
+        localWest = (~xEq) & (~dstX.gt(myX));
+        localSouth = xEq & (~yEq) & dstY.gt(myY);
+        localNorth = xEq & (~yEq) & (~dstY.gt(myY));
+      }
+      final localHere = xEq & yEq;
 
       final Logic goEast;
       final Logic goWest;
       final Logic goSouth;
       final Logic goNorth;
+      final Logic goLocal;
 
-      if (torus) {
-        final dx = dstX - myX;
-        final dy = dstY - myY;
-        goEast = (~xEq) & dx.lte(halfX);
-        goWest = (~xEq) & (~dx.lte(halfX));
-        goSouth = xEq & (~yEq) & dy.lte(halfY);
-        goNorth = xEq & (~yEq) & (~dy.lte(halfY));
+      if (enableClusterRouting) {
+        final dstNode = srcDc[i].slice(coreIdWidth - 1, localIdWidth);
+        final dstNX = dstNode.slice(nodeXWidth - 1, 0);
+        final dstNY = dstNode.slice(nodeIdWidth - 1, nodeXWidth);
+        final nxEq = dstNX.eq(myNX!);
+        final nyEq = dstNY.eq(myNY!);
+        final isLocalNode = nxEq & nyEq;
+
+        final Logic remEast;
+        final Logic remWest;
+        final Logic remSouth;
+        final Logic remNorth;
+
+        if (torus) {
+          final dnx = dstNX - myNX;
+          final dny = dstNY - myNY;
+          remEast = (~nxEq) & dnx.lte(halfNX!);
+          remWest = (~nxEq) & (~dnx.lte(halfNX));
+          remSouth = nxEq & (~nyEq) & dny.lte(halfNY!);
+          remNorth = nxEq & (~nyEq) & (~dny.lte(halfNY));
+        } else {
+          remEast = (~nxEq) & dstNX.gt(myNX);
+          remWest = (~nxEq) & (~dstNX.gt(myNX));
+          remSouth = nxEq & (~nyEq) & dstNY.gt(myNY);
+          remNorth = nxEq & (~nyEq) & (~dstNY.gt(myNY));
+        }
+
+        goEast = mux(isLocalNode, localEast, remEast);
+        goWest = mux(isLocalNode, localWest, remWest);
+        goSouth = mux(isLocalNode, localSouth, remSouth);
+        goNorth = mux(isLocalNode, localNorth, remNorth);
+        goLocal = isLocalNode & localHere;
       } else {
-        goEast = (~xEq) & dstX.gt(myX);
-        goWest = (~xEq) & (~dstX.gt(myX));
-        goSouth = xEq & (~yEq) & dstY.gt(myY);
-        goNorth = xEq & (~yEq) & (~dstY.gt(myY));
+        goEast = localEast;
+        goWest = localWest;
+        goSouth = localSouth;
+        goNorth = localNorth;
+        goLocal = localHere;
       }
-      final goLocal = xEq & yEq;
 
       return <Logic>[
         srcV[i] & goNorth, // 0 = N

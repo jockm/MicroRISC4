@@ -35,6 +35,17 @@
 # CL5_BAUD       = 115200
 # CL5_CLOCK_MHZ  = 48
 
+# PANO_VM        = ise-vm
+# PANO_VM_DIR    = /tmp/mr4_pano
+# PANO_PART      = xc6slx100-3-fgg484
+# PANO_PORT      = /dev/tty.usbserial-XXXX
+# PANO_BAUD      = 1000000
+# PANO_CLOCK_MHZ = 24
+# PANO_MEM_WORDS = 8192
+# PANO_HEX       = panog2_echo_8k.hex
+# PANO_BIT       = build/panog2/panog2_mr4_top.bit
+# SV2V           = sv2v
+
 # --- ASIC / ORFS / SRAM -------------------------------------------------------
 
 # ASIC_PLATFORM      = nangate45

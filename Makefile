@@ -282,6 +282,7 @@ SIM_PROGRAM    ?= $(BUILD_DIR)/monitor.bin
         generate generate-ulx3s ulx3s-bit ulx3s-mr4os ulx3s-mesh16-mr4os ulx3s-mesh32 ulx3s-mesh40 ulx3s-timing ulx3s-prog ulx3s-flash ulx3s-term \
         cl5-detect cl5-blinky cl5-blinky-prog cl5-uart-test cl5-uart-prog \
         generate-cl5 cl5-bit cl5-mr4os cl5-sdram-8core cl5-timing cl5-prog cl5-flash cl5-term \
+        pano-vm-check pano-build pano-prog pano-term \
         generate-asic asic-check asic-flow \
         generate-asic-tile asic-tile-check asic-tile-flow asic-quad-flow \
         generate-tiny tiny-check tiny-sim tiny-flow tiny-gls \
@@ -853,6 +854,62 @@ cl5-term:
 		echo "[FAIL] No USB serial port found: connect the J19 USB-UART adapter, or pass CL5_PORT=/dev/..."; exit 1; \
 	fi
 	@$(PYTHON) $(ROHD_DIR)/boards/ulx3s/ulx3s_term.py "$(CL5_PORT)" $(CL5_BAUD)
+
+# ------------------------------------------------------------------------------
+# Pano Logic G2 rev C (Spartan-6 XC6SLX100-3, ISE 14.7 VM) Targets (Track 7.4)
+# ------------------------------------------------------------------------------
+PANO_DIR       := fpga/panog2
+PANO_BLD       := $(BUILD_DIR)/panog2
+PANO_VM        ?= ise-vm
+PANO_VM_DIR    ?= /tmp/mr4_pano
+PANO_PART      ?= xc6slx100-3-fgg484
+PANO_PORT      ?= $(firstword $(wildcard /dev/cu.usbserial-* /dev/tty.usbserial-* /dev/ttyUSB*))
+PANO_BAUD      ?= 1000000
+PANO_CLOCK_MHZ ?= 24
+PANO_MEM_WORDS ?= 8192
+PANO_HEX       ?= panog2_echo_8k.hex
+PANO_BIT       ?= $(PANO_BLD)/panog2_mr4_top.bit
+SV2V           ?= sv2v
+
+HELP_TEXT += $(NL)  make pano-vm-check            - Verify ISE 14.7 tools and JTAG chain on $(PANO_VM)
+pano-vm-check:
+	@ssh $(PANO_VM) 'mkdir -p $(PANO_VM_DIR)'
+	@scp $(PANO_DIR)/vm_check.sh $(PANO_DIR)/impact_prog.sh $(PANO_VM):$(PANO_VM_DIR)/
+	@ssh $(PANO_VM) 'bash $(PANO_VM_DIR)/vm_check.sh'
+
+HELP_TEXT += $(NL)  make pano-build               - Generate, sv2v, build bitstream on $(PANO_VM) & pull reports
+pano-build: setup
+	@mkdir -p $(PANO_BLD)
+	@cd $(ROHD_DIR) && $(DART) run bin/generate_panog2.dart \
+		--out "$(CURDIR)/$(PANO_BLD)" \
+		--mem-words $(PANO_MEM_WORDS) \
+		--clk-mhz $(PANO_CLOCK_MHZ) \
+		--baud $(PANO_BAUD) \
+		$(if $(PANO_HEX),--hex "$(PANO_HEX)",)
+	@$(SV2V) "$(PANO_BLD)/mr4_panog2_core.sv" > "$(PANO_BLD)/mr4_panog2_core.v"
+	@ssh $(PANO_VM) 'mkdir -p $(PANO_VM_DIR)'
+	@scp $(PANO_DIR)/ise_build.sh $(PANO_DIR)/panog2_mr4.ucf $(PANO_DIR)/panog2_mr4_top.v \
+		"$(PANO_BLD)/mr4_panog2_core.v" \
+		$(if $(PANO_HEX),"$(PANO_BLD)/$(PANO_HEX)",) \
+		$(PANO_VM):$(PANO_VM_DIR)/
+	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && bash ise_build.sh panog2_mr4_top $(PANO_PART) panog2_mr4.ucf panog2_mr4_top.v mr4_panog2_core.v'
+	@scp $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top.{bit,syr,par,twr} $(PANO_VM):$(PANO_VM_DIR)/panog2_mr4_top_map.mrp "$(PANO_BLD)/"
+
+HELP_TEXT += $(NL)  make pano-prog                - Program $(PANO_BIT) over JTAG via $(PANO_VM) (non-destructive)
+pano-prog:
+	@if [ ! -f "$(PANO_BIT)" ]; then \
+		echo "[FAIL] Missing $(PANO_BIT); run 'make pano-build' first."; exit 1; \
+	fi
+	@ssh $(PANO_VM) 'mkdir -p $(PANO_VM_DIR)'
+	@scp $(PANO_DIR)/impact_prog.sh "$(PANO_BIT)" $(PANO_VM):$(PANO_VM_DIR)/
+	@ssh $(PANO_VM) 'cd $(PANO_VM_DIR) && bash impact_prog.sh "$(notdir $(PANO_BIT))"'
+
+HELP_TEXT += $(NL)  make pano-term                - Open Pano G2 serial console (PANO_PORT=..., PANO_BAUD=$(PANO_BAUD))
+pano-term:
+	@if [ -z "$(PANO_PORT)" ]; then \
+		echo "[FAIL] No USB serial port found: connect the DVI-DDC USB-UART adapter, or set PANO_PORT=/dev/..."; exit 1; \
+	fi
+	@$(PYTHON) $(ROHD_DIR)/boards/ulx3s/ulx3s_term.py "$(PANO_PORT)" $(PANO_BAUD)
 
 # ------------------------------------------------------------------------------
 # ASIC RTL Generation & Structural Preflight (Road to OpenROAD, Track D.2)

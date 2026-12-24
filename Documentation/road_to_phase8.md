@@ -19,10 +19,12 @@
   - Gate `conv_ready` on `~vec_busy` (if `VectorEngine` is present).
   - Top-level wired-AND `all_conv_ready` fires 1-cycle `conv_step` rotating `slot_idx = (slot_idx + 1) % N` on the SDRAM request address adder (**0 extra BRAM**, ~40–50 FFs/core).
   - Anchor conveyor-worker stacks below the pinned window (`RSP = 0xFBFF`, `ASP = 0xF7FF`).
-- **8.1c — Benchmark on CL5 (`cl5-sdram-8core`):**
+- **8.1c — ACT4 Library, Mr OS Demo & CL5 Benchmark (`cl5-sdram-8core`):**
+  - Add **`lib/conveyor.a4`** with helper wrappers (`conv_cap_check`, `conv_base`, `conv_epoch`, `conv_slot`, `conv_flush`, `conv_ready`, `conv_wait_step`).
+  - Add Mr OS demo app (**`mr4src/act4/apps/convdemo.a4`** → `convdemo.prg`) showcasing a live rotating ring pipeline across worker cores.
   - End-to-end 4-core `fp4x4` / `fp16` tiled pipeline benchmark comparing Memory Conveyor vs. Lean Ring NoC FIFO message-passing baseline.
 
-**Exit Criteria:** Clean `make test-rohd`, `mr4sim.py` parity, and verified CL5 SDRAM-cached bitstream + benchmark speedup.
+**Exit Criteria:** Clean `make test-rohd`, `mr4sim.py` parity, `lib/conveyor.a4` + `convdemo.prg` running in Mr OS, and verified CL5 SDRAM-cached bitstream + benchmark speedup.
 
 ---
 
@@ -93,6 +95,18 @@
 - *(Note: DDR2 hard memory controller bring-up for Conveyor / Bank Switching on Pano G2 can either finish here or split into Phase 9 if time warrants.)*
 
 **Exit Criteria:** Clean ISE 14.7 bitstream + timing closure + live verification on Pano G2 rev C.
+
+---
+
+## Track 8.6 — Documentation Sync (Phase 7 + Phase 8)
+
+**Goal:** Bring all architecture specs, reference manuals, and guides fully up to date with everything shipped in **Phase 7** and **Phase 8**.
+
+- **Phase 7 additions to document:** `PWR_CTRL` (`0x001F`), `CPU_CAPS2.b0` (`cap2Sleep`), `ClockGate`, `worker_stub.asm` sleep, `POWER_PROFILE=perf|balanced|lowpower`, `CpuConfig.enableLowPower`, live 7 nm ASAP7 Pareto (`rvt` 256c @ 2 GHz = `5.48 W`, 1K = `21.91 W`), `os_tcp.a4` + `SYS_NET_LISTEN`/`ACCEPT`, Pano Logic G2 rev C (`xc6slx100-3-fgg484`, 16/32/48c & 32c+MII Ethernet `xpwr` metrics, `make pano-*`), `L2_HTREE_BUDGET=1` & `PDN_PROFILE=psm_lite`.
+- **Phase 8 additions to document:** Memory Conveyor (`CPU_CAPS2.b1`, `CONV_*` @ `0x002C–0x002F`, `lib/conveyor.a4`, `convdemo.prg`), `4 × 16K` bank switching (`CPU_CAPS2.b2`, `BANK_SEL0..3` @ `0x0060–0x0063`), dedicated SDRAM-backed network worker + `ping`/`nc`/`httpget`/`fget`/`netstat`, and `chawk` (`awk.prg`).
+- **Target docs:** `Documentation/SPEC.md`, `Documentation/microrisc4_spec.md`, `Documentation/mr4os_guide.md`, `Documentation/act4_language_compiler_reference_manual.md`, `Documentation/Engineering_Playbook.md`, and root `README.md`.
+
+**Exit Criteria:** Zero drift between specs/manuals/guides and actual RTL/OS/CLI behavior.
 
 ---
 

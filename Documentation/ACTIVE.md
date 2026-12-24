@@ -11,7 +11,7 @@ Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentatio
 - [x] **PS-3: Multi-FPGA Mini-Cluster Prototype** — **RTL & Guide Built (Awaiting Hardware)**:
   - [x] `Mr4SerialGatewayLink` (`hdl/mr4/lib/mr4_serial_gateway_link.dart`): 6-wire (3 TX + 3 RX + GND) 64-bit framed link, CRC-8/ATM (`0x07`), pending per-VC credit accumulators, configurable `bitDiv`, `crc_err_count`.
   - [x] `serial_gateway_link_test.dart` **3/3 pass** (piggybacked credits, CRC-8 1-bit error drop, full-duplex 2-board `Mr4NodeGateway ↔ Mr4SerialGatewayLink`).
-  - [x] Build & test guide: `Documentation/PS3_Multi_FPGA_Cluster_Guide.md`.
+  - [x] Build & test guide: `Documentation/PS3_Multi_FPGA_Cluster_Guide.md`; `4 × Tang Nano 20K` (64c, in-pkg 32-bit SDRAM) spec: `Documentation/PS3b_TangNano20K_Testbed_Spec.md`.
   - [ ] Pending physical multi-board hardware bring-up (ULX3S-85F / multiple Colorlight 5A-75B).
 - [x] **PS-4: Fast Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)** — **BUILT & BENCHMARKED**:
   - [x] Zero-dependency Rust `std` simulator (`tools/mr4cluster_sim/`), builds in `1.37s` release with **0 warnings**.

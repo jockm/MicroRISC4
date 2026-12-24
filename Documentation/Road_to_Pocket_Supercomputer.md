@@ -85,19 +85,19 @@ NOC_DST_CORE (0x0021) [15:0]:
 Beyond `65,536` cores, a flat single-word address is no longer enough. Rather than widening every on-die router wire to 32+ bits (which would bloat the tiny `0.02 mm²` tiles!), Mega Clusters — and eventually **Giga Clusters** (`256` Mega Clusters = `256^4` = **`4,294,967,296` cores = exact `2^32`**!) — share one clean 2-word (32-bit) **Hierarchical Domain Wormhole Encapsulation**:
 
 ```text
-NOC_DST_CLUSTER (0x002B) [15:0]:   { mega_id[7:0],    cluster_id[7:0] }
+NOC_DST_CLUSTER (0x0064) [15:0]:   { mega_id[7:0],    cluster_id[7:0] }
 NOC_DST_CORE    (0x0021) [15:0]:   { node_id[7:0],    tile_id[7:0]    }
                                    ─────────────────────────────────────
 Full 32-bit Giga-Cluster address:  4 bytes = 4,294,967,296 unique MR4 cores!
 ```
 
-1. **On-Die Tiles stay 16-bit!** Add a single optional MMIO register **`NOC_DST_CLUSTER` (`0x002B`, 16-bit)** (default `{my_mega_id, my_cluster_id}`).
+1. **On-Die Tiles stay 16-bit!** Add a single optional MMIO register **`NOC_DST_CLUSTER` (`0x0064`, 16-bit)** (default `{my_mega_id, my_cluster_id}`; placed at `0x0064` because `0x002B` is assigned to `NOC_BCAST_SEND` and `0x002C–0x002F` to Memory Conveyor `CONV_*`).
 2. **Header-Flit Injection Only on Cross-Cluster / Cross-Mega-Cluster Traffic:**
    - Intra-Node & Intra-Cluster traffic (`NOC_DST_CLUSTER == {my_mega_id, my_cluster_id}`): **1-flit zero-overhead packets** (identical to Tier 1/2!).
    - Cross-Cluster / Cross-Mega-Cluster traffic: the tile's NI emits a **2-flit wormhole packet** (`NOC_DST_CLUSTER` + `NOC_DST_CORE` + payload):
      - Local Node routes the packet to the **Cluster Border Gateway**.
      - **Cluster Border Gateway** routes on `cluster_id[7:0]` inside the Mega Cluster (or forwards to the **Mega-Cluster Optical Gateway** if `mega_id[7:0] != my_mega_id` in a future Giga Cluster), stripping each outer domain header on arrival so the receiving Node sees a standard Tier-2 packet!
-3. **Future Horizon Note (Giga Clusters — Out of Current Scope):** While Giga Clusters (`256` Mega Clusters = `4.29B` cores, `512 TB` private backing DRAM, `4.29 EIPS` @ 1 GHz) are explicitly outside immediate implementation scope, splitting `NOC_DST_CLUSTER` (`0x002B`) into `{mega_id[7:0], cluster_id[7:0]}` from day one means the register ABI and packet format scale all the way to **4.29 billion cores** with **zero future breaking changes**!
+3. **Future Horizon Note (Giga Clusters — Out of Current Scope):** While Giga Clusters (`256` Mega Clusters = `4.29B` cores, `512 TB` private backing DRAM, `4.29 EIPS` @ 1 GHz) are explicitly outside immediate implementation scope, splitting `NOC_DST_CLUSTER` (`0x0064`) into `{mega_id[7:0], cluster_id[7:0]}` from day one means the register ABI and packet format scale all the way to **4.29 billion cores** with **zero future breaking changes**!
 
 ---
 
@@ -267,6 +267,6 @@ Each stage is independently verifiable in software/Verilator/FPGA long before ta
 - [ ] **Stage PS-4: Fast C++/Rust Behavioral 65,536-Core Cluster Simulator (`mr4cluster_sim`)**
   - Build a multi-threaded C++/Rust simulator capable of executing compiled ACT4 SPMD binaries across all **65,536 virtual MicroRISC4 cores** (with cycle-approximate 2-tier Torus network latency & congestion modeling) to develop, profile, and benchmark real Connection-Machine-scale algorithms (`allreduce`, 2D/3D PDE solvers, parallel graph search, quantized LLM/neural inference).
 - [ ] **Stage PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Simulation**
-  - Implement `NOC_DST_CLUSTER` (`0x002B`) 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, and simulate multi-Cluster workloads (`256K–1M+` virtual cores) with fault injection and dead-node bypass verification.
+  - Implement `NOC_DST_CLUSTER` (`0x0064`) 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, and simulate multi-Cluster workloads (`256K–1M+` virtual cores) with fault injection and dead-node bypass verification.
 - [ ] **Stage PS-6: Pocket Supercomputer Hardware Target (130 nm / 28 nm / Chiplet Demonstrator)**
   - Design a compact carrier PCB hosting `4` to `16` packaged MR4 Node chiplets (starting with open-source 130 nm / Tiny Tapeout or university MPW shuttles, scaling toward advanced-node UCIe chiplet assemblies) with USB-C host bridge, microSD storage, and live Mr OS Cluster shell.

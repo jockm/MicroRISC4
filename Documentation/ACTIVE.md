@@ -1,15 +1,33 @@
-# Active Work: Phase 8 — COMPLETE (Tracks 8.1–8.7)
+# Active Work: Pocket Supercomputer Roadmap (Stages PS-2–PS-6)
 
-Roadmap: `Documentation/Archived/road_to_phase8.md` (Phase 7: `Documentation/Archived/Roadmap_Phase7_Log.md`, Phase 8: `Documentation/Archived/Roadmap_Phase8_Log.md`).
+Roadmap: `Documentation/Road_to_Pocket_Supercomputer.md` (Phase 8: `Documentation/Archived/Roadmap_Phase8_Log.md`, Phase 7: `Documentation/Archived/Roadmap_Phase7_Log.md`).
 
-## Phase 8 Closed Summary
+## Remaining Items (`Road_to_Pocket_Supercomputer.md`)
+- [x] **PS-1: 256-Core MR4 Node (`16×16`)** — Closed (Phase 4 Track M): 2-level ASAP7 closure (`9.15 mm²`, `1 MB` SRAM, `0` DRC, `2.48 GHz` tile / `962 MHz` chip, `2.45 W` @ `962 MHz`), Verilator 256-core sim PASS.
+- [ ] **PS-2: Hierarchical Cluster Addressing & `Mr4NodeGateway` RTL** *(Next)*
+  - Extend `Mr4MeshRouter` + `NOC_DST_CORE[15:0]` for `{node_id[7:0], tile_id[7:0]}` matching (move MBOX bit out of address or use `NOC_MBOX_SEND`).
+  - Add 2-VC credit-based N/S/E/W edge concentrators (`Mr4NodeGateway`) with `VC_DATA`/`VC_CTRL` separation.
+  - Add 4-Node (`2×2 × 4×4 = 64`-core) multi-node Verilator TB verifying cross-node `send`/`recv`/Trap 14 and spanning-tree broadcast boot.
+- [ ] **PS-3: Multi-FPGA Mini-Cluster Prototype**
+  - Connect 2–4 live ECP5 boards (ULX3S-85F + Colorlight 5A-75B) via PMOD/J19 LVDS/serial Gateway links running one unified ACT4 CSP program (100–200 live cores).
+- [ ] **PS-4: Fast C++/Rust 65,536-Core Cluster Simulator (`mr4cluster_sim`)**
+  - Multi-threaded behavioral simulator running compiled ACT4 SPMD binaries across 65,536 virtual cores with cycle-approximate 2-tier Torus latency/congestion modeling.
+  - Add `lib/csp_cluster.a4` (`csp_node_id`, `csp_tile_id`, `csp_barrier`, `csp_bcast`, `csp_allreduce_sum`, `csp_allreduce_max`).
+- [ ] **PS-5: Tier 3 Mega-Cluster Wormhole Encapsulation & Dragonfly Sim**
+  - Add `NOC_DST_CLUSTER` (`0x0064` — updated from `0x002B` to avoid colliding with `NOC_BCAST_SEND` and `CONV_*` at `0x002C–0x002F`).
+  - Implement 2-flit header-stripping Cluster Border Gateways, UGAL adaptive Dragonfly routing, fault injection, and dead-node bypass (`256K–1M+` virtual cores).
+- [ ] **PS-6: Pocket Supercomputer Hardware Target**
+  - Carrier PCB hosting 4–16 packaged MR4 Node chiplets (130 nm / 28 nm / chiplet MPW) with USB-C bridge, microSD, and live Mr OS Cluster shell.
+- **Supporting Gaps (not yet built):** `128 KB`/core Node backing DRAM (`VC_MEM` quadrant controllers + hybrid L1 cache, §4.2), `17×16 → 16×16` spare column / health bitmap / CRC-8/16 link retry (§7.3), `FBGA-256` pinout / SerDes or UCIe wrapper (§5.1, §6.1).
+
+## Phase 8 Closed Summary (Tracks 8.1–8.7)
 - **8.1 Memory Conveyor** (`e7ee346`, `ddcb18d`): `CPU_CAPS2.b1`, `CONV_CTRL..EPOCH` (`0x002C–0x002F`), pinned `1K` @ `0xFC00–0xFFFF`, `ConveyorUnit`, `lib/conveyor.a4`, `convdemo.prg`.
 - **8.2 Bank Switching** (`9f656a4`): `CPU_CAPS2.b2`, `BANK_SEL0..3` (`0x0060–0x0063`), `4 × 16K` windows, `BankMmu`, pinned low MMIO + conveyor.
 - **8.3 TCP/IP Utils** (`f48e125`): `net_listen`/`net_accept` in `lib/net.a4`, `netstat`/`ping`/`fget`/`nc`/`httpget` `.PRG` builds.
 - **8.4 `chawk` Port** (`f3d4208`): `mr4src/act4/apps/awk.a4` → `build/os/awk.prg` (`37 KB`), `tools/test_awk.py` **10/10** pass.
 - **8.5 Pano G2 rev C** (`dc78f0c`, `ddb66aa`): `tx_ram`/`rx_ram` both in `RAMB16BWER`; **32c + MII Eth @ 60 MHz** `35,089` LUTs (`55%`), `134/268` BRAM16, `85.53 MHz`, live `CAPS=0x25C7`.
 - **8.6 Resident `act4c.a4`** (`f530349`): `fp8`/`fp8x2`/`bf16` types, 15 FP8 + 20 BF16 intrinsics, `--hw-fp8`/`--hw-bf16`, `build/os/act4c.prg` (`92 KB`), `test-act4c` **9/9**.
-- **8.7 Doc Sync**: Synced `SPEC.md`, `README.md`, `mr4os_guide.md`, and `act4_language_compiler_reference_manual.md` with Phase 7 + Phase 8.
+- **8.7 Doc Sync** (`9943aeb`): Synced `SPEC.md`, `README.md`, `mr4os_guide.md`, and `act4_language_compiler_reference_manual.md` with Phase 7 + Phase 8.
 
 ## Phase 7 Closed Highlights
 - **7.1 Sleep/Wake** (`f57dc36`, `77db85d`): `PWR_CTRL`, `ClockGate`, `worker_stub.asm`, **116/116** ROHD, **25/25** `test_os.py`.

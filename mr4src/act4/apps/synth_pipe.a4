@@ -1,0 +1,65 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_pipe.a4
+// Phase S3: Mr OS Multi-Core Dynamic Synth Pipeline Launcher (SYNTH_PIPE.PRG)
+//
+// Demonstrates the full Phase S3 architecture on Mr OS:
+//   - Spawns 3 modular DSP worker PRGs onto free worker cores via `spawn()`
+//   - Wires them into a CSP dataflow chain: OSC -> SVF (f16) -> SHAPER (fp8)
+//   - Configures the final stage with `SYNTH_SINK_I2S` so it writes straight
+//     to AUDIO_DATA (0x0068) rather than forwarding over CSP
+//   - Sends live note/format/quit control messages via Trap 14 `mbox()`
+// ==============================================================================
+
+import "synth_worker.a4";
+
+void send_cfg(chan w, u16 host_id, u16 src_id, u16 dst_id, u16 sink, u16 fmt) {
+    send(w, host_id);
+    send(w, src_id);
+    send(w, dst_id);
+    send(w, sink);
+    send(w, fmt);
+    send(w, SYNTH_BLOCK_SIZE);
+}
+
+void main(void) {
+    u16 me = csp_cpuid();
+    chan c_osc = spawn("/bin/synth_osc.prg");
+    chan c_svf = spawn("/bin/synth_svf.prg");
+    chan c_shp = spawn("/bin/synth_shaper.prg");
+    u16 k = 0;
+
+    if (c_osc == 0 || c_svf == 0 || c_shp == 0) {
+        sys_puts("SYNTH_PIPE ERR: spawn failed\r\n");
+        sys_exit(1);
+    }
+
+    // Wire pipeline: OSC -> SVF -> SHAPER -> I2S
+    send_cfg(c_osc, me, SYNTH_CORE_NONE, c_svf, SYNTH_SINK_CSP, SYNTH_FMT_U16);
+    send_cfg(c_svf, me, c_osc, c_shp, SYNTH_SINK_CSP, SYNTH_FMT_F16);
+    send_cfg(c_shp, me, c_svf, SYNTH_CORE_NONE, SYNTH_SINK_I2S, SYNTH_FMT_FP8);
+
+    // Send live control events over Trap 14 MBOX without stalling audio
+    send(mbox(c_osc), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_WAVE, 1));
+    send(mbox(c_osc), synth_pack_cmd(SYNTH_CMD_NOTE_ON, 0, 0));
+
+    sys_puts("SYNTH_PIPE OK: OSC->SVF(f16)->SHAPER(fp8)->I2S\r\n");
+
+    // Let pipeline run briefly (host sequencer loop placeholder for Phase S4)
+    while (k < 4000) {
+        k++;
+    }
+    // Audition another note (E4 = index 2) and flip filter format live
+    send(mbox(c_osc), synth_pack_cmd(SYNTH_CMD_NOTE_ON, 0, 2));
+    send(mbox(c_svf), synth_pack_cmd(SYNTH_CMD_SET_FMT, 0, SYNTH_FMT_U16));
+
+    k = 0;
+    while (k < 4000) {
+        k++;
+    }
+
+    // Clean shutdown
+    send(mbox(c_osc), synth_pack_cmd(SYNTH_CMD_QUIT, 0, 0));
+    send(mbox(c_svf), synth_pack_cmd(SYNTH_CMD_QUIT, 0, 0));
+    send(mbox(c_shp), synth_pack_cmd(SYNTH_CMD_QUIT, 0, 0));
+    sys_exit(0);
+}

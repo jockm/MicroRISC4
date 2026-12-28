@@ -1,0 +1,289 @@
+// ==============================================================================
+// FILE: lib/synth_worker.a4
+// Phase S3: Shared Dynamic Synth Worker ABI & DSP Helpers
+//
+// Every spawnable MR4 Synth worker (.PRG, loaded at 0x0400 via spawn()) imports
+// this header so Core 0 (SYNTH.PRG) can wire, re-patch, switch numeric format,
+// and route the final stage directly to AUDIO_DATA (SINK_I2S) instead of CSP.
+// ==============================================================================
+
+import "sys.a4";
+import "csp.a4";
+
+// --- Audio Output MMIO (0x0068-0x006B, core N-1 only, CPU_CAPS2.b3) ---
+u16 synth_audio_data @ 0x0068;
+u16 synth_audio_ctrl @ 0x0069;
+u16 synth_audio_stat @ 0x006A;
+u16 synth_audio_div  @ 0x006B;
+
+const u16 SYNTH_AUDIO_CTRL_EN         = 0x0001;
+const u16 SYNTH_AUDIO_CTRL_STEREO     = 0x0002;
+const u16 SYNTH_AUDIO_CTRL_OFFSET_BIN = 0x0004;
+const u16 SYNTH_AUDIO_CTRL_WM_IRQ     = 0x0008;
+const u16 SYNTH_AUDIO_CTRL_RESET      = 0x0010;
+const u16 SYNTH_AUDIO_STAT_FULL       = 0x2000;
+const u16 SYNTH_AUDIO_STAT_UNDERRUN   = 0x8000;
+
+// --- Optional Floating-Point Accelerator MMIO ---
+u16 synth_fpu_a   @ 0x0030;
+u16 synth_fpu_b   @ 0x0031;
+u16 synth_fpu_cmd @ 0x0032;
+u16 synth_fpu_res @ 0x0033;
+
+u16 synth_fp8_a   @ 0x0050;
+u16 synth_fp8_b   @ 0x0051;
+u16 synth_fp8_cmd @ 0x0052;
+u16 synth_fp8_res @ 0x0053;
+
+u16 synth_bf16_a   @ 0x0058;
+u16 synth_bf16_b   @ 0x0059;
+u16 synth_bf16_cmd @ 0x005A;
+u16 synth_bf16_res @ 0x005B;
+
+const u16 SYNTH_FP_ADD    = 0x0000;
+const u16 SYNTH_FP_SUB    = 0x0001;
+const u16 SYNTH_FP_MUL    = 0x0002;
+const u16 SYNTH_FP_ITOF_S = 0x0005;
+const u16 SYNTH_FP_ITOF_U = 0x0006;
+const u16 SYNTH_FP_FTOI_S = 0x0007;
+const u16 SYNTH_FP_FMAC   = 0x000E; // FPU16: RES = RES + A * B
+const u16 SYNTH_FP_FSAT   = 0x000F; // FPU16: symmetric clamp A to [-|B|, +|B|]
+const u16 SYNTH_FP_Q15_BIT = 0x4000; // FPU16/BF16: normalized Q1.15 <-> float mode
+const u16 SYNTH_FP8_TO_FP8 = 0x0009;
+const u16 SYNTH_FP8_TO_F16 = 0x000A;
+
+// --- Pipeline Defaults & Enums ---
+const u16 SYNTH_BLOCK_SIZE = 32;      // Agreed default: 32 samples @ 32 kHz (1.0 ms)
+const u16 SYNTH_MAX_BLOCK  = 64;
+const u16 SYNTH_SAMPLE_RATE = 32000;
+const u16 SYNTH_CORE_NONE  = 0x00FF;
+
+const u16 SYNTH_SINK_CSP   = 0;       // Forward audio block over NoC to dst_core
+const u16 SYNTH_SINK_I2S   = 1;       // Last core writes straight to AUDIO_DATA (0x0068)
+
+const u16 SYNTH_FMT_U16    = 0;
+const u16 SYNTH_FMT_BF16   = 1;
+const u16 SYNTH_FMT_F16    = 2;
+const u16 SYNTH_FMT_FP8    = 3;
+
+const u16 SYNTH_TAG_MASK   = 0xFF00;
+const u16 SYNTH_TAG_AUDIO  = 0xA000;  // Header word = SYNTH_TAG_AUDIO | block_len
+
+// --- Trap 14 / MBOX Control Command Codes (high nibble [15:12] in 16-bit msg) ---
+// Compact 1-word MBOX encoding: {cmd[15:12], id_or_sub[11:8], val[7:0]}
+const u16 SYNTH_CMD_MASK      = 0xF000;
+const u16 SYNTH_CMD_NOTE_ON   = 0x1000; // val[7:0] = MIDI note or preset index
+const u16 SYNTH_CMD_NOTE_OFF  = 0x2000;
+const u16 SYNTH_CMD_SET_PARAM = 0x3000; // [11:8] = param ID, [7:0] = value (0..255)
+const u16 SYNTH_CMD_SET_FMT   = 0x4000; // val[1:0] = SYNTH_FMT_*
+const u16 SYNTH_CMD_SET_SINK  = 0x5000; // [11:8] = sink_mode, [7:0] = dst_core
+const u16 SYNTH_CMD_BYPASS    = 0x6000; // val[0] = 0 (active) / 1 (bypass)
+const u16 SYNTH_CMD_QUIT      = 0xF000; // Cleanly exit worker loop
+
+const u16 SYNTH_SIGN_BIT      = 0x8000;
+const u16 SYNTH_F16_SCALE_DN  = 0x1800; // 1/512
+const u16 SYNTH_F16_SCALE_UP  = 0x6000; // 512
+
+// Common parameter IDs
+const u16 SYNTH_P_WAVE    = 0;
+const u16 SYNTH_P_PITCH   = 1;
+const u16 SYNTH_P_CUTOFF  = 2;
+const u16 SYNTH_P_DRIVE   = 3;
+const u16 SYNTH_P_ATTACK  = 4;
+const u16 SYNTH_P_DECAY   = 5;
+const u16 SYNTH_P_TIME    = 6;
+const u16 SYNTH_P_FDBK    = 7;
+const u16 SYNTH_P_MIX     = 8;
+
+// Worker configuration state (filled by startup handshake from Core 0)
+type SynthWorkerCfg {
+    u16 host_core;
+    u16 src_core;
+    u16 dst_core;
+    u16 sink_mode;
+    u16 num_fmt;
+    u16 block_size;
+    u16 bypass;
+    u16 quit;
+    u16 gate;
+    u16 note;
+    u16 param[9];
+};
+
+// Receive initial 6-word config packet directly over Hardware NoC RX FIFO.
+void synth_worker_init(SynthWorkerCfg *cfg) {
+    u16 bsz = 0;
+    cfg->host_core  = recv(CHAN_RX);
+    cfg->src_core   = recv(CHAN_RX);
+    cfg->dst_core   = recv(CHAN_RX);
+    cfg->sink_mode  = recv(CHAN_RX);
+    cfg->num_fmt    = recv(CHAN_RX);
+    bsz             = recv(CHAN_RX);
+    if (bsz == 0 || bsz > SYNTH_MAX_BLOCK) {
+        bsz = SYNTH_BLOCK_SIZE;
+    }
+    cfg->block_size = bsz;
+    cfg->bypass     = 0;
+    cfg->quit       = 0;
+    cfg->gate       = 1;
+    cfg->note       = 60;
+    if (cfg->sink_mode == SYNTH_SINK_I2S) {
+        synth_audio_div  = SYNTH_SAMPLE_RATE;
+        synth_audio_ctrl = SYNTH_AUDIO_CTRL_EN;
+    }
+}
+
+// Pack a 1-word MBOX control command for Core 0 -> worker Trap 14 dispatch.
+u16 synth_pack_cmd(u16 cmd, u16 sub, u16 val) {
+    return (cmd & SYNTH_CMD_MASK) | ((sub & 0x000F) << 8) | (val & 0x00FF);
+}
+
+// Non-blocking check for Trap 14 / MBOX control messages.
+// Returns 1 if a message was processed, 0 otherwise.
+u16 synth_worker_poll_ctrl(SynthWorkerCfg *cfg) {
+    u16 msg = 0;
+    u16 cmd = 0;
+    u16 sub = 0;
+    u16 val = 0;
+    select {
+        case msg = recv(CHAN_MBOX): {
+            cmd = msg & SYNTH_CMD_MASK;
+            sub = (msg >> 8) & 0x000F;
+            val = msg & 0x00FF;
+            if (cmd == SYNTH_CMD_QUIT) {
+                cfg->quit = 1;
+            } else if (cmd == SYNTH_CMD_NOTE_ON) {
+                cfg->gate = 1;
+                cfg->note = val;
+            } else if (cmd == SYNTH_CMD_NOTE_OFF) {
+                cfg->gate = 0;
+            } else if (cmd == SYNTH_CMD_SET_FMT) {
+                cfg->num_fmt = val & 0x0003;
+            } else if (cmd == SYNTH_CMD_SET_SINK) {
+                cfg->sink_mode = sub & 0x0001;
+                cfg->dst_core  = val;
+                if (cfg->sink_mode == SYNTH_SINK_I2S) {
+                    synth_audio_div  = SYNTH_SAMPLE_RATE;
+                    synth_audio_ctrl = SYNTH_AUDIO_CTRL_EN;
+                }
+            } else if (cmd == SYNTH_CMD_BYPASS) {
+                cfg->bypass = val & 0x0001;
+            } else if (cmd == SYNTH_CMD_SET_PARAM) {
+                if (sub < 9) {
+                    cfg->param[sub] = val;
+                }
+            }
+            return 1;
+        }
+        default: {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Receive one framed audio block from upstream CHAN_RX. Returns sample count.
+u16 synth_recv_block(u16 *buf, u16 max_len) {
+    u16 hdr = recv(CHAN_RX);
+    u16 n = hdr & 0x00FF;
+    u16 i = 0;
+    if ((hdr & SYNTH_TAG_MASK) != SYNTH_TAG_AUDIO) {
+        return 0;
+    }
+    if (n > max_len) {
+        n = max_len;
+    }
+    while (i < n) {
+        buf[i] = recv(CHAN_RX);
+        i++;
+    }
+    return n;
+}
+
+// Emit one audio block either over CSP (SINK_CSP) or straight to AUDIO_DATA (SINK_I2S).
+void synth_emit_block(SynthWorkerCfg *cfg, u16 *buf, u16 n) {
+    u16 i = 0;
+    chan dst = chan(cfg->dst_core);
+    if (cfg->sink_mode == SYNTH_SINK_I2S) {
+        while (i < n) {
+            // Backpressure when hardware TX FIFO is full (sim stays non-full)
+            while ((synth_audio_stat & SYNTH_AUDIO_STAT_FULL) != 0) {}
+            synth_audio_data = buf[i];
+            i++;
+        }
+    } else {
+        send(dst, SYNTH_TAG_AUDIO | (n & 0x00FF));
+        while (i < n) {
+            send(dst, buf[i]);
+            i++;
+        }
+    }
+}
+
+// --- Compact Shared Math / FP Helpers ---
+u16 synth_f16_op(u16 op, u16 a, u16 b) {
+    synth_fpu_a = a;
+    synth_fpu_b = b;
+    synth_fpu_cmd = op;
+    return synth_fpu_res;
+}
+
+u16 synth_bf16_op(u16 op, u16 a, u16 b) {
+    synth_bf16_a = a;
+    synth_bf16_b = b;
+    synth_bf16_cmd = op;
+    return synth_bf16_res;
+}
+
+u16 synth_fp8_shape_s16(u16 s) {
+    u16 xf = synth_f16_op(SYNTH_FP_ITOF_S, s, 0);
+    u16 q = 0;
+    xf = synth_f16_op(SYNTH_FP_MUL, xf, SYNTH_F16_SCALE_DN);
+    synth_fp8_a = xf;
+    synth_fp8_cmd = SYNTH_FP8_TO_FP8;
+    q = synth_fp8_res;
+    synth_fp8_a = q;
+    synth_fp8_b = 0;
+    synth_fp8_cmd = SYNTH_FP8_TO_F16;
+    xf = synth_f16_op(SYNTH_FP_MUL, synth_fp8_res, SYNTH_F16_SCALE_UP);
+    return synth_f16_op(SYNTH_FP_FTOI_S, xf, 0);
+}
+
+u16 synth_osc_tri(u16 phase) {
+    u16 t = 0;
+    if (phase < SYNTH_SIGN_BIT) {
+        t = phase << 1;
+    } else {
+        t = (0xFFFF - phase) << 1;
+    }
+    return t ^ SYNTH_SIGN_BIT;
+}
+
+u16 synth_osc_saw(u16 phase) {
+    return phase ^ SYNTH_SIGN_BIT;
+}
+
+u16 synth_osc_sq(u16 phase) {
+    if (phase < SYNTH_SIGN_BIT) {
+        return 0x4000;
+    }
+    return 0xC000;
+}
+
+// Fast 4-bit shift-add signed attenuation by gain in [0..16]
+u16 synth_scale_s16_q4(u16 s, u16 g16) {
+    u16 neg = 0;
+    u16 mag = s;
+    u16 acc = 0;
+    if ((s & SYNTH_SIGN_BIT) != 0) {
+        neg = 1;
+        mag = 0 - s;
+    }
+    if ((g16 & 1) != 0)  { acc = acc + (mag >> 4); }
+    if ((g16 & 2) != 0)  { acc = acc + (mag >> 3); }
+    if ((g16 & 4) != 0)  { acc = acc + (mag >> 2); }
+    if ((g16 & 8) != 0)  { acc = acc + (mag >> 1); }
+    if ((g16 & 16) != 0) { acc = mag; }
+    if (neg != 0) { return 0 - acc; }
+    return acc;
+}

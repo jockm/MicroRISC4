@@ -1,0 +1,51 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_mixer.a4
+// Phase S3 Spawnable 2-Input Summing Mixer Worker (loads at 0x0400)
+//
+// Receives two framed audio blocks per tick, averages them cleanly without
+// wrapping, and outputs via SINK_CSP or SINK_I2S (typical core N-1 tail).
+// ==============================================================================
+
+import "synth_worker.a4";
+
+u16 mix_a[SYNTH_MAX_BLOCK];
+u16 mix_b[SYNTH_MAX_BLOCK];
+SynthWorkerCfg mix_cfg;
+
+u16 mix_s16_halve(u16 s) {
+    if ((s & SYNTH_SIGN_BIT) != 0) {
+        return 0 - ((0 - s) >> 1);
+    }
+    return s >> 1;
+}
+
+void main(void) {
+    u16 na = 0;
+    u16 nb = 0;
+    u16 n = 0;
+    u16 i = 0;
+
+    synth_worker_init(&mix_cfg);
+
+    while (mix_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&mix_cfg);
+        na = synth_recv_block(mix_a, SYNTH_MAX_BLOCK);
+        nb = synth_recv_block(mix_b, SYNTH_MAX_BLOCK);
+        n = na;
+        if (nb < n) {
+            n = nb;
+        }
+        if (n == 0) {
+            continue;
+        }
+        if (mix_cfg.bypass == 0) {
+            i = 0;
+            while (i < n) {
+                mix_a[i] = mix_s16_halve(mix_a[i]) + mix_s16_halve(mix_b[i]);
+                i++;
+            }
+        }
+        synth_emit_block(&mix_cfg, mix_a, n);
+    }
+    sys_exit(0);
+}

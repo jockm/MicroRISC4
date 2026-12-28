@@ -1,0 +1,29 @@
+## Colorlight 5A-75B rev 8.0 — Header J8 Audio Output Pin Constraints (Phase S2)
+##
+## Attach alongside cl5_v8.lpf when enableAudioOut = true (core N-1 only).
+## Note: Stock rev 8.0 HUB75 headers pass through 5V-powered 74HC245T buffers
+## (output-only at 5V). Verify DAC input voltage tolerance or use dividers for
+## 3.3V-only DAC modules.
+##
+## J8 Pinout (chubby75 hardware_V8.0.md):
+##   Pin 1 (R0) = D16 -> i2s_bclk
+##   Pin 2 (G0) = E15 -> i2s_lrclk
+##   Pin 3 (B0) = C16 -> i2s_sdata
+##   Pin 4 (GND) = GND
+##   Pin 5 (R1) = B16 -> audio_pwm_l (optional enableAudioPwm = true)
+##   Pin 6 (G1) = C15 -> audio_pwm_r (optional enableAudioPwm = true)
+
+LOCATE COMP "i2s_bclk"  SITE "D16";
+IOBUF  PORT "i2s_bclk"  PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "i2s_lrclk" SITE "E15";
+IOBUF  PORT "i2s_lrclk" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "i2s_sdata" SITE "C16";
+IOBUF  PORT "i2s_sdata" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "audio_pwm_l" SITE "B16";
+IOBUF  PORT "audio_pwm_l" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "audio_pwm_r" SITE "C15";
+IOBUF  PORT "audio_pwm_r" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;

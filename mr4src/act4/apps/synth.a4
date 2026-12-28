@@ -1,0 +1,671 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth.a4
+// Phase S4: MR4 Modular Synth Host Controller (SYNTH.PRG)
+//
+// Features:
+//   - Primary UI: 4-tab ThinServer v1 patchbay (lib/ui.a4)
+//       Tab 1: Patchbay (4 pipeline slots, module/format selectors, bypass, rewire)
+//       Tab 2: Inspector (parameter sliders, live format switch, C4..C5 audition)
+//       Tab 3: Sequencer (Play/Stop, BPM slider, 8-step gate grid, progress gauge)
+//       Tab 4: Presets & Log (4 signature MR4 presets + A/B format compare)
+//   - Fallback UI: Compact UART console mode when ThinServer is not connected
+//       Keys: [1-4] select slot, [f] cycle fmt, [b] bypass, [a-k] play C4..C5,
+//             [p] play/stop seq, [r] respawn chain, [q] quit
+//   - Spawns worker PRGs onto free cores via `spawn()` and configures the last
+//     active stage as `SYNTH_SINK_I2S` (writes straight to AUDIO_DATA 0x0068).
+// ==============================================================================
+
+import "ui.a4";
+import "synth_worker.a4";
+
+// --- Constants ---
+const u16 MAX_SLOTS       = 4;
+const u16 NUM_MOD_TYPES   = 6;
+const u16 NUM_FMTS        = 4;
+const u16 NUM_SEQ_STEPS   = 8;
+
+const u16 MOD_OSC         = 0;
+const u16 MOD_SVF         = 1;
+const u16 MOD_SHAPER      = 2;
+const u16 MOD_ENV         = 3;
+const u16 MOD_DELAY       = 4;
+const u16 MOD_MIXER       = 5;
+
+// ThinServer Tab IDs
+const u16 TAB_PATCH       = 1;
+const u16 TAB_INSP        = 2;
+const u16 TAB_SEQ         = 3;
+const u16 TAB_PRESET      = 4;
+
+// Tab 1 Widget IDs
+const u16 ID_P_TITLE      = 10;
+const u16 ID_P_START      = 11;
+const u16 ID_P_STOP       = 12;
+const u16 ID_P_REWIRE     = 13;
+const u16 ID_P_QUIT       = 14;
+const u16 ID_P_STATUS     = 15;
+const u16 ID_P_SLOT_BASE  = 20; // + slot*4: [0]=mod, [1]=fmt, [2]=bypass, [3]=edit
+
+// Tab 2 Widget IDs
+const u16 ID_I_HEADER     = 50;
+const u16 ID_I_FMT        = 51;
+const u16 ID_I_BYPASS     = 52;
+const u16 ID_I_SL_WAVE    = 53;
+const u16 ID_I_SL_CUT     = 54;
+const u16 ID_I_SL_DRV     = 55;
+const u16 ID_I_SL_MIX     = 56;
+const u16 ID_I_PANIC      = 57;
+const u16 ID_I_KEY_BASE   = 60; // 60..67 = C4..C5
+
+// Tab 3 Widget IDs
+const u16 ID_S_PLAY       = 80;
+const u16 ID_S_STOP       = 81;
+const u16 ID_S_BPM        = 82;
+const u16 ID_S_GAUGE      = 83;
+const u16 ID_S_STEP_BASE  = 90; // 90..97 = 8 gate toggles
+
+// Tab 4 Widget IDs
+const u16 ID_PR_PAD       = 110;
+const u16 ID_PR_ACID      = 111;
+const u16 ID_PR_SAW       = 112;
+const u16 ID_PR_CLEAN     = 113;
+const u16 ID_PR_SAVE      = 114;
+const u16 ID_PR_LOAD      = 115;
+const u16 ID_PR_MIDI_TOG  = 116;
+const u16 ID_PR_LOG       = 117;
+
+// Compact .m4p binary patch header ("M4" = 0x344D, version = 1)
+const u16 M4P_MAGIC       = 0x344D;
+const u16 M4P_VERSION     = 1;
+const u16 M4P_WORDS       = 32;
+
+// MIDI status nibbles (high byte 0x80..0xF0)
+const u16 MIDI_NOTE_OFF   = 0x80;
+const u16 MIDI_NOTE_ON    = 0x90;
+const u16 MIDI_CC         = 0xB0;
+
+// --- Global Pipeline State ---
+u16 slot_mod[4]      = { 0, 1, 2, 4 };    // osc, svf, shaper, delay
+u16 slot_fmt[4]      = { 0, 2, 3, 0 };    // u16, f16, fp8, u16
+u16 slot_bypass[4]   = { 0, 0, 0, 1 };    // slot 3 bypassed by default
+u16 slot_active[4]   = { 1, 1, 1, 0 };    // 3 active stages by default
+u16 slot_core[4]     = { 0, 0, 0, 0 };    // spawned chan handles
+u16 slot_param[4]    = { 1, 42, 70, 50 }; // wave, cutoff, drive, mix
+
+u16 seq_gates[8]     = { 1, 0, 1, 1, 1, 0, 1, 0 };
+u16 seq_notes[8]     = { 0, 2, 4, 2, 5, 4, 2, 7 }; // C4..C5 indices
+u16 seq_playing      = 0;
+u16 seq_step         = 0;
+u16 seq_bpm          = 120;
+u16 seq_tick_acc     = 0;
+
+u16 sel_slot         = 0;
+u16 audio_running    = 0;
+u16 ui_connected     = 0;
+u16 g_host_core      = 0;
+u16 midi_mode        = 0;
+u16 midi_status      = 0;
+u16 midi_data0       = 0;
+u16 midi_expect_idx  = 0;
+u16 patch_buf[32];
+u16 status_buf[32];
+
+// --- String Helpers ---
+u16 *mod_path(u16 m) {
+    if (m == MOD_OSC)    { return "/bin/synth_osc.prg"; }
+    if (m == MOD_SVF)    { return "/bin/synth_svf.prg"; }
+    if (m == MOD_SHAPER) { return "/bin/synth_shaper.prg"; }
+    if (m == MOD_ENV)    { return "/bin/synth_env.prg"; }
+    if (m == MOD_DELAY)  { return "/bin/synth_delay.prg"; }
+    return "/bin/synth_mixer.prg";
+}
+
+u16 *mod_name(u16 m) {
+    if (m == MOD_OSC)    { return "osc"; }
+    if (m == MOD_SVF)    { return "svf"; }
+    if (m == MOD_SHAPER) { return "shaper"; }
+    if (m == MOD_ENV)    { return "env"; }
+    if (m == MOD_DELAY)  { return "delay"; }
+    return "mixer";
+}
+
+u16 *fmt_name(u16 f) {
+    if (f == SYNTH_FMT_U16)  { return "u16"; }
+    if (f == SYNTH_FMT_BF16) { return "bf16"; }
+    if (f == SYNTH_FMT_F16)  { return "f16"; }
+    return "fp8";
+}
+
+// --- Pipeline Control ---
+void send_worker_cfg(chan w, u16 host_id, u16 src_id, u16 dst_id, u16 sink, u16 fmt) {
+    send(w, host_id);
+    send(w, src_id);
+    send(w, dst_id);
+    send(w, sink);
+    send(w, fmt);
+    send(w, SYNTH_BLOCK_SIZE);
+}
+
+void pipeline_stop(void) {
+    u16 i = 0;
+    while (i < MAX_SLOTS) {
+        if (slot_core[i] != 0) {
+            send(mbox(slot_core[i]), synth_pack_cmd(SYNTH_CMD_QUIT, 0, 0));
+            slot_core[i] = 0;
+        }
+        i++;
+    }
+    audio_running = 0;
+}
+
+void pipeline_log(u16 *msg) {
+    sys_puts("[SYNTH] ");
+    sys_puts(msg);
+    sys_puts("\r\n");
+    if (ui_connected != 0) {
+        ui_update_text(TAB_PRESET, ID_PR_LOG, msg);
+        ui_update_text(TAB_PATCH, ID_P_STATUS, msg);
+    }
+}
+
+void pipeline_start(void) {
+    u16 i = 0;
+    u16 last = 0;
+    u16 prev_c = SYNTH_CORE_NONE;
+    u16 next_c = SYNTH_CORE_NONE;
+    u16 sink = SYNTH_SINK_CSP;
+    u16 ok_cnt = 0;
+    chan h = 0;
+
+    pipeline_stop();
+
+    // Find last active slot (which receives SYNTH_SINK_I2S)
+    i = 0;
+    while (i < MAX_SLOTS) {
+        if (slot_active[i] != 0) {
+            last = i;
+        }
+        i++;
+    }
+
+    // Spawn all active worker PRGs
+    i = 0;
+    while (i < MAX_SLOTS) {
+        if (slot_active[i] != 0) {
+            h = spawn(mod_path(slot_mod[i]));
+            if (h == 0) {
+                pipeline_log("spawn failed (preview/no free cores)");
+                slot_core[i] = 0;
+            } else {
+                slot_core[i] = h;
+                ok_cnt++;
+            }
+        }
+        i++;
+    }
+
+    // Wire spawned cores into CSP chain; last active core uses SINK_I2S
+    prev_c = SYNTH_CORE_NONE;
+    i = 0;
+    while (i < MAX_SLOTS) {
+        if (slot_active[i] != 0 && slot_core[i] != 0) {
+            if (i == last) {
+                sink = SYNTH_SINK_I2S;
+                next_c = SYNTH_CORE_NONE;
+            } else {
+                sink = SYNTH_SINK_CSP;
+                next_c = slot_core[i + 1];
+                if (next_c == 0) {
+                    sink = SYNTH_SINK_I2S;
+                    next_c = SYNTH_CORE_NONE;
+                }
+            }
+            send_worker_cfg(slot_core[i], g_host_core, prev_c, next_c, sink, slot_fmt[i]);
+            if (slot_bypass[i] != 0) {
+                send(mbox(slot_core[i]), synth_pack_cmd(SYNTH_CMD_BYPASS, 0, 1));
+            }
+            prev_c = slot_core[i];
+        }
+        i++;
+    }
+
+    if (ok_cnt > 0) {
+        audio_running = 1;
+        pipeline_log("Pipeline active -> tail SINK_I2S");
+    }
+}
+
+void trigger_note(u16 note_idx) {
+    if (slot_core[0] != 0) {
+        send(mbox(slot_core[0]), synth_pack_cmd(SYNTH_CMD_NOTE_ON, 0, note_idx & 0x07));
+    }
+}
+
+void all_notes_off(void) {
+    if (slot_core[0] != 0) {
+        send(mbox(slot_core[0]), synth_pack_cmd(SYNTH_CMD_NOTE_OFF, 0, 0));
+    }
+}
+
+// --- SD Card .m4p Patch Save / Load ---
+u16 patch_save(u16 *path) {
+    u16 fd = 0;
+    u16 wr = 0;
+    u16 i = 0;
+    patch_buf[0] = M4P_MAGIC;
+    patch_buf[1] = M4P_VERSION;
+    patch_buf[2] = seq_bpm;
+    patch_buf[3] = 0;
+    i = 0;
+    while (i < MAX_SLOTS) {
+        patch_buf[4 + i]  = slot_mod[i];
+        patch_buf[8 + i]  = slot_fmt[i];
+        patch_buf[12 + i] = slot_bypass[i];
+        patch_buf[16 + i] = slot_active[i];
+        patch_buf[20 + i] = slot_param[i];
+        i++;
+    }
+    i = 0;
+    while (i < NUM_SEQ_STEPS) {
+        patch_buf[24 + i] = (seq_gates[i] << 8) | (seq_notes[i] & 0x00FF);
+        i++;
+    }
+    if (sys_open(path, O_WRONLY, &fd) != 0) {
+        pipeline_log("ERR: .m4p save open failed");
+        return 1;
+    }
+    sys_write(fd, patch_buf, M4P_WORDS << 1, &wr);
+    sys_close(fd);
+    pipeline_log("Saved patch to /synth.m4p");
+    return 0;
+}
+
+u16 patch_load(u16 *path) {
+    u16 fd = 0;
+    u16 rd = 0;
+    u16 i = 0;
+    if (sys_open(path, O_RDONLY, &fd) != 0) {
+        pipeline_log("ERR: .m4p load open failed");
+        return 1;
+    }
+    sys_read(fd, patch_buf, M4P_WORDS, &rd);
+    sys_close(fd);
+    if (rd < M4P_WORDS || patch_buf[0] != M4P_MAGIC) {
+        pipeline_log("ERR: invalid .m4p header");
+        return 1;
+    }
+    seq_bpm = patch_buf[2];
+    if (seq_bpm < 60) { seq_bpm = 60; }
+    i = 0;
+    while (i < MAX_SLOTS) {
+        slot_mod[i]    = patch_buf[4 + i];
+        slot_fmt[i]    = patch_buf[8 + i] & 3;
+        slot_bypass[i] = patch_buf[12 + i] & 1;
+        slot_active[i] = patch_buf[16 + i] & 1;
+        slot_param[i]  = patch_buf[20 + i];
+        i++;
+    }
+    i = 0;
+    while (i < NUM_SEQ_STEPS) {
+        seq_gates[i] = (patch_buf[24 + i] >> 8) & 1;
+        seq_notes[i] = patch_buf[24 + i] & 0x00FF;
+        i++;
+    }
+    pipeline_log("Loaded patch from /synth.m4p");
+    if (audio_running != 0) {
+        pipeline_start();
+    }
+    return 0;
+}
+
+// --- 31.25 kbps MIDI-over-UART Parser (Note On/Off, CC, Running Status) ---
+void midi_feed_byte(u16 b) {
+    u16 st = 0;
+    if ((b & 0x80) != 0) {
+        if (b < 0xF8) {
+            midi_status = b;
+            midi_expect_idx = 0;
+        }
+        return;
+    }
+    if (midi_status == 0) {
+        return;
+    }
+    if (midi_expect_idx == 0) {
+        midi_data0 = b;
+        midi_expect_idx = 1;
+        return;
+    }
+    // Second data byte received -> dispatch message
+    midi_expect_idx = 0;
+    st = midi_status & 0xF0;
+    if (st == MIDI_NOTE_ON && b != 0) {
+        trigger_note(midi_data0 & 0x07);
+    } else if (st == MIDI_NOTE_OFF || (st == MIDI_NOTE_ON && b == 0)) {
+        all_notes_off();
+    } else if (st == MIDI_CC) {
+        // CC 74 (Brightness/Cutoff) -> slot 1, CC 71 (Reso/Drive) -> slot 2
+        if (midi_data0 == 74 && slot_core[1] != 0) {
+            slot_param[1] = b;
+            send(mbox(slot_core[1]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_CUTOFF, b));
+        } else if (midi_data0 == 71 && slot_core[2] != 0) {
+            slot_param[2] = b;
+            send(mbox(slot_core[2]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_DRIVE, b));
+        }
+    }
+}
+
+void apply_preset(u16 p) {
+    if (p == 0) {
+        // BF16 Companded Pad
+        slot_mod[0] = MOD_OSC;    slot_fmt[0] = SYNTH_FMT_U16;  slot_bypass[0] = 0; slot_active[0] = 1;
+        slot_mod[1] = MOD_SVF;    slot_fmt[1] = SYNTH_FMT_F16;  slot_bypass[1] = 0; slot_active[1] = 1;
+        slot_mod[2] = MOD_ENV;    slot_fmt[2] = SYNTH_FMT_BF16; slot_bypass[2] = 0; slot_active[2] = 1;
+        slot_mod[3] = MOD_DELAY;  slot_fmt[3] = SYNTH_FMT_U16;  slot_bypass[3] = 0; slot_active[3] = 1;
+        pipeline_log("Preset: BF16 Companded Pad");
+    } else if (p == 1) {
+        // FP8 Acid
+        slot_mod[0] = MOD_OSC;    slot_fmt[0] = SYNTH_FMT_U16;  slot_bypass[0] = 0; slot_active[0] = 1;
+        slot_mod[1] = MOD_SVF;    slot_fmt[1] = SYNTH_FMT_U16;  slot_bypass[1] = 0; slot_active[1] = 1;
+        slot_mod[2] = MOD_SHAPER; slot_fmt[2] = SYNTH_FMT_FP8;  slot_bypass[2] = 0; slot_active[2] = 1;
+        slot_active[3] = 0;
+        pipeline_log("Preset: FP8 Acid Bass");
+    } else if (p == 2) {
+        // F16 Filtered Saw
+        slot_mod[0] = MOD_OSC;    slot_fmt[0] = SYNTH_FMT_U16;  slot_bypass[0] = 0; slot_active[0] = 1;
+        slot_mod[1] = MOD_SVF;    slot_fmt[1] = SYNTH_FMT_F16;  slot_bypass[1] = 0; slot_active[1] = 1;
+        slot_active[2] = 0;
+        slot_active[3] = 0;
+        pipeline_log("Preset: F16 Filtered Saw");
+    } else {
+        // U16 Clean Tri
+        slot_mod[0] = MOD_OSC;    slot_fmt[0] = SYNTH_FMT_U16;  slot_bypass[0] = 0; slot_active[0] = 1;
+        slot_param[0] = 0;
+        slot_active[1] = 0;
+        slot_active[2] = 0;
+        slot_active[3] = 0;
+        pipeline_log("Preset: U16 Clean Tri");
+    }
+    if (audio_running != 0) {
+        pipeline_start();
+    }
+}
+
+// --- ThinServer v1 UI Build ---
+void build_ui(void) {
+    u16 i = 0;
+    u16 base = 0;
+
+    // Tab 1: Patchbay
+    ui_tab_set(TAB_PATCH, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Patchbay");
+    ui_upsert_elem(TAB_PATCH, ID_P_TITLE,  UI_TYPE_LABEL,  0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "MR4 Modular Synth (32 kHz / 32-blk / Tail->I2S)");
+    ui_upsert_elem(TAB_PATCH, ID_P_START,  UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Start Audio");
+    ui_upsert_elem(TAB_PATCH, ID_P_STOP,   UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "Stop");
+    ui_upsert_elem(TAB_PATCH, ID_P_REWIRE, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "Rewire");
+    ui_upsert_elem(TAB_PATCH, ID_P_QUIT,   UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "Quit");
+    ui_upsert_elem(TAB_PATCH, ID_P_STATUS, UI_TYPE_LABEL,  0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Idle - click Start Audio");
+
+    i = 0;
+    while (i < MAX_SLOTS) {
+        base = ID_P_SLOT_BASE + (i << 2);
+        ui_upsert_elem(TAB_PATCH, base + 0, UI_TYPE_CHOICE, 0, UI_HINT_NEW_ROW, slot_mod[i], 0, 0, NUM_MOD_TYPES, "osc|svf|shaper|env|delay|mixer");
+        ui_upsert_elem(TAB_PATCH, base + 1, UI_TYPE_CHOICE, 0, UI_HINT_INLINE,  slot_fmt[i], 0, 0, NUM_FMTS,      "u16|bf16|f16|fp8");
+        ui_upsert_elem(TAB_PATCH, base + 2, UI_TYPE_TOGGLE, 0, UI_HINT_INLINE,  slot_bypass[i], 0, 0, 0,          "Bypass");
+        ui_upsert_elem(TAB_PATCH, base + 3, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0,                       "Edit");
+        i++;
+    }
+
+    // Tab 2: Module Inspector
+    ui_tab_set(TAB_INSP, UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Inspector");
+    ui_upsert_elem(TAB_INSP, ID_I_HEADER,  UI_TYPE_LABEL,  0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Selected Slot Inspector");
+    ui_upsert_elem(TAB_INSP, ID_I_FMT,     UI_TYPE_CHOICE, 0, UI_HINT_NEW_ROW, slot_fmt[sel_slot], 0, 0, NUM_FMTS, "u16|bf16|f16|fp8");
+    ui_upsert_elem(TAB_INSP, ID_I_BYPASS,  UI_TYPE_TOGGLE, 0, UI_HINT_INLINE,  slot_bypass[sel_slot], 0, 0, 0, "Bypass");
+    ui_upsert_elem(TAB_INSP, ID_I_SL_WAVE, UI_TYPE_SLIDER, 0, UI_HINT_NEW_ROW, slot_param[0], 0, 0, 2,   "Wave (0=tri 1=saw 2=sq)");
+    ui_upsert_elem(TAB_INSP, ID_I_SL_CUT,  UI_TYPE_SLIDER, 0, UI_HINT_NEW_ROW, slot_param[1], 0, 0, 100, "Filter Cutoff");
+    ui_upsert_elem(TAB_INSP, ID_I_SL_DRV,  UI_TYPE_SLIDER, 0, UI_HINT_NEW_ROW, slot_param[2], 0, 0, 100, "Shaper Drive");
+    ui_upsert_elem(TAB_INSP, ID_I_SL_MIX,  UI_TYPE_SLIDER, 0, UI_HINT_NEW_ROW, slot_param[3], 0, 0, 100, "FX Wet/Dry Mix");
+    ui_upsert_elem(TAB_INSP, ID_I_PANIC,   UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Panic / Note Off");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 0, UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "C4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 1, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "D4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 2, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "E4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 3, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "F4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 4, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "G4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 5, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "A4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 6, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "B4");
+    ui_upsert_elem(TAB_INSP, ID_I_KEY_BASE + 7, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "C5");
+
+    // Tab 3: Sequencer & Perform
+    ui_tab_set(TAB_SEQ, UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Sequencer");
+    ui_upsert_elem(TAB_SEQ, ID_S_PLAY,  UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Play");
+    ui_upsert_elem(TAB_SEQ, ID_S_STOP,  UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "Stop");
+    ui_upsert_elem(TAB_SEQ, ID_S_BPM,   UI_TYPE_SLIDER, 0, UI_HINT_NEW_ROW, seq_bpm, 0, 60, 200, "BPM");
+    ui_upsert_elem(TAB_SEQ, ID_S_GAUGE, UI_TYPE_GAUGE,  0, UI_HINT_FULL_WIDTH, 0, 0, 0, NUM_SEQ_STEPS - 1, "Step");
+    i = 0;
+    while (i < NUM_SEQ_STEPS) {
+        ui_upsert_elem(TAB_SEQ, ID_S_STEP_BASE + i, UI_TYPE_TOGGLE, 0, UI_HINT_INLINE, seq_gates[i], 0, 0, 0, "S");
+        i++;
+    }
+
+    // Tab 4: Presets & Diagnostics
+    ui_tab_set(TAB_PRESET, UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Presets");
+    ui_upsert_elem(TAB_PRESET, ID_PR_PAD,   UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "BF16 Companded Pad");
+    ui_upsert_elem(TAB_PRESET, ID_PR_ACID,  UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "FP8 Acid Bass");
+    ui_upsert_elem(TAB_PRESET, ID_PR_SAW,   UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "F16 Filtered Saw");
+    ui_upsert_elem(TAB_PRESET, ID_PR_CLEAN, UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "U16 Clean Tri");
+    ui_upsert_elem(TAB_PRESET, ID_PR_SAVE,  UI_TYPE_BUTTON, 0, UI_HINT_NEW_ROW, 0, 0, 0, 0, "Save /synth.m4p");
+    ui_upsert_elem(TAB_PRESET, ID_PR_LOAD,  UI_TYPE_BUTTON, 0, UI_HINT_INLINE,  0, 0, 0, 0, "Load /synth.m4p");
+    ui_upsert_elem(TAB_PRESET, ID_PR_MIDI_TOG, UI_TYPE_TOGGLE, 0, UI_HINT_NEW_ROW, midi_mode, 0, 0, 0, "MIDI RX on UART");
+    ui_upsert_elem(TAB_PRESET, ID_PR_LOG,   UI_TYPE_LOG,    0, UI_HINT_FULL_WIDTH, 0, 0, 0, 0, "Ready.");
+}
+
+// --- UART Console Fallback ---
+void print_console(void) {
+    u16 i = 0;
+    sys_puts("\r\nMR4 SYNTH | 32 kHz / 32-blk | Tail->I2S\r\n");
+    sys_puts("-----------------------------------------\r\n");
+    while (i < MAX_SLOTS) {
+        if (i == sel_slot) { sys_puts("> "); } else { sys_puts("  "); }
+        sys_putc(49 + i);
+        sys_puts(": ");
+        sys_puts(mod_name(slot_mod[i]));
+        sys_puts(" fmt=");
+        sys_puts(fmt_name(slot_fmt[i]));
+        if (slot_bypass[i] != 0) { sys_puts(" [BYP]"); } else { sys_puts(" [ACT]"); }
+        sys_puts("\r\n");
+        i++;
+    }
+    sys_puts("Keys: [1-4]slot [f]fmt [b]bypass [a-k]C4-C5 [p]seq [r]run [q]quit\r\n");
+}
+
+void main(void) {
+    UiEvent evt;
+    u16 ch = 0;
+    u16 idle_cnt = 0;
+    u16 step_ms = 250;
+    u16 slot = 0;
+    u16 off = 0;
+    u16 key_idx = 0;
+
+    g_host_core = csp_cpuid();
+
+    if (ui_tab_set(TAB_PATCH, UI_TAB_SELECT_NOW | UI_TAB_CLEAR_EXIST, UI_LAYOUT_AUTO, 0, "Patchbay") == 0) {
+        ui_connected = 1;
+        build_ui();
+        sys_puts("SYNTH active on ThinServer (4 tabs). Press 'q' or click Quit.\r\n");
+    } else {
+        ui_connected = 0;
+        print_console();
+    }
+
+    while (true) {
+        // 1) Process ThinServer UI events if connected
+        if (ui_connected != 0 && ui_recv(&evt) == 0) {
+            idle_cnt = 0;
+            if (evt.evt_type == UI_EVT_WINDOW_CLOSE) {
+                break;
+            }
+            if (evt.elem_id == ID_P_QUIT && evt.evt_type == UI_EVT_CLICK) {
+                break;
+            }
+            if (evt.elem_id == ID_P_START || evt.elem_id == ID_P_REWIRE) {
+                pipeline_start();
+            } else if (evt.elem_id == ID_P_STOP) {
+                pipeline_stop();
+                pipeline_log("Stopped.");
+            } else if (evt.elem_id >= ID_P_SLOT_BASE && evt.elem_id < (ID_P_SLOT_BASE + 16)) {
+                slot = (evt.elem_id - ID_P_SLOT_BASE) >> 2;
+                off  = (evt.elem_id - ID_P_SLOT_BASE) & 3;
+                if (off == 0 && evt.evt_type == UI_EVT_CHANGE) {
+                    slot_mod[slot] = evt.val_lo;
+                } else if (off == 1 && evt.evt_type == UI_EVT_CHANGE) {
+                    slot_fmt[slot] = evt.val_lo & 3;
+                    if (slot_core[slot] != 0) {
+                        send(mbox(slot_core[slot]), synth_pack_cmd(SYNTH_CMD_SET_FMT, 0, slot_fmt[slot]));
+                    }
+                } else if (off == 2 && evt.evt_type == UI_EVT_CHANGE) {
+                    slot_bypass[slot] = evt.val_lo & 1;
+                    if (slot_core[slot] != 0) {
+                        send(mbox(slot_core[slot]), synth_pack_cmd(SYNTH_CMD_BYPASS, 0, slot_bypass[slot]));
+                    }
+                } else if (off == 3 && evt.evt_type == UI_EVT_CLICK) {
+                    sel_slot = slot;
+                    ui_update_val(TAB_INSP, ID_I_FMT, slot_fmt[sel_slot], 0);
+                    ui_update_val(TAB_INSP, ID_I_BYPASS, slot_bypass[sel_slot], 0);
+                    ui_tab_select(TAB_INSP);
+                }
+            } else if (evt.elem_id == ID_I_FMT && evt.evt_type == UI_EVT_CHANGE) {
+                slot_fmt[sel_slot] = evt.val_lo & 3;
+                if (slot_core[sel_slot] != 0) {
+                    send(mbox(slot_core[sel_slot]), synth_pack_cmd(SYNTH_CMD_SET_FMT, 0, slot_fmt[sel_slot]));
+                }
+            } else if (evt.elem_id == ID_I_BYPASS && evt.evt_type == UI_EVT_CHANGE) {
+                slot_bypass[sel_slot] = evt.val_lo & 1;
+                if (slot_core[sel_slot] != 0) {
+                    send(mbox(slot_core[sel_slot]), synth_pack_cmd(SYNTH_CMD_BYPASS, 0, slot_bypass[sel_slot]));
+                }
+            } else if (evt.elem_id == ID_I_SL_WAVE && evt.evt_type == UI_EVT_CHANGE) {
+                slot_param[0] = evt.val_lo;
+                if (slot_core[0] != 0) {
+                    send(mbox(slot_core[0]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_WAVE, slot_param[0]));
+                }
+            } else if (evt.elem_id == ID_I_SL_CUT && evt.evt_type == UI_EVT_CHANGE) {
+                slot_param[1] = evt.val_lo;
+                if (slot_core[1] != 0) {
+                    send(mbox(slot_core[1]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_CUTOFF, slot_param[1]));
+                }
+            } else if (evt.elem_id == ID_I_SL_DRV && evt.evt_type == UI_EVT_CHANGE) {
+                slot_param[2] = evt.val_lo;
+                if (slot_core[2] != 0) {
+                    send(mbox(slot_core[2]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_DRIVE, slot_param[2]));
+                }
+            } else if (evt.elem_id == ID_I_SL_MIX && evt.evt_type == UI_EVT_CHANGE) {
+                slot_param[3] = evt.val_lo;
+                if (slot_core[3] != 0) {
+                    send(mbox(slot_core[3]), synth_pack_cmd(SYNTH_CMD_SET_PARAM, SYNTH_P_MIX, slot_param[3]));
+                }
+            } else if (evt.elem_id == ID_I_PANIC) {
+                all_notes_off();
+            } else if (evt.elem_id >= ID_I_KEY_BASE && evt.elem_id < (ID_I_KEY_BASE + 8)) {
+                key_idx = evt.elem_id - ID_I_KEY_BASE;
+                trigger_note(key_idx);
+            } else if (evt.elem_id == ID_S_PLAY) {
+                seq_playing = 1;
+            } else if (evt.elem_id == ID_S_STOP) {
+                seq_playing = 0;
+                all_notes_off();
+            } else if (evt.elem_id == ID_S_BPM && evt.evt_type == UI_EVT_CHANGE) {
+                seq_bpm = evt.val_lo;
+                if (seq_bpm < 60) { seq_bpm = 60; }
+            } else if (evt.elem_id >= ID_S_STEP_BASE && evt.elem_id < (ID_S_STEP_BASE + 8)) {
+                seq_gates[evt.elem_id - ID_S_STEP_BASE] = evt.val_lo & 1;
+            } else if (evt.elem_id == ID_PR_PAD) {
+                apply_preset(0);
+            } else if (evt.elem_id == ID_PR_ACID) {
+                apply_preset(1);
+            } else if (evt.elem_id == ID_PR_SAW) {
+                apply_preset(2);
+            } else if (evt.elem_id == ID_PR_CLEAN) {
+                apply_preset(3);
+            } else if (evt.elem_id == ID_PR_SAVE) {
+                patch_save("/synth.m4p");
+            } else if (evt.elem_id == ID_PR_LOAD) {
+                patch_load("/synth.m4p");
+            } else if (evt.elem_id == ID_PR_MIDI_TOG && evt.evt_type == UI_EVT_CHANGE) {
+                midi_mode = evt.val_lo & 1;
+                if (midi_mode != 0) {
+                    pipeline_log("MIDI UART RX enabled");
+                } else {
+                    pipeline_log("MIDI UART RX disabled");
+                }
+            }
+        } else {
+            // 2) Non-blocking UART console keys (or raw MIDI byte stream when enabled)
+            if (sys_getc(&ch) == 0) {
+                if (midi_mode != 0) {
+                    if (ch == 3) { break; }
+                    midi_feed_byte(ch);
+                } else {
+                    if (ch == 113 || ch == 81 || ch == 3) { break; }
+                    if (ch >= 49 && ch <= 52) { sel_slot = ch - 49; print_console(); }
+                    else if (ch == 102) {
+                        slot_fmt[sel_slot] = (slot_fmt[sel_slot] + 1) & 3;
+                        if (slot_core[sel_slot] != 0) {
+                            send(mbox(slot_core[sel_slot]), synth_pack_cmd(SYNTH_CMD_SET_FMT, 0, slot_fmt[sel_slot]));
+                        }
+                        print_console();
+                    } else if (ch == 98) {
+                        slot_bypass[sel_slot] = slot_bypass[sel_slot] ^ 1;
+                        if (slot_core[sel_slot] != 0) {
+                            send(mbox(slot_core[sel_slot]), synth_pack_cmd(SYNTH_CMD_BYPASS, 0, slot_bypass[sel_slot]));
+                        }
+                        print_console();
+                    } else if (ch == 112) { seq_playing = seq_playing ^ 1; }
+                    else if (ch == 114) { pipeline_start(); print_console(); }
+                    else if (ch == 109) { midi_mode = 1; pipeline_log("MIDI UART RX enabled"); }
+                    else if (ch == 119) { patch_save("/synth.m4p"); }
+                    else if (ch == 111) { patch_load("/synth.m4p"); }
+                    else if (ch == 97)  { trigger_note(0); }
+                    else if (ch == 115) { trigger_note(1); }
+                    else if (ch == 100) { trigger_note(2); }
+                    else if (ch == 103) { trigger_note(3); }
+                    else if (ch == 104) { trigger_note(4); }
+                    else if (ch == 106) { trigger_note(5); }
+                    else if (ch == 107) { trigger_note(6); }
+                    else if (ch == 108) { trigger_note(7); }
+                }
+            }
+
+            // 3) 8-step sequencer tick
+            if (seq_playing != 0) {
+                step_ms = 30000 / seq_bpm;
+                seq_tick_acc = seq_tick_acc + 5;
+                if (seq_tick_acc >= step_ms) {
+                    seq_tick_acc = 0;
+                    if (seq_gates[seq_step] != 0) {
+                        trigger_note(seq_notes[seq_step]);
+                    } else {
+                        all_notes_off();
+                    }
+                    if (ui_connected != 0) {
+                        ui_update_val(TAB_SEQ, ID_S_GAUGE, seq_step, 0);
+                    }
+                    seq_step = (seq_step + 1) & 7;
+                }
+            }
+
+            // 4) ThinServer keepalive ping (< 60s session lease)
+            if (ui_connected != 0) {
+                idle_cnt++;
+                if (idle_cnt >= 200) {
+                    idle_cnt = 0;
+                    ui_ping();
+                }
+            }
+            sys_sleep_ms(5);
+        }
+    }
+
+    pipeline_stop();
+    sys_puts("SYNTH exited cleanly\r\n");
+    sys_exit(0);
+}

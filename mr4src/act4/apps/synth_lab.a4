@@ -1,0 +1,354 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_lab.a4
+// Phase S1: Offline Sound Lab (Single-Core Synth Demo)
+//
+// Renders a 4-note test melody (C4, E4, G4, C5) at 32 kHz in 64-sample blocks
+// across four numeric format paths directly to AUDIO_DATA (0x0068):
+//   0) u16  - Clean linear integer phase + triangle wave + linear AD envelope
+//   1) bf16 - u16 phase + BF16 (0x0058) companded envelope / gain staging
+//   2) f16  - u16 phase + F16  (0x0030) one-pole low-pass filter + envelope
+//   3) fp8  - u16 phase + FP8 E4M3FN (0x0050) waveshaper + BF16 envelope
+//
+// Build:
+//   ./mbuild -v -o build/synth/synth_lab.bin mr4src/act4/apps/synth_lab.a4
+// Run:
+//   python3 tools/mr4sim.py --enable-fpu --enable-bf16 --enable-fp8 \
+//       --audio-out build/synth/synth_lab.wav --sample-rate 32000 \
+//       build/synth/synth_lab.bin
+// ==============================================================================
+
+// MMIO Registers
+u16 uart_tx      @ 0x000F;
+u16 cpu_caps2    @ 0x001D;
+
+// FPU16 (IEEE-754 binary16)
+u16 fpu_a        @ 0x0030;
+u16 fpu_b        @ 0x0031;
+u16 fpu_cmd_stat @ 0x0032;
+u16 fpu_res      @ 0x0033;
+
+// FP8x2 (OCP E4M3FN/E5M2)
+u16 fp8_a        @ 0x0050;
+u16 fp8_b        @ 0x0051;
+u16 fp8_cmd_stat @ 0x0052;
+u16 fp8_res      @ 0x0053;
+
+// BF16 (Brain Float16)
+u16 bf16_a        @ 0x0058;
+u16 bf16_b        @ 0x0059;
+u16 bf16_cmd_stat @ 0x005A;
+u16 bf16_res      @ 0x005B;
+
+// AUDIO_OUT (Phase S1/S2)
+u16 audio_data   @ 0x0068;
+u16 audio_ctrl   @ 0x0069;
+u16 audio_stat   @ 0x006A;
+u16 audio_div    @ 0x006B;
+
+// Capability & Control Masks
+const u16 CAP2_AUDIO_I2S = 0x0008;
+const u16 AUDIO_CTRL_EN  = 0x0001;
+
+// Coprocessor Opcodes
+const u16 FP_ADD     = 0x0000;
+const u16 FP_SUB     = 0x0001;
+const u16 FP_MUL     = 0x0002;
+const u16 FP_ITOF_S  = 0x0005;
+const u16 FP_ITOF_U  = 0x0006;
+const u16 FP_FTOI_S  = 0x0007;
+
+const u16 FP8_F16_TO_FP8 = 0x0009; // fmt=0 (E4M3FN)
+const u16 FP8_FP8_TO_F16 = 0x000A; // fmt=0, lane=0 (b=0)
+
+// Format Modes
+const u16 MODE_U16  = 0;
+const u16 MODE_BF16 = 1;
+const u16 MODE_F16  = 2;
+const u16 MODE_FP8  = 3;
+
+// Audio & Melody Parameters (32 kHz sample rate)
+const u16 SAMPLE_RATE_DIV  = 32000;
+const u16 BLOCK_SIZE       = 64;
+const u16 BLOCKS_PER_NOTE  = 16;   // 16 * 64 = 1024 samples/note (32 ms)
+const u16 NUM_NOTES        = 4;    // C4, E4, G4, C5
+const u16 GAP_BLOCKS       = 4;    // 256 samples silence between format passes
+const u16 ENV_MAX          = 1024; // Attack/Decay total samples per note
+const u16 ENV_ATTACK_SHIFT = 8;    // 256 samples attack (~8 ms)
+
+// Phase increments for 32 kHz: round(freq_hz * 65536 / 32000)
+const u16 INC_C4 = 536;   // ~261.6 Hz
+const u16 INC_E4 = 675;   // ~329.6 Hz
+const u16 INC_G4 = 803;   // ~392.0 Hz
+const u16 INC_C5 = 1072;  // ~523.3 Hz
+
+// Floating-point bit constants
+const u16 F16_CUTOFF_LP   = 0x3000; // 0.125 in binary16
+const u16 F16_SCALE_DOWN  = 0x1800; // 1/512 (2^-9) maps int16 -> [-64, +64]
+const u16 F16_SCALE_UP    = 0x6000; // 512   (2^+9) restores int16 range
+const u16 F16_ENV_INV     = 0x1400; // 1/1024 (2^-10)
+const u16 BF16_ENV_INV    = 0x3A80; // 1/1024 (2^-10, exp=117=0x75)
+const u16 F16_ZERO        = 0x0000;
+const u16 SIGN_FLIP_16    = 0x8000;
+
+u16 note_incs[4] = { 536, 675, 803, 1072 };
+
+// Global mode selector (patchable at runtime or looped in main)
+u16 g_single_mode = 0xFFFF;
+
+void putc(u16 c) {
+    while (uart_tx != 0) {}
+    uart_tx = c;
+}
+
+void puts(u16 *s) {
+    u16 i = 0;
+    u16 c = 0;
+    while (true) {
+        c = getbyte(s, i);
+        if (c == 0) { return; }
+        putc(c);
+        i++;
+    }
+}
+
+void write_sample(u16 s) {
+    audio_data = s;
+}
+
+// Signed triangle wave in [-32768, +32767] from 16-bit phase accumulator
+u16 osc_tri_signed(u16 phase) {
+    u16 t = 0;
+    if (phase < SIGN_FLIP_16) {
+        t = phase << 1;
+    } else {
+        t = (0xFFFF - phase) << 1;
+    }
+    return t ^ SIGN_FLIP_16;
+}
+
+// Signed sawtooth wave in [-32768, +32767] from 16-bit phase accumulator
+u16 osc_saw_signed(u16 phase) {
+    return phase ^ SIGN_FLIP_16;
+}
+
+// Linear attack-decay envelope in [0 .. 1024]
+u16 calc_env(u16 pos) {
+    if (pos < 256) {
+        return pos << 2;
+    }
+    if (pos < ENV_MAX) {
+        return ENV_MAX - pos + ((ENV_MAX - pos) >> 2);
+    }
+    return 0;
+}
+
+// Cheap signed attenuation for u16 baseline: scale signed word s by env/1024
+// Uses arithmetic-shift emulation (ACT4 is unsigned-only).
+u16 scale_u16_env(u16 s, u16 env) {
+    u16 neg = 0;
+    u16 mag = s;
+    u16 acc = 0;
+    u16 bit = 0;
+    if ((s & SIGN_FLIP_16) != 0) {
+        neg = 1;
+        mag = 0 - s;
+    }
+    // 4-bit shift-and-add approximation using top bits of env (0..1024 -> 0..16)
+    bit = env >> 6; // 0..16
+    if ((bit & 1) != 0)  { acc = acc + (mag >> 4); }
+    if ((bit & 2) != 0)  { acc = acc + (mag >> 3); }
+    if ((bit & 4) != 0)  { acc = acc + (mag >> 2); }
+    if ((bit & 8) != 0)  { acc = acc + (mag >> 1); }
+    if ((bit & 16) != 0) { acc = mag; }
+    if (neg != 0) {
+        return 0 - acc;
+    }
+    return acc;
+}
+
+u16 f16_add(u16 a, u16 b) {
+    fpu_a = a;
+    fpu_b = b;
+    fpu_cmd_stat = FP_ADD;
+    return fpu_res;
+}
+
+u16 f16_sub(u16 a, u16 b) {
+    fpu_a = a;
+    fpu_b = b;
+    fpu_cmd_stat = FP_SUB;
+    return fpu_res;
+}
+
+u16 f16_mul(u16 a, u16 b) {
+    fpu_a = a;
+    fpu_b = b;
+    fpu_cmd_stat = FP_MUL;
+    return fpu_res;
+}
+
+u16 f16_from_s16(u16 s) {
+    fpu_a = s;
+    fpu_cmd_stat = FP_ITOF_S;
+    return fpu_res;
+}
+
+u16 f16_to_s16(u16 f) {
+    fpu_a = f;
+    fpu_cmd_stat = FP_FTOI_S;
+    return fpu_res;
+}
+
+u16 bf16_mul(u16 a, u16 b) {
+    bf16_a = a;
+    bf16_b = b;
+    bf16_cmd_stat = FP_MUL;
+    return bf16_res;
+}
+
+u16 bf16_from_s16(u16 s) {
+    bf16_a = s;
+    bf16_cmd_stat = FP_ITOF_S;
+    return bf16_res;
+}
+
+u16 bf16_from_u16(u16 u) {
+    bf16_a = u;
+    bf16_cmd_stat = FP_ITOF_U;
+    return bf16_res;
+}
+
+u16 bf16_to_s16(u16 b) {
+    bf16_a = b;
+    bf16_cmd_stat = FP_FTOI_S;
+    return bf16_res;
+}
+
+u16 fp8_waveshape_f16(u16 xf) {
+    u16 q = 0;
+    // Scale down into FP8 E4M3FN sweet spot [-64, +64]
+    xf = f16_mul(xf, F16_SCALE_DOWN);
+    // Round-trip through FP8 E4M3FN (fmt=0) for harmonic waveshaping grit
+    fp8_a = xf;
+    fp8_cmd_stat = FP8_F16_TO_FP8;
+    q = fp8_res;
+    fp8_a = q;
+    fp8_b = 0;
+    fp8_cmd_stat = FP8_FP8_TO_F16;
+    xf = fp8_res;
+    // Restore to int16 amplitude range
+    return f16_mul(xf, F16_SCALE_UP);
+}
+
+void emit_silence(u16 blocks) {
+    u16 b = 0;
+    u16 i = 0;
+    while (b < blocks) {
+        i = 0;
+        while (i < BLOCK_SIZE) {
+            write_sample(0);
+            i++;
+        }
+        b++;
+    }
+}
+
+void render_mode(u16 mode) {
+    u16 n = 0;
+    u16 blk = 0;
+    u16 i = 0;
+    u16 phase = 0;
+    u16 inc = 0;
+    u16 pos = 0;
+    u16 env_u = 0;
+    u16 s = 0;
+    u16 out_s = 0;
+    u16 lp_y = F16_ZERO;
+    u16 env_bf = 0;
+    u16 env_f = 0;
+    u16 xf = 0;
+    u16 bf = 0;
+
+    if (mode == MODE_U16)  { puts("[SYNTH] Pass 0: u16 clean\n"); }
+    if (mode == MODE_BF16) { puts("[SYNTH] Pass 1: bf16 env\n"); }
+    if (mode == MODE_F16)  { puts("[SYNTH] Pass 2: f16 LP\n"); }
+    if (mode == MODE_FP8)  { puts("[SYNTH] Pass 3: fp8 shape\n"); }
+
+    n = 0;
+    while (n < NUM_NOTES) {
+        inc = note_incs[n];
+        phase = 0;
+        pos = 0;
+        lp_y = F16_ZERO;
+
+        blk = 0;
+        while (blk < BLOCKS_PER_NOTE) {
+            // Control-rate envelope update once per 64-sample block
+            env_u = calc_env(pos);
+            if (env_u > ENV_MAX) { env_u = ENV_MAX; }
+            env_bf = bf16_mul(bf16_from_u16(env_u), BF16_ENV_INV);
+            if (mode == MODE_F16) {
+                fpu_a = env_u;
+                fpu_cmd_stat = FP_ITOF_U;
+                env_f = f16_mul(fpu_res, F16_ENV_INV);
+            }
+
+            i = 0;
+            while (i < BLOCK_SIZE) {
+                phase = phase + inc;
+                if (mode == MODE_U16) {
+                    s = osc_tri_signed(phase);
+                    out_s = scale_u16_env(s, env_u);
+                } else if (mode == MODE_BF16) {
+                    s = osc_tri_signed(phase);
+                    bf = bf16_from_s16(s);
+                    bf = bf16_mul(bf, env_bf);
+                    out_s = bf16_to_s16(bf);
+                } else if (mode == MODE_F16) {
+                    s = osc_saw_signed(phase);
+                    xf = f16_from_s16(s);
+                    // One-pole LP: y = y + c * (x - y)
+                    lp_y = f16_add(lp_y, f16_mul(F16_CUTOFF_LP, f16_sub(xf, lp_y)));
+                    out_s = f16_to_s16(f16_mul(lp_y, env_f));
+                } else {
+                    s = osc_saw_signed(phase);
+                    xf = f16_from_s16(s);
+                    xf = fp8_waveshape_f16(xf);
+                    out_s = f16_to_s16(xf);
+                    bf = bf16_mul(bf16_from_s16(out_s), env_bf);
+                    out_s = bf16_to_s16(bf);
+                }
+                write_sample(out_s);
+                i++;
+            }
+            pos = pos + BLOCK_SIZE;
+            blk++;
+        }
+        n++;
+    }
+}
+
+void main(void) {
+    u16 m = 0;
+    puts("[SYNTH] MR4 Offline Sound Lab (Phase S1)\n");
+    if ((cpu_caps2 & CAP2_AUDIO_I2S) == 0) {
+        puts("[SYNTH] WARN: CAP2_AUDIO_I2S not set in CPU_CAPS2\n");
+    }
+    audio_div = SAMPLE_RATE_DIV;
+    audio_ctrl = AUDIO_CTRL_EN;
+
+    if (g_single_mode <= MODE_FP8) {
+        render_mode(g_single_mode);
+    } else {
+        m = 0;
+        while (m <= MODE_FP8) {
+            render_mode(m);
+            emit_silence(GAP_BLOCKS);
+            m++;
+        }
+    }
+
+    puts("[SYNTH] Done.\n");
+    // Bare-metal stop: prevent returning into the reset vector and re-rendering.
+    while (true) {}
+}

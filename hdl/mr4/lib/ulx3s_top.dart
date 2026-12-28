@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import 'package:rohd/rohd.dart';
+import 'audio_out.dart';
 import 'cache_subsystem_top.dart';
 import 'constants.dart';
 import 'cpu_config.dart';
@@ -19,6 +20,8 @@ class Ulx3sTop extends Module {
   late final List<CpuCore> cores;
   late final bool hasSdram;
   late final bool hasSpi;
+  late final bool hasAudio;
+  late final bool hasAudioPwm;
   LogicNet? sdramDNet;
   Logic? sdramDqOutDebug;
   Logic? sdramDqOeDebug;
@@ -139,6 +142,9 @@ class Ulx3sTop extends Module {
       enableFpu: config.enableFpu,
       enableFp4: config.enableFp4,
       enableVec: config.enableVec,
+      enableAudioOut: useNoc ? false : config.enableAudioOut,
+      enableAudioPwm: useNoc ? false : config.enableAudioPwm,
+      audioFifoDepth: config.audioFifoDepth,
       enableSpi: config.enableSpi,
       enableNoc: useNoc ? true : config.enableNoc,
       enableSdramCache: useSdramCache && config.memWords < 65536,
@@ -162,6 +168,11 @@ class Ulx3sTop extends Module {
 
     final cpuRxData = Logic(name: 'cpu_rx_data', width: 16);
     final cpuTxStatus = Logic(name: 'cpu_tx_status', width: 16);
+    hasAudio = config.enableAudioOut;
+    hasAudioPwm = config.enableAudioOut && config.enableAudioPwm;
+    final audioRdataTail = hasAudio
+        ? Logic(name: 'audio_rdata_tail', width: 16)
+        : null;
     final nocRdataPerCore = List.generate(
       coreCount,
       (i) => Logic(name: 'noc_rdata_core$i', width: 16),
@@ -215,6 +226,7 @@ class Ulx3sTop extends Module {
           : null,
       spiMiso: hasSpi ? sdMisoIn : null,
       nocRdata: useNoc ? nocRdataPerCore[0] : null,
+      audioRdata: (!useNoc && hasAudio) ? audioRdataTail : null,
       icReqReady: core0ExtCache ? icReqReadyPerCore[0] : null,
       icRespValid: core0ExtCache ? icRespValidPerCore[0] : null,
       icRespData: core0ExtCache ? icRespDataPerCore[0] : null,
@@ -251,6 +263,9 @@ class Ulx3sTop extends Module {
           enableFpu: effectiveConfig.enableFpu,
           enableFp4: effectiveConfig.enableFp4,
           enableVec: effectiveConfig.enableVec,
+          enableAudioOut: config.enableAudioOut && (c == nocCores - 1),
+          enableAudioPwm: config.enableAudioPwm && (c == nocCores - 1),
+          audioFifoDepth: config.audioFifoDepth,
           enableSpi: false,
           enableNoc: true,
           enableSdramCache: workerExtCache,
@@ -286,6 +301,7 @@ class Ulx3sTop extends Module {
                 ? mboxTrapVecConst
                 : null,
             nocRdata: nocRdataPerCore[c],
+            audioRdata: (hasAudio && c == nocCores - 1) ? audioRdataTail : null,
             icReqReady: workerExtCache ? icReqReadyPerCore[c] : null,
             icRespValid: workerExtCache ? icRespValidPerCore[c] : null,
             icRespData: workerExtCache ? icRespDataPerCore[c] : null,
@@ -301,6 +317,30 @@ class Ulx3sTop extends Module {
       }
     }
     cores = List.unmodifiable(instantiatedCores);
+
+    // Phase S2: Attach AudioOut exclusively to highest-numbered core (N-1)
+    if (hasAudio && audioRdataTail != null) {
+      final tailCore = cores.last;
+      final audioOut = AudioOut(
+        clk: clkSys,
+        rstN: resetTree.coreRstN[coreCount - 1],
+        portBAddr: tailCore.output('port_b_addr_out'),
+        portBWdata: tailCore.output('port_b_wdata_out'),
+        portBWe: tailCore.output('port_b_we_out'),
+        portBEn: tailCore.output('port_b_en_out'),
+        fifoDepth: config.audioFifoDepth,
+        enablePwm: config.enableAudioPwm,
+        name: 'audio_out_core_tail',
+      );
+      audioRdataTail <= audioOut.rdata;
+      addOutput('i2s_bclk') <= audioOut.i2sBclk;
+      addOutput('i2s_lrclk') <= audioOut.i2sLrclk;
+      addOutput('i2s_sdata') <= audioOut.i2sSdata;
+      if (hasAudioPwm) {
+        addOutput('audio_pwm_l') <= audioOut.audioPwmL;
+        addOutput('audio_pwm_r') <= audioOut.audioPwmR;
+      }
+    }
 
     if (useSdramCache) {
       final sdramClkOut = addOutput('sdram_clk');

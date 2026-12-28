@@ -1,0 +1,49 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_osc.a4
+// Phase S3 Spawnable Oscillator Worker (loads at 0x0400 via spawn())
+//
+// Generates `block_size` samples of triangle (0), saw (1), or square (2) wave
+// from a 16-bit integer phase accumulator. Emits via SINK_CSP or SINK_I2S.
+// ==============================================================================
+
+import "synth_worker.a4";
+
+// Phase increments for 32 kHz (C4, D4, E4, F4, G4, A4, B4, C5)
+u16 osc_scale_incs[8] = { 536, 602, 675, 715, 803, 901, 1012, 1072 };
+u16 osc_buf[SYNTH_MAX_BLOCK];
+SynthWorkerCfg osc_cfg;
+
+void main(void) {
+    u16 phase = 0;
+    u16 inc = 536;
+    u16 i = 0;
+    u16 wave_sel = 0;
+    u16 note_idx = 0;
+
+    synth_worker_init(&osc_cfg);
+    osc_cfg.param[SYNTH_P_WAVE] = 1; // default saw
+
+    while (osc_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&osc_cfg);
+        wave_sel = osc_cfg.param[SYNTH_P_WAVE];
+        note_idx = osc_cfg.note & 0x0007;
+        inc = osc_scale_incs[note_idx];
+
+        i = 0;
+        while (i < osc_cfg.block_size) {
+            phase = phase + inc;
+            if (osc_cfg.gate == 0 || osc_cfg.bypass != 0) {
+                osc_buf[i] = 0;
+            } else if (wave_sel == 0) {
+                osc_buf[i] = synth_osc_tri(phase);
+            } else if (wave_sel == 1) {
+                osc_buf[i] = synth_osc_saw(phase);
+            } else {
+                osc_buf[i] = synth_osc_sq(phase);
+            }
+            i++;
+        }
+        synth_emit_block(&osc_cfg, osc_buf, osc_cfg.block_size);
+    }
+    sys_exit(0);
+}

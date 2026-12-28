@@ -1,0 +1,76 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_env.a4
+// Phase S3 Spawnable Envelope / VCA Worker (loads at 0x0400)
+//
+// Applies a control-rate attack-decay envelope triggered by CMD_NOTE_ON,
+// using `bf16` (companded tail) or `u16` shift-add gain staging.
+// ==============================================================================
+
+import "synth_worker.a4";
+
+const u16 ENV_BF16_INV = 0x3A80; // 1/1024 in BF16
+const u16 ENV_MAX_VAL  = 1024;
+
+u16 env_buf[SYNTH_MAX_BLOCK];
+SynthWorkerCfg env_cfg;
+
+void main(void) {
+    u16 n = 0;
+    u16 i = 0;
+    u16 env_level = 0;
+    u16 env_bf = 0;
+    u16 bf = 0;
+    u16 g16 = 0;
+
+    synth_worker_init(&env_cfg);
+    env_cfg.num_fmt = SYNTH_FMT_BF16;
+
+    while (env_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&env_cfg);
+        n = synth_recv_block(env_buf, SYNTH_MAX_BLOCK);
+        if (n == 0) {
+            continue;
+        }
+        // Control-rate envelope update once per block
+        if (env_cfg.gate != 0) {
+            if (env_level < ENV_MAX_VAL) {
+                env_level = env_level + 128;
+                if (env_level > ENV_MAX_VAL) {
+                    env_level = ENV_MAX_VAL;
+                }
+            }
+        } else {
+            if (env_level > 64) {
+                env_level = env_level - 64;
+            } else {
+                env_level = 0;
+            }
+        }
+
+        if (env_cfg.bypass == 0) {
+            if (env_cfg.num_fmt == SYNTH_FMT_BF16) {
+                env_bf = synth_bf16_op(
+                    SYNTH_FP_MUL,
+                    synth_bf16_op(SYNTH_FP_ITOF_U, env_level, 0),
+                    ENV_BF16_INV
+                );
+                i = 0;
+                while (i < n) {
+                    bf = synth_bf16_op(SYNTH_FP_ITOF_S, env_buf[i], 0);
+                    bf = synth_bf16_op(SYNTH_FP_MUL, bf, env_bf);
+                    env_buf[i] = synth_bf16_op(SYNTH_FP_FTOI_S, bf, 0);
+                    i++;
+                }
+            } else {
+                g16 = env_level >> 6;
+                i = 0;
+                while (i < n) {
+                    env_buf[i] = synth_scale_s16_q4(env_buf[i], g16);
+                    i++;
+                }
+            }
+        }
+        synth_emit_block(&env_cfg, env_buf, n);
+    }
+    sys_exit(0);
+}

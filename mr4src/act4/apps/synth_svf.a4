@@ -1,0 +1,72 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_svf.a4
+// Phase S3 Spawnable One-Pole Low-Pass Filter Worker (loads at 0x0400)
+//
+// Supports live format switching between `f16` (0x0030) and `u16` integer LP.
+// Emits via SINK_CSP or SINK_I2S depending on cfg.sink_mode.
+// ==============================================================================
+
+import "synth_worker.a4";
+
+const u16 SVF_F16_CUTOFF = 0x3000; // 0.125 in binary16
+
+u16 svf_buf[SYNTH_MAX_BLOCK];
+SynthWorkerCfg svf_cfg;
+
+void main(void) {
+    u16 n = 0;
+    u16 i = 0;
+    u16 lp_y_f = 0;
+    u16 lp_y_u = 0;
+    u16 xf = 0;
+    u16 diff = 0;
+    u16 s = 0;
+    u16 neg = 0;
+    u16 mag = 0;
+
+    synth_worker_init(&svf_cfg);
+    svf_cfg.num_fmt = SYNTH_FMT_F16;
+
+    while (svf_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&svf_cfg);
+        n = synth_recv_block(svf_buf, SYNTH_MAX_BLOCK);
+        if (n == 0) {
+            continue;
+        }
+        if (svf_cfg.bypass == 0) {
+            i = 0;
+            while (i < n) {
+                s = svf_buf[i];
+                if (svf_cfg.num_fmt == SYNTH_FMT_F16) {
+                    xf = synth_f16_op(SYNTH_FP_ITOF_S, s, 0);
+                    diff = synth_f16_op(SYNTH_FP_SUB, xf, lp_y_f);
+                    lp_y_f = synth_f16_op(
+                        SYNTH_FP_ADD,
+                        lp_y_f,
+                        synth_f16_op(SYNTH_FP_MUL, SVF_F16_CUTOFF, diff)
+                    );
+                    svf_buf[i] = synth_f16_op(SYNTH_FP_FTOI_S, lp_y_f, 0);
+                } else {
+                    // Integer one-pole LP: y += (x - y) >> 3
+                    diff = s - lp_y_u;
+                    if ((diff & SYNTH_SIGN_BIT) != 0) {
+                        neg = 1;
+                        mag = (0 - diff) >> 3;
+                    } else {
+                        neg = 0;
+                        mag = diff >> 3;
+                    }
+                    if (neg != 0) {
+                        lp_y_u = lp_y_u - mag;
+                    } else {
+                        lp_y_u = lp_y_u + mag;
+                    }
+                    svf_buf[i] = lp_y_u;
+                }
+                i++;
+            }
+        }
+        synth_emit_block(&svf_cfg, svf_buf, n);
+    }
+    sys_exit(0);
+}

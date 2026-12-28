@@ -1,0 +1,54 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_delay.a4
+// Phase S3 Spawnable Delay / Echo Worker (loads at 0x0400)
+//
+// Compact 512-word u16 ring-buffer delay with fixed 50% feedback and wet mix.
+// Emits via SINK_CSP or SINK_I2S.
+// ==============================================================================
+
+import "synth_worker.a4";
+
+const u16 DELAY_LEN  = 512;
+const u16 DELAY_MASK = 511;
+
+u16 dly_line[512];
+u16 dly_buf[SYNTH_MAX_BLOCK];
+SynthWorkerCfg dly_cfg;
+
+u16 s16_halve(u16 s) {
+    if ((s & SYNTH_SIGN_BIT) != 0) {
+        return 0 - ((0 - s) >> 1);
+    }
+    return s >> 1;
+}
+
+void main(void) {
+    u16 n = 0;
+    u16 i = 0;
+    u16 idx = 0;
+    u16 dry = 0;
+    u16 wet = 0;
+
+    synth_worker_init(&dly_cfg);
+
+    while (dly_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&dly_cfg);
+        n = synth_recv_block(dly_buf, SYNTH_MAX_BLOCK);
+        if (n == 0) {
+            continue;
+        }
+        if (dly_cfg.bypass == 0) {
+            i = 0;
+            while (i < n) {
+                dry = dly_buf[i];
+                wet = dly_line[idx];
+                dly_line[idx] = s16_halve(dry) + s16_halve(wet);
+                dly_buf[i] = s16_halve(dry) + s16_halve(wet);
+                idx = (idx + 1) & DELAY_MASK;
+                i++;
+            }
+        }
+        synth_emit_block(&dly_cfg, dly_buf, n);
+    }
+    sys_exit(0);
+}

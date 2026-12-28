@@ -38,6 +38,7 @@ class Bf16Accelerator extends Module {
   static const int cmdFmax = 0xD;
   static const int cmdF16ToBf16 = 0xE;
   static const int cmdBf16ToF16 = 0xF;
+  static const int cmdQ15Bit = 1 << 14; // 0x4000: normalized Q1.15 <-> bf16 mode
 
   // Sticky flag bits
   static const int flagNx = 1 << 0; // Inexact
@@ -279,10 +280,30 @@ class Bf16Accelerator extends Module {
         final w = portBWdata.value.toInt();
         final cmd = w & 0xF;
         final clr = (w & 0x8000) != 0;
+        final q15 = (w & cmdQ15Bit) != 0;
         final a = regA.value.toInt();
         final b = regB.value.toInt();
         if (cmd != cmdFabs && cmd != cmdFneg) {
-          final (res, nf) = evalCmd(cmd, a, b);
+          final (int, int) out;
+          if (q15 && cmd == cmdItof) {
+            final s = a >= 0x8000 ? a - 0x10000 : a;
+            out = doubleToBf16(s / 32768.0);
+          } else if (q15 && cmd == cmdFtoi) {
+            final fa = bf16ToDouble(a) * 32768.0;
+            if (fa.isNaN) {
+              out = (0, flagNv);
+            } else if (fa >= 32767.0) {
+              out = (0x7FFF, fa > 32767.0 ? flagNv : 0);
+            } else if (fa <= -32768.0) {
+              out = (0x8000, fa < -32768.0 ? flagNv : 0);
+            } else {
+              final iv = fa.truncate();
+              out = (iv & 0xFFFF, iv.toDouble() != fa ? flagNx : 0);
+            }
+          } else {
+            out = evalCmd(cmd, a, b);
+          }
+          final (res, nf) = out;
           final baseFlags = clr ? 0 : regFlags.value.toInt();
           regRes.put(res);
           regFlags.put((baseFlags | nf) & 0x1F);

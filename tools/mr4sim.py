@@ -25,6 +25,7 @@ import argparse
 import select
 import socket
 import struct
+import wave
 from collections import deque
 
 try:
@@ -56,9 +57,24 @@ ADDR_RESET_VEC  = 0x0100
 CAP2_SLEEP       = 1 << 0  # 0x0001: Hardware core sleep (PWR_CTRL) + wake
 CAP2_CONVEYOR    = 1 << 1  # 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
 CAP2_BANKING     = 1 << 2  # 0x0004: 4x16K-word Bank Switching / Simple MMU @ 0x0060-0x0063
+CAP2_AUDIO_I2S   = 1 << 3  # 0x0008: Audio I2S TX FIFO @ 0x0068-0x006B
 
 ADDR_BANK_SEL0   = 0x0060
 ADDR_BANK_SEL3   = 0x0063
+ADDR_AUDIO_DATA  = 0x0068  # W: Push mono or interleaved L/R 16-bit PCM sample
+ADDR_AUDIO_CTRL  = 0x0069  # R/W: b0=EN, b1=STEREO, b2=OFFSET_BIN, b3=WM_IRQ, b4=RESET
+ADDR_AUDIO_STAT  = 0x006A  # R/W1C: [8:0]=fill, b12=EMPTY, b13=FULL, b14=WM, b15=UNDERRUN
+ADDR_AUDIO_DIV   = 0x006B  # R/W: Sample-rate clock divider
+AUDIO_CTRL_EN         = 1 << 0
+AUDIO_CTRL_STEREO     = 1 << 1
+AUDIO_CTRL_OFFSET_BIN = 1 << 2
+AUDIO_CTRL_WM_IRQ     = 1 << 3
+AUDIO_CTRL_RESET      = 1 << 4
+AUDIO_STAT_EMPTY      = 1 << 12
+AUDIO_STAT_FULL       = 1 << 13
+AUDIO_STAT_WM         = 1 << 14
+AUDIO_STAT_UNDERRUN   = 1 << 15
+DEFAULT_AUDIO_RATE    = 32000
 BANK_WIN_WORDS   = 16384
 DEFAULT_BANK_CNT = 16      # 16 x 16K words = 512 KB/core
 
@@ -1647,6 +1663,12 @@ class MicroRISC4Sim:
         self.bank_count = DEFAULT_BANK_CNT
         self.bank_sel = [0, 1, 2, 3]
         self.bank_mem = None
+        self.enable_audio = False
+        self.audio_ctrl = AUDIO_CTRL_EN
+        self.audio_stat = AUDIO_STAT_EMPTY | AUDIO_STAT_WM
+        self.audio_div = 0
+        self.audio_samples: list[int] = []
+        self.audio_sample_rate = DEFAULT_AUDIO_RATE
         self.slot = 0          # 0 = Slot 0 [7:0], 1 = Slot 1 [15:8]
         self.trace = trace
         self.running = True
@@ -1767,6 +1789,7 @@ class MicroRISC4Sim:
         QNAN = 0x7E00
         if cmd_word & 0x8000:
             self.fpu_flags = 0
+        q15_mode = bool(cmd_word & 0x4000)
         cmd = cmd_word & 0x0F
         a = self.fpu_a & 0xFFFF
         b = self.fpu_b & 0xFFFF
@@ -2022,6 +2045,45 @@ class MicroRISC4Sim:
                     res = a if a_lt else b
                 else:
                     res = b if a_lt else a
+        elif cmd == 0xE:  # FMAC: RES = RES + A * B
+            prev_res = self.fpu_res
+            saved_a, saved_b = self.fpu_a, self.fpu_b
+            self._exec_fpu_cmd(0x2)  # FMUL
+            prod = self.fpu_res
+            self.fpu_a, self.fpu_b = prod, prev_res
+            self._exec_fpu_cmd(0x0)  # FADD
+            self.fpu_a, self.fpu_b = saved_a, saved_b
+            return
+        elif cmd == 0xF:  # FSAT: symmetric clamp A to [-|B|, +|B|] (or [-1.0, +1.0] if B==0)
+            if a_snan or b_snan:
+                fl |= FLAG_NV
+            if a_nan or b_nan:
+                res = QNAN
+            else:
+                lim = 0x3C00 if b_z else (b & 0x7FFF)
+                if (a & 0x7FFF) > lim:
+                    res = (a_s << 15) | lim
+                else:
+                    res = a
+        if q15_mode and cmd == 0x5:
+            # ITOF Q1.15: int16 / 32768.0
+            import struct as _st
+            s_val = a - 0x10000 if a >= 0x8000 else a
+            res = _st.unpack("<H", _st.pack("<e", s_val / 32768.0))[0]
+        elif q15_mode and cmd == 0x7:
+            # FTOI Q1.15: f16 * 32768.0 saturating
+            import struct as _st
+            fa = _st.unpack("<e", _st.pack("<H", a))[0] * 32768.0
+            if math.isnan(fa):
+                res, fl = 0, FLAG_NV
+            elif fa >= 32767.0:
+                res, fl = 0x7FFF, (FLAG_NV if fa > 32767.0 else 0)
+            elif fa <= -32768.0:
+                res, fl = 0x8000, (FLAG_NV if fa < -32768.0 else 0)
+            else:
+                iv = int(math.trunc(fa))
+                res = iv & 0xFFFF
+                fl = FLAG_NX if float(iv) != fa else 0
         self.fpu_res = res & 0xFFFF
         self.fpu_flags = (self.fpu_flags | fl) & 0x1F
 
@@ -2389,6 +2451,7 @@ class MicroRISC4Sim:
         """Exact mirror of hardware Bf16Accelerator (0x0058-0x005C, RNE)."""
         import math
         cmd = cmd_word & 0x0F
+        q15_mode = bool(cmd_word & 0x4000)
         if cmd_word & 0x8000:
             self.bf16_flags = 0
         ua, ub = self.bf16_a & 0xFFFF, self.bf16_b & 0xFFFF
@@ -2436,19 +2499,20 @@ class MicroRISC4Sim:
                 res, nf = self._double_to_bf16_bits(math.sqrt(fa))
         elif cmd == 0x5:
             signed = ua - 0x10000 if ua >= 0x8000 else ua
-            res, nf = self._double_to_bf16_bits(float(signed))
+            res, nf = self._double_to_bf16_bits(signed / 32768.0 if q15_mode else float(signed))
         elif cmd == 0x6:
             res, nf = self._double_to_bf16_bits(float(ua))
         elif cmd == 0x7:
+            val = fa * 32768.0 if q15_mode else fa
             if is_nan(ua):
-                res, nf = 0x7FFF, 0x10
-            elif fa >= 32767.0:
-                res, nf = 0x7FFF, (0x10 if fa > 32767.0 else 0)
-            elif fa <= -32768.0:
-                res, nf = 0x8000, (0x10 if fa < -32768.0 else 0)
+                res, nf = (0, 0x10) if q15_mode else (0x7FFF, 0x10)
+            elif val >= 32767.0:
+                res, nf = 0x7FFF, (0x10 if val > 32767.0 else 0)
+            elif val <= -32768.0:
+                res, nf = 0x8000, (0x10 if val < -32768.0 else 0)
             else:
-                iv = int(math.trunc(fa))
-                res, nf = iv & 0xFFFF, (0x1 if float(iv) != fa else 0)
+                iv = int(math.trunc(val))
+                res, nf = iv & 0xFFFF, (0x1 if float(iv) != val else 0)
         elif cmd == 0x8:
             if is_nan(ua) or fa < 0.0:
                 res, nf = 0, 0x10
@@ -2898,7 +2962,17 @@ class MicroRISC4Sim:
                 caps2 |= CAP2_CONVEYOR
             if getattr(self, "enable_banking", False):
                 caps2 |= CAP2_BANKING
+            if getattr(self, "enable_audio", False):
+                caps2 |= CAP2_AUDIO_I2S
             return caps2
+        if getattr(self, "enable_audio", False) and ADDR_AUDIO_DATA <= addr <= ADDR_AUDIO_DIV:
+            if addr == ADDR_AUDIO_CTRL:
+                return self.audio_ctrl & WORD_MASK
+            if addr == ADDR_AUDIO_STAT:
+                return self.audio_stat & WORD_MASK
+            if addr == ADDR_AUDIO_DIV:
+                return self.audio_div & WORD_MASK
+            return 0
         if getattr(self, "enable_banking", False):
             if ADDR_BANK_SEL0 <= addr <= ADDR_BANK_SEL3:
                 return self.bank_sel[addr - ADDR_BANK_SEL0] & WORD_MASK
@@ -3088,6 +3162,25 @@ class MicroRISC4Sim:
         elif getattr(self, "enable_conveyor", False) and self.conveyor_ring is not None and addr >= (0x10000 - self.conveyor_words):
             slot = self.conveyor_ring.slot_for(self.conveyor_idx)
             self.conveyor_ring.slots[slot][addr - (0x10000 - self.conveyor_words)] = val & WORD_MASK
+            return
+        elif getattr(self, "enable_audio", False) and ADDR_AUDIO_DATA <= addr <= ADDR_AUDIO_DIV:
+            if addr == ADDR_AUDIO_DATA:
+                sample = (val ^ 0x8000) if (self.audio_ctrl & AUDIO_CTRL_OFFSET_BIN) else val
+                # Convert unsigned 16-bit word to signed 16-bit PCM
+                if sample >= 0x8000:
+                    sample -= 0x10000
+                self.audio_samples.append(sample)
+            elif addr == ADDR_AUDIO_CTRL:
+                if val & AUDIO_CTRL_RESET:
+                    self.audio_samples.clear()
+                    self.audio_stat = AUDIO_STAT_EMPTY | AUDIO_STAT_WM
+                self.audio_ctrl = val & (~AUDIO_CTRL_RESET & WORD_MASK)
+            elif addr == ADDR_AUDIO_STAT:
+                # Write-1-to-clear sticky underrun flag
+                if val & AUDIO_STAT_UNDERRUN:
+                    self.audio_stat &= ~AUDIO_STAT_UNDERRUN
+            elif addr == ADDR_AUDIO_DIV:
+                self.audio_div = val & WORD_MASK
             return
         elif getattr(self, "enable_banking", False) and ADDR_BANK_SEL0 <= addr <= ADDR_BANK_SEL3:
             if self.bank_mem is None:
@@ -3624,6 +3717,8 @@ def main():
     parser.add_argument("--enable-sleep", action="store_true", help="Enable hardware core sleep/wake MMIO (PWR_CTRL @ 0x001F, sets CPU_CAPS2.b0)")
     parser.add_argument("--enable-conveyor", action="store_true", help="Enable zero-copy rotating Memory Conveyor @ 0x002C-0x002F (sets CPU_CAPS2.b1)")
     parser.add_argument("--conveyor-words", type=lambda x: int(x, 0), default=DEFAULT_CONVEYOR_WORDS, help="Memory Conveyor window size in words (default: 1024)")
+    parser.add_argument("--audio-out", default=None, help="Enable AUDIO_OUT MMIO (0x0068-0x006B, CAP2_AUDIO_I2S) and capture 16-bit PCM WAV to file")
+    parser.add_argument("--sample-rate", type=int, default=DEFAULT_AUDIO_RATE, help=f"Sample rate in Hz for --audio-out WAV (default: {DEFAULT_AUDIO_RATE})")
     parser.add_argument("--eth-speed", type=int, choices=(1000, 100), default=1000, help="Simulated RTL8211FD link speed in Mbps (default: 1000)")
     parser.add_argument("--eth-link-down", action="store_true", help="Simulate unplugged Ethernet cable (PHY link down)")
     parser.add_argument("--eth-no-dhcp", action="store_true", help="Disable virtual DHCP server on VirtualEthLan")
@@ -3664,6 +3759,9 @@ def main():
     sim.enable_sleep = args.enable_sleep
     sim.enable_conveyor = args.enable_conveyor
     sim.conveyor_words = args.conveyor_words
+    if args.audio_out:
+        sim.enable_audio = True
+        sim.audio_sample_rate = max(1, args.sample_rate)
     if args.enable_eth or args.eth_thinsrv_dir or args.eth_thinsrv_udp:
         udp_fwd = None
         if args.eth_thinsrv_udp:
@@ -3746,7 +3844,12 @@ def main():
 
                 while sim.running:
                     # Fast native C99 interactive loop (~145x faster than pure Python!)
-                    if not sim.breakpoints and not sim.trace and sim.profiler is None:
+                    if (
+                        not sim.breakpoints
+                        and not sim.trace
+                        and sim.profiler is None
+                        and not sim.enable_audio
+                    ):
                         try:
                             import mr4sim_accel
                             used_c = mr4sim_accel.fast_run_interactive(
@@ -3785,6 +3888,27 @@ def main():
     finally:
         if sim.eth_mac is not None:
             sim.eth_mac.lan.close()
+        if args.audio_out and sim.audio_samples:
+            nchannels = 2 if (sim.audio_ctrl & AUDIO_CTRL_STEREO) else 1
+            samples = sim.audio_samples
+            if nchannels == 2 and (len(samples) & 1):
+                samples = samples[:-1]
+            out_path = Path(args.audio_out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(out_path), "wb") as wf:
+                wf.setnchannels(nchannels)
+                wf.setsampwidth(2)
+                wf.setframerate(sim.audio_sample_rate)
+                wf.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+            frames = len(samples) // nchannels
+            dur = frames / float(sim.audio_sample_rate)
+            ch_label = "stereo" if nchannels == 2 else "mono"
+            print(
+                f"[AUDIO] Wrote {frames} {ch_label} frames ({dur:.3f}s @ {sim.audio_sample_rate} Hz) to {out_path}",
+                file=sys.stderr,
+            )
+        elif args.audio_out:
+            print(f"[AUDIO] No samples written to AUDIO_DATA (0x{ADDR_AUDIO_DATA:04X}).", file=sys.stderr)
         if old_settings:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
         if args.profile and sim.profiler is not None:

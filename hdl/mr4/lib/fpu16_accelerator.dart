@@ -34,6 +34,12 @@ import 'package:rohd/rohd.dart';
 ///   `0xB FNEG`  : `-A`  (1 cycle)
 ///   `0xC FMIN`  : `minNum(A, B)` (1 cycle)
 ///   `0xD FMAX`  : `maxNum(A, B)` (1 cycle)
+///   `0xE FMAC`  : `RES = RES + A * B` (multi-cycle MUL -> ADD into `resQ`)
+///   `0xF FSAT`  : symmetric clamp `A` to `[-|B|, +|B|]` (`[-1.0, +1.0]` if `B==0`, 1 cycle)
+///
+/// Control bits in `FPU_CMD_STAT` write word:
+///   `wdata[15]` : clear sticky flags before op
+///   `wdata[14]` : `Q1.15` mode (ITOF: `int16/32768.0`, FTOI: `f16*32768.0` saturating)
 class Fpu16Accelerator extends Module {
   final int baseAddr;
 
@@ -52,6 +58,9 @@ class Fpu16Accelerator extends Module {
   static const int cmdFneg = 0xB;
   static const int cmdFmin = 0xC;
   static const int cmdFmax = 0xD;
+  static const int cmdFmac = 0xE;
+  static const int cmdFsat = 0xF;
+  static const int cmdQ15Bit = 1 << 14; // 0x4000: normalized Q1.15 <-> f16 mode
 
   // IEEE-754 sticky flag bits (in FPU_FLAGS[4:0] and FPU_CMD_STAT[5:1])
   static const int flagNx = 1 << 0; // Inexact
@@ -117,6 +126,8 @@ class Fpu16Accelerator extends Module {
     final stateQ = Logic(name: 'state_q', width: 4);
     final busyQ = Logic(name: 'busy_q');
     final cmdQ = Logic(name: 'cmd_q', width: 4);
+    final q15ModeQ = Logic(name: 'q15_mode_q');
+    final fmacQ = Logic(name: 'fmac_q');
 
     // Unpacked operand registers (signed 8-bit biased exp, 11-bit significand)
     final aSignQ = Logic(name: 'a_sign_q');
@@ -309,8 +320,12 @@ class Fpu16Accelerator extends Module {
     // FTOI / FTOU Conversion Datapath (executed in _stFtoi)
     // =========================================================================
     final ftoiSigned = cmdQ.eq(Const(cmdFtoi, width: 4));
-    final ftoiExpLt15 = aExpRaw.lt(Const(15, width: 5));
-    final ftoiUnbExp = aExpRaw - Const(15, width: 5); // 0..15 when aExpRaw in 15..30
+    final ftoiQ15Active = ftoiSigned & q15ModeQ;
+    final ftoiExpEff6 = [Const(0, width: 1), aExpRaw].swizzle() +
+        mux<Logic>(ftoiQ15Active, Const(15, width: 6), Const(0, width: 6));
+    final ftoiExpLt15 = ftoiExpEff6.lt(Const(15, width: 6));
+    final ftoiOverflowQ15 = ftoiQ15Active & ftoiExpEff6.gte(Const(30, width: 6));
+    final ftoiUnbExp = ftoiExpEff6.slice(4, 0) - Const(15, width: 5); // 0..15 when exp in 15..30
     final ftoiShiftLeft = ftoiUnbExp.gte(Const(10, width: 5));
     final ftoiShlAmt = (ftoiUnbExp - Const(10, width: 5)).slice(2, 0); // 0..5
     final ftoiShrAmt = (Const(10, width: 5) - ftoiUnbExp).slice(3, 0); // 1..10
@@ -324,6 +339,15 @@ class Fpu16Accelerator extends Module {
     final ftoiMagQ16 = accQ.slice(15, 0);
     final ftoiNegMagQ16 = Const(0, width: 16) - ftoiMagQ16;
     final ftoiSmallNonZero = ~aIsZero;
+
+    // 1-cycle symmetric clamp (FSAT: clamp A to [-|B|, +|B|], or [-1.0, +1.0] if B==0)
+    final fsatLimMag = mux<Logic>(bIsZero, Const(0x3C00, width: 15), opBQ.slice(14, 0));
+    final fsatClamped = mux<Logic>(
+      opAQ.slice(14, 0).gt(fsatLimMag),
+      [opAQ[15], fsatLimMag].swizzle(),
+      opAQ,
+    );
+    final fsatRes = mux<Logic>(aIsNaN | bIsNaN, Const(qNaN, width: 16), fsatClamped);
 
     // =========================================================================
     // Shared Normalize & Round-to-Nearest-Even (RNE) Stage (_stNorm / _stRound)
@@ -393,6 +417,7 @@ class Fpu16Accelerator extends Module {
 
     final wrValid = en & we & isPage;
     final cmdClearFlags = wdata[15];
+    final cmdQ15Mode = wdata[14];
     final baseFlags = mux(cmdClearFlags, Const(0, width: 5), flagsQ);
     final statusWord = [Const(0, width: 10), flagsQ, busyQ].swizzle();
 
@@ -407,6 +432,8 @@ class Fpu16Accelerator extends Module {
       stateQ: Const(_stIdle, width: 4),
       busyQ: Const(0, width: 1),
       cmdQ: Const(0, width: 4),
+      q15ModeQ: Const(0, width: 1),
+      fmacQ: Const(0, width: 1),
       aSignQ: Const(0, width: 1),
       bSignQ: Const(0, width: 1),
       aExpQ: Const(0, width: 8),
@@ -436,8 +463,42 @@ class Fpu16Accelerator extends Module {
         // IDLE: decode command on write to FPU_CMD_STAT (offset 2)
         // ---------------------------------------------------------------------
         CaseItem(Const(_stIdle, width: 4), [
+          If(busyQ & cmdQ.eq(Const(cmdFadd, width: 4)), then: [
+            // Phase 2 of FMAC: opAQ holds product, opBQ holds previous resQ
+            ..._startAddSub(
+              aSign: aSign,
+              bSignEff: bSignRaw,
+              aIsNaN: aIsNaN,
+              bIsNaN: bIsNaN,
+              aIsSNaN: aIsSNaN,
+              bIsSNaN: bIsSNaN,
+              aIsInf: aIsInf,
+              bIsInf: bIsInf,
+              aIsZero: aIsZero,
+              bIsZero: bIsZero,
+              opAQ: opAQ,
+              opBQ: opBQ,
+              aExpInit: aExpInit,
+              bExpInit: bExpInit,
+              aSigInit: aSigInit,
+              bSigInit: bSigInit,
+              baseFlags: flagsQ,
+              resQ: resQ,
+              flagsQ: flagsQ,
+              busyQ: busyQ,
+              stateQ: stateQ,
+              aSignQ: aSignQ,
+              bSignQ: bSignQ,
+              aExpQ: aExpQ,
+              bExpQ: bExpQ,
+              aSigQ: aSigQ,
+              bSigQ: bSigQ,
+            ),
+          ], orElse: [
           If(wrValid & off.eq(Const(2, width: 4)), then: [
             cmdQ < cmdIn,
+            q15ModeQ < cmdQ15Mode,
+            fmacQ < Const(0, width: 1),
             flagsQ < baseFlags,
             Case(cmdIn, [
               // 0x0 FADD / 0x1 FSUB
@@ -631,7 +692,7 @@ class Fpu16Accelerator extends Module {
                   busyQ < 0,
                 ], orElse: [
                   rSignQ < itofSign,
-                  rExpQ < Const(30, width: 8),
+                  rExpQ < mux<Logic>(cmdQ15Mode, Const(15, width: 8), Const(30, width: 8)),
                   accQ < [Const(0, width: 10), itofMag16].swizzle(),
                   busyQ < 1,
                   stateQ < Const(_stItofNorm, width: 4),
@@ -693,7 +754,56 @@ class Fpu16Accelerator extends Module {
                             Const(0, width: 5))),
                 busyQ < 0,
               ]),
+              // 0xE FMAC: RES = RES + A * B (reuses FMUL + ADD via fmacQ)
+              CaseItem(Const(cmdFmac, width: 4), [
+                fmacQ < Const(1, width: 1),
+                rSignQ < aSign ^ bSignRaw,
+                aSignQ < aSign,
+                bSignQ < bSignRaw,
+                aExpQ < aExpInit,
+                bExpQ < bExpInit,
+                aSigQ < aSigInit,
+                bSigQ < bSigInit,
+                If(aIsNaN | bIsNaN, then: [
+                  resQ < Const(qNaN, width: 16),
+                  flagsQ < (baseFlags | mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5), Const(0, width: 5))),
+                  fmacQ < Const(0, width: 1),
+                  busyQ < 0,
+                ], orElse: [
+                  If((aIsInf & bIsZero) | (aIsZero & bIsInf), then: [
+                    resQ < Const(qNaN, width: 16),
+                    flagsQ < (baseFlags | Const(flagNv, width: 5)),
+                    fmacQ < Const(0, width: 1),
+                    busyQ < 0,
+                  ], orElse: [
+                    If(aIsInf | bIsInf, then: [
+                      resQ < [(aSign ^ bSignRaw), Const(0x7C00, width: 15)].swizzle(),
+                      fmacQ < Const(0, width: 1),
+                      busyQ < 0,
+                    ], orElse: [
+                      If(aIsZero | bIsZero, then: [
+                        // 0 * B + RES = RES
+                        fmacQ < Const(0, width: 1),
+                        busyQ < 0,
+                      ], orElse: [
+                        busyQ < 1,
+                        stateQ < Const(_stPreNorm, width: 4),
+                      ]),
+                    ]),
+                  ]),
+                ]),
+              ]),
+              // 0xF FSAT: symmetric clamp A to [-|B|, +|B|] (or [-1.0, +1.0] if B==0)
+              CaseItem(Const(cmdFsat, width: 4), [
+                resQ < fsatRes,
+                flagsQ <
+                    (baseFlags |
+                        mux<Logic>(aIsSNaN | bIsSNaN, Const(flagNv, width: 5),
+                            Const(0, width: 5))),
+                busyQ < 0,
+              ]),
             ]),
+          ]),
           ]),
         ]),
 
@@ -710,7 +820,7 @@ class Fpu16Accelerator extends Module {
               bSigQ < [bSigQ.slice(9, 0), Const(0, width: 1)].swizzle(),
               bExpQ < bExpQ - Const(1, width: 8),
             ], orElse: [
-              If(cmdQ.eq(Const(cmdFmul, width: 4)), then: [
+              If(cmdQ.eq(Const(cmdFmul, width: 4)) | cmdQ.eq(Const(cmdFmac, width: 4)), then: [
                 rExpQ < (aExpQ + bExpQ - Const(15, width: 8)),
                 accQ < Const(0, width: 26),
                 shiftQ < [Const(0, width: 3), bSigQ].swizzle(),
@@ -838,7 +948,7 @@ class Fpu16Accelerator extends Module {
             resQ < Const(0, width: 16),
             flagsQ < (flagsQ | Const(flagNv, width: 5)),
           ], orElse: [
-            If(aIsInf, then: [
+            If(aIsInf | ftoiOverflowQ15, then: [
               resQ <
                   mux(
                     ftoiSigned,
@@ -944,17 +1054,35 @@ class Fpu16Accelerator extends Module {
         // ROUND: shared exact IEEE-754 Round-to-Nearest-Even & flag commit
         // ---------------------------------------------------------------------
         CaseItem(Const(_stRound, width: 4), [
-          resQ < rndPacked,
-          flagsQ <
-              (flagsQ |
-                  [
-                    Const(0, width: 2),
-                    rndFlagOf,
-                    rndFlagUf,
-                    rndFlagNx,
-                  ].swizzle()),
-          busyQ < 0,
-          stateQ < Const(_stIdle, width: 4),
+          If(fmacQ, then: [
+            // Phase 1 of FMAC complete: run FADD(rndPacked, resQ) via _stIdle hook
+            fmacQ < Const(0, width: 1),
+            opAQ < rndPacked,
+            opBQ < resQ,
+            cmdQ < Const(cmdFadd, width: 4),
+            flagsQ <
+                (flagsQ |
+                    [
+                      Const(0, width: 2),
+                      rndFlagOf,
+                      rndFlagUf,
+                      rndFlagNx,
+                    ].swizzle()),
+            stateQ < Const(_stIdle, width: 4),
+            busyQ < 1,
+          ], orElse: [
+            resQ < rndPacked,
+            flagsQ <
+                (flagsQ |
+                    [
+                      Const(0, width: 2),
+                      rndFlagOf,
+                      rndFlagUf,
+                      rndFlagNx,
+                    ].swizzle()),
+            busyQ < 0,
+            stateQ < Const(_stIdle, width: 4),
+          ]),
         ]),
       ]),
     ]);

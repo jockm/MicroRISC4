@@ -1,0 +1,24 @@
+## ULX3S v2.0 / 85F — Header J2 Top 5 Audio Output Pin Constraints (Phase S2)
+##
+## Attach alongside ulx3s_v20.lpf when enableAudioOut = true (core N-1 only).
+## Uses the top 5 positive GPIO pins on J2 (gp[27]..gp[23], direct 3.3V LVCMOS):
+##   gp[27] = D13 -> i2s_bclk
+##   gp[26] = B13 -> i2s_lrclk
+##   gp[25] = D14 -> i2s_sdata
+##   gp[24] = C16 -> audio_pwm_l (optional enableAudioPwm = true)
+##   gp[23] = B17 -> audio_pwm_r (optional enableAudioPwm = true)
+
+LOCATE COMP "i2s_bclk"  SITE "D13"; # J2 gp[27]
+IOBUF  PORT "i2s_bclk"  PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "i2s_lrclk" SITE "B13"; # J2 gp[26]
+IOBUF  PORT "i2s_lrclk" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "i2s_sdata" SITE "D14"; # J2 gp[25]
+IOBUF  PORT "i2s_sdata" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "audio_pwm_l" SITE "C16"; # J2 gp[24]
+IOBUF  PORT "audio_pwm_l" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;
+
+LOCATE COMP "audio_pwm_r" SITE "B17"; # J2 gp[23]
+IOBUF  PORT "audio_pwm_r" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=8 SLEWRATE=FAST;

@@ -1,0 +1,51 @@
+// ==============================================================================
+// FILE: mr4src/act4/apps/synth_shaper.a4
+// Phase S3 Spawnable Waveshaper / Character FX Worker (loads at 0x0400)
+//
+// Supports live format switching between `fp8` (E4M3FN grit), `bf16` (companded),
+// and `u16` (soft clip / bitcrush). Emits via SINK_CSP or SINK_I2S.
+// ==============================================================================
+
+import "synth_worker.a4";
+
+const u16 SHAPER_BF16_ONE = 0x3F80;
+
+u16 shp_buf[SYNTH_MAX_BLOCK];
+SynthWorkerCfg shp_cfg;
+
+void main(void) {
+    u16 n = 0;
+    u16 i = 0;
+    u16 s = 0;
+    u16 bf = 0;
+
+    synth_worker_init(&shp_cfg);
+    shp_cfg.num_fmt = SYNTH_FMT_FP8;
+
+    while (shp_cfg.quit == 0) {
+        synth_worker_poll_ctrl(&shp_cfg);
+        n = synth_recv_block(shp_buf, SYNTH_MAX_BLOCK);
+        if (n == 0) {
+            continue;
+        }
+        if (shp_cfg.bypass == 0) {
+            i = 0;
+            while (i < n) {
+                s = shp_buf[i];
+                if (shp_cfg.num_fmt == SYNTH_FMT_FP8) {
+                    shp_buf[i] = synth_fp8_shape_s16(s);
+                } else if (shp_cfg.num_fmt == SYNTH_FMT_BF16) {
+                    bf = synth_bf16_op(SYNTH_FP_ITOF_S, s, 0);
+                    bf = synth_bf16_op(SYNTH_FP_MUL, bf, SHAPER_BF16_ONE);
+                    shp_buf[i] = synth_bf16_op(SYNTH_FP_FTOI_S, bf, 0);
+                } else {
+                    // u16 bitcrush quantization (drop bottom 6 bits)
+                    shp_buf[i] = s & 0xFFC0;
+                }
+                i++;
+            }
+        }
+        synth_emit_block(&shp_cfg, shp_buf, n);
+    }
+    sys_exit(0);
+}

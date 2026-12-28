@@ -45,6 +45,7 @@ class CpuCore extends Module {
     Logic? spiMiso,
     Logic? nocRdata,
     Logic? ethRdata,
+    Logic? audioRdata,
     Logic? wakeNocRx,
     Logic? wakeTimer,
     Logic? icReqReady,
@@ -139,6 +140,15 @@ class CpuCore extends Module {
           width: 16);
     } else {
       ethRdataIn = Const(0, width: 16);
+    }
+
+    final Logic audioRdataIn;
+    if (config.enableAudioOut) {
+      audioRdataIn = addInput(
+          'mmio_audio_rdata', audioRdata ?? Const(0, width: 16),
+          width: 16);
+    } else {
+      audioRdataIn = Const(0, width: 16);
     }
 
     final useExtCache = config.enableSdramCache && config.memWords < 65536;
@@ -530,6 +540,11 @@ class CpuCore extends Module {
             (MicroRISC4Constants.addrEthCtrlStat >> 3) & 0x1FFF,
             width: 13))
         : Const(0);
+    final isAudioMatch = config.enableAudioOut
+        ? portBAddr.slice(15, 2).eq(Const(
+            (MicroRISC4Constants.addrAudioData >> 2) & 0x3FFF,
+            width: 14))
+        : Const(0);
 
     final isMmio = isMmioCpuid |
         isMmioRx |
@@ -545,7 +560,8 @@ class CpuCore extends Module {
         isVecMatch |
         isSpiMatch |
         isNocMatch |
-        isEthMatch;
+        isEthMatch |
+        isAudioMatch;
 
     // Pre-registered MMIO flag for 5/7-stage mode (Track I.3b): removes 10 gates
     // of portBAddr MMIO decode from ramBEn/ramBWe -> portAStall -> portAAddr!
@@ -615,6 +631,12 @@ class CpuCore extends Module {
             addr.slice(15, 3).eq(Const(
                 (MicroRISC4Constants.addrBf16A >> 3) & 0x1FFF,
                 width: 13));
+      }
+      if (config.enableAudioOut) {
+        effMmio = effMmio |
+            addr.slice(15, 2).eq(Const(
+                (MicroRISC4Constants.addrAudioData >> 2) & 0x3FFF,
+                width: 14));
       }
       return effMmio;
     }
@@ -793,7 +815,11 @@ class CpuCore extends Module {
                                   mux(
                                     isEthMatch,
                                     ethRdataIn,
-                                    Const(0, width: 16),
+                                    mux(
+                                      isAudioMatch,
+                                      audioRdataIn,
+                                      Const(0, width: 16),
+                                    ),
                                   ),
                                 ),
                               ),

@@ -25,6 +25,7 @@ abstract class MicroRISC4Constants {
   static const int cap2Sleep    = 1 << 0; // 0x0001: Hardware core sleep (PWR_CTRL) + wake
   static const int cap2Conveyor = 1 << 1; // 0x0002: Zero-copy rotating Memory Conveyor @ 0x002C-0x002F
   static const int cap2Banking  = 1 << 2; // 0x0004: 4x16K-word Bank Switching / Simple MMU @ 0x0060-0x0063
+  static const int cap2AudioI2s = 1 << 3; // 0x0008: Audio I2S/PWM TX FIFO @ 0x0068-0x006B (core N-1)
 
   // PWR_CTRL (0x001F) Bit Definitions
   static const int pwrSleepReq    = 1 << 0; // W: 1 = enter sleep after store (auto-clears on wake)
@@ -82,6 +83,23 @@ abstract class MicroRISC4Constants {
   static const int addrBankSel3     = 0x0063; // R/W: physical 16K bank for 0xC000-0xFFFF (reset 3)
   static const int bankWindowWords  = 16384;
   static const int defaultBankCount = 16;     // 16 x 16K words = 512 KB/core
+
+  // Audio Output Peripheral (I2S Master TX + optional PWM/Sigma-Delta, 0x0068-0x006B, CPU_CAPS2.b3)
+  static const int addrAudioData       = 0x0068; // W: Push mono or interleaved L/R 16-bit PCM sample
+  static const int addrAudioCtrl       = 0x0069; // R/W: b0=EN, b1=STEREO, b2=OFFSET_BIN, b3=WM_IRQ, b4=RESET
+  static const int addrAudioStat       = 0x006A; // R/W1C: [8:0]=fill, b12=EMPTY, b13=FULL, b14=WM, b15=UNDERRUN
+  static const int addrAudioDiv        = 0x006B; // R/W: Half-BCLK clock divider (0 uses default)
+  static const int audioCtrlEn         = 1 << 0;
+  static const int audioCtrlStereo     = 1 << 1;
+  static const int audioCtrlOffsetBin  = 1 << 2;
+  static const int audioCtrlWmIrq      = 1 << 3;
+  static const int audioCtrlReset      = 1 << 4;
+  static const int audioStatEmpty      = 1 << 12;
+  static const int audioStatFull       = 1 << 13;
+  static const int audioStatWm         = 1 << 14;
+  static const int audioStatUnderrun   = 1 << 15;
+  static const int defaultAudioFifoDepth = 256;
+  static const int defaultAudioDiv       = 24; // ~31.25 kHz LRCLK @ 48 MHz (32 BCLKs/frame)
   static const int convCtrlReady    = 1 << 0;
   static const int convCtrlFlush    = 1 << 1;
   static const int convCtrlReset    = 1 << 2;

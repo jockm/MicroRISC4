@@ -29,6 +29,9 @@ class CpuConfig {
   final int conveyorWords;
   final bool enableBanking;
   final int bankCount;
+  final bool enableAudioOut;
+  final bool enableAudioPwm;
+  final int audioFifoDepth;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -81,6 +84,9 @@ class CpuConfig {
     this.conveyorWords = MicroRISC4Constants.defaultConveyorWords,
     this.enableBanking = false,
     this.bankCount = MicroRISC4Constants.defaultBankCount,
+    this.enableAudioOut = false,
+    this.enableAudioPwm = false,
+    this.audioFifoDepth = MicroRISC4Constants.defaultAudioFifoDepth,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
@@ -151,7 +157,8 @@ class CpuConfig {
       (cpuCaps2 |
           (enableSleep ? MicroRISC4Constants.cap2Sleep : 0) |
           (enableConveyor ? MicroRISC4Constants.cap2Conveyor : 0) |
-          (enableBanking ? MicroRISC4Constants.cap2Banking : 0)) &
+          (enableBanking ? MicroRISC4Constants.cap2Banking : 0) |
+          (enableAudioOut ? MicroRISC4Constants.cap2AudioI2s : 0)) &
       0xFFFF;
 
   /// Standalone core with standard peripherals.

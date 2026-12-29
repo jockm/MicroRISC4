@@ -328,8 +328,9 @@ class Ulx3sTop extends Module {
         portBWdata: tailCore.output('port_b_wdata_out'),
         portBWe: tailCore.output('port_b_we_out'),
         portBEn: tailCore.output('port_b_en_out'),
-        fifoDepth: config.audioFifoDepth,
+        fifoDepth: config.effectiveAudioFifoDepth,
         enablePwm: config.enableAudioPwm,
+        useBram: config.effectiveAudioUseBram,
         name: 'audio_out_core_tail',
       );
       audioRdataTail <= audioOut.rdata;

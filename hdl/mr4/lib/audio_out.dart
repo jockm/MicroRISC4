@@ -18,11 +18,13 @@
 
 import 'package:rohd/rohd.dart';
 import 'constants.dart';
+import 'tdp_bram.dart';
 
 class AudioOut extends Module {
   final int baseAddr;
   final int fifoDepth;
   final bool enablePwm;
+  final bool useBram;
 
   Logic get rdata => output('rdata');
   Logic get match => output('match');
@@ -43,6 +45,7 @@ class AudioOut extends Module {
     this.baseAddr = MicroRISC4Constants.addrAudioData,
     this.fifoDepth = MicroRISC4Constants.defaultAudioFifoDepth,
     this.enablePwm = false,
+    this.useBram = false,
     super.name = 'audio_out',
   }) {
     if (fifoDepth < 2 || (fifoDepth & (fifoDepth - 1)) != 0) {
@@ -100,14 +103,18 @@ class AudioOut extends Module {
     final wmIrqEn = ctrlQ[3];
     final softReset = wrCtrl & portBWdata[4];
 
-    // Synchronous ring-buffer TX FIFO
-    final mem = List<Logic>.generate(
-      fifoDepth,
-      (i) => Logic(name: 'fifo_mem_$i', width: 16),
-    );
+    // TX FIFO storage:
+    //   - useBram == true  (Option B, FPGA ECP5): 1x TdpBram (DP16KD), ~0 FFs
+    //   - useBram == false (Option A, ASIC/FF)  : compact FF ring buffer
     final wrPtrQ = Logic(name: 'fifo_wr_ptr_q', width: ptrWidth);
     final rdPtrQ = Logic(name: 'fifo_rd_ptr_q', width: ptrWidth);
     final countQ = Logic(name: 'fifo_count_q', width: countWidth);
+    final List<Logic> mem = useBram
+        ? const <Logic>[]
+        : List<Logic>.generate(
+            fifoDepth,
+            (i) => Logic(name: 'fifo_mem_$i', width: 16),
+          );
 
     final isEmpty = countQ.eq(Const(0, width: countWidth));
     final isFull = countQ.eq(Const(fifoDepth, width: countWidth));
@@ -147,27 +154,43 @@ class AudioOut extends Module {
     final loadLeft = bclkFall & nextPos.eq(Const(0, width: 5));
     final loadRight = bclkFall & nextPos.eq(Const(16, width: 5));
 
-    // FIFO read mux (combinational from rdPtrQ)
-    Logic fifoReadVal = mem[0];
-    for (var i = 1; i < fifoDepth; i++) {
-      fifoReadVal = mux(
-        rdPtrQ.eq(Const(i, width: ptrWidth)),
-        mem[i],
-        fifoReadVal,
+    // FIFO push/pop control
+    final needPop = loadLeft | (loadRight & stereo);
+    final fifoPush = wrData & ~isFull & ~softReset;
+    final fifoPop = needPop & ~isEmpty & ~softReset;
+    final underrunEvt = needPop & isEmpty & ~softReset;
+
+    // FIFO read data (BRAM continuous prefetch on Port A vs FF combinational mux)
+    Logic fifoReadVal;
+    if (useBram) {
+      final bram = TdpBram(
+        clk: clk,
+        depth: fifoDepth,
+        dataWidth: 16,
+        portAAddr: rdPtrQ,
+        portAEn: Const(1),
+        portBAddr: wrPtrQ,
+        portBWdata: portBWdata,
+        portBWe: fifoPush,
+        portBEn: fifoPush,
+        name: 'audio_fifo_bram',
       );
+      fifoReadVal = bram.portARdata;
+    } else {
+      fifoReadVal = mem[0];
+      for (var i = 1; i < fifoDepth; i++) {
+        fifoReadVal = mux(
+          rdPtrQ.eq(Const(i, width: ptrWidth)),
+          mem[i],
+          fifoReadVal,
+        );
+      }
     }
     final poppedSample = mux(
       offsetBin,
       fifoReadVal ^ Const(0x8000, width: 16),
       fifoReadVal,
     );
-
-    // In mono mode, pop once per stereo frame (on loadLeft) and duplicate L->R.
-    // In stereo mode, pop on loadLeft (L) and again on loadRight (R).
-    final needPop = loadLeft | (loadRight & stereo);
-    final fifoPush = wrData & ~isFull & ~softReset;
-    final fifoPop = needPop & ~isEmpty & ~softReset;
-    final underrunEvt = needPop & isEmpty & ~softReset;
 
     final nextLeft = mux(isEmpty, Const(0, width: 16), poppedSample);
     final nextRight = mux(
@@ -176,14 +199,16 @@ class AudioOut extends Module {
       curLeftQ,
     );
 
-    // Register updates
+    // Register updates (empty for BRAM mode since TdpBram handles writes on Port B)
     final memUpdates = <Conditional>[];
-    for (var i = 0; i < fifoDepth; i++) {
-      memUpdates.add(
-        If(fifoPush & wrPtrQ.eq(Const(i, width: ptrWidth)), then: [
-          mem[i] < portBWdata,
-        ]),
-      );
+    if (!useBram) {
+      for (var i = 0; i < fifoDepth; i++) {
+        memUpdates.add(
+          If(fifoPush & wrPtrQ.eq(Const(i, width: ptrWidth)), then: [
+            mem[i] < portBWdata,
+          ]),
+        );
+      }
     }
 
     final fillPlusOne = countQ + Const(1, width: countWidth);
@@ -205,8 +230,10 @@ class AudioOut extends Module {
       curRightQ: Const(0, width: 16),
       shiftQ: Const(0, width: 16),
     };
-    for (var i = 0; i < fifoDepth; i++) {
-      resetValues[mem[i]] = Const(0, width: 16);
+    if (!useBram) {
+      for (var i = 0; i < fifoDepth; i++) {
+        resetValues[mem[i]] = Const(0, width: 16);
+      }
     }
 
     Sequential(

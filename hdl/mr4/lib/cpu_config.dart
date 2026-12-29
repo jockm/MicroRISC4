@@ -31,7 +31,8 @@ class CpuConfig {
   final int bankCount;
   final bool enableAudioOut;
   final bool enableAudioPwm;
-  final int audioFifoDepth;
+  final int? audioFifoDepth;
+  final bool? audioUseBram;
   final bool enableSdramCache;
   final bool isPipelined;
   final bool enable5Stage;
@@ -86,7 +87,8 @@ class CpuConfig {
     this.bankCount = MicroRISC4Constants.defaultBankCount,
     this.enableAudioOut = false,
     this.enableAudioPwm = false,
-    this.audioFifoDepth = MicroRISC4Constants.defaultAudioFifoDepth,
+    this.audioFifoDepth,
+    this.audioUseBram,
     this.enableSdramCache = false,
     this.isPipelined = true,
     this.enable5Stage = false,
@@ -148,6 +150,17 @@ class CpuConfig {
       (enableBf16 ? MicroRISC4Constants.capBf16 : 0) |
       (enableVec ? MicroRISC4Constants.capVec : 0) |
       (enableEth ? MicroRISC4Constants.capEth : 0);
+
+  /// Option B (ECP5 DP16KD BRAM, 512w) on FPGA; Option A (64w FF ring) on ASIC.
+  bool get effectiveAudioUseBram =>
+      audioUseBram ?? (memoryTarget == MemoryTarget.fpgaEcp5);
+
+  /// Target-aware AudioOut TX FIFO depth.
+  int get effectiveAudioFifoDepth =>
+      audioFifoDepth ??
+      (effectiveAudioUseBram
+          ? MicroRISC4Constants.defaultAudioFifoDepthFpga
+          : MicroRISC4Constants.defaultAudioFifoDepthAsic);
 
   /// Derived Memory Conveyor logical base (always pinned at top of 64K space).
   int get conveyorBase => MicroRISC4Constants.memDepth - conveyorWords;

@@ -7,6 +7,7 @@ import 'dart:async';
 import '../lib/audio_out.dart';
 import '../lib/constants.dart';
 import '../lib/cpu_config.dart';
+import '../lib/memory_factory.dart';
 import 'package:rohd/rohd.dart';
 import 'package:test/test.dart';
 
@@ -54,6 +55,112 @@ void main() {
       onCfg.cpuCaps2Word & MicroRISC4Constants.cap2AudioI2s,
       equals(MicroRISC4Constants.cap2AudioI2s),
     );
+    const fpgaCfg = CpuConfig(
+      enableAudioOut: true,
+      memoryTarget: MemoryTarget.fpgaEcp5,
+    );
+    const asicCfg = CpuConfig(
+      enableAudioOut: true,
+      memoryTarget: MemoryTarget.asicSram,
+    );
+    expect(fpgaCfg.effectiveAudioUseBram, isTrue);
+    expect(fpgaCfg.effectiveAudioFifoDepth, equals(512));
+    expect(asicCfg.effectiveAudioUseBram, isFalse);
+    expect(asicCfg.effectiveAudioFifoDepth, equals(64));
+  });
+
+  test('BRAM FIFO mode (Option B, FPGA ECP5) outputs exact Philips I2S stereo pair', () async {
+    final clk = SimpleClockGenerator(10).clk;
+    final rstN = Logic(name: 'rst_n');
+    final addr = Logic(name: 'addr', width: 16);
+    final wdata = Logic(name: 'wdata', width: 16);
+    final we = Logic(name: 'we');
+    final en = Logic(name: 'en');
+
+    final dut = AudioOut(
+      clk: clk,
+      rstN: rstN,
+      portBAddr: addr,
+      portBWdata: wdata,
+      portBWe: we,
+      portBEn: en,
+      fifoDepth: 512,
+      useBram: true,
+    );
+    await dut.build();
+
+    rstN.put(0);
+    addr.put(0);
+    wdata.put(0);
+    we.put(0);
+    en.put(0);
+
+    unawaited(Simulator.run());
+    try {
+      await clk.nextPosedge;
+      rstN.put(1);
+      await clk.nextPosedge;
+
+      await mmioWrite(clk, addr, wdata, we, en, MicroRISC4Constants.addrAudioDiv, 1);
+      await mmioWrite(clk, addr, wdata, we, en, MicroRISC4Constants.addrAudioData, 0xA55A);
+      await mmioWrite(clk, addr, wdata, we, en, MicroRISC4Constants.addrAudioData, 0x3C96);
+      // Allow 2-cycle synchronous TdpBram Port A prefetch to settle before enable
+      for (var i = 0; i < 4; i++) {
+        await clk.nextPosedge;
+      }
+      await mmioWrite(
+        clk,
+        addr,
+        wdata,
+        we,
+        en,
+        MicroRISC4Constants.addrAudioCtrl,
+        MicroRISC4Constants.audioCtrlEn |
+            MicroRISC4Constants.audioCtrlStereo |
+            MicroRISC4Constants.audioCtrlOffsetBin,
+      );
+
+      var prevBclk = dut.i2sBclk.value.toInt();
+      var prevLrclk = dut.i2sLrclk.value.toInt();
+      final leftBits = <int>[];
+      final rightBits = <int>[];
+      var capturing = false;
+      var channel = -1;
+
+      for (var cyc = 0; cyc < 300; cyc++) {
+        await clk.nextPosedge;
+        final bclk = dut.i2sBclk.value.toInt();
+        final lrclk = dut.i2sLrclk.value.toInt();
+        final sdata = dut.i2sSdata.value.toInt();
+        if (prevBclk == 0 && bclk == 1) {
+          if (lrclk != prevLrclk) {
+            if (lrclk == 0 && !capturing) {
+              capturing = true;
+              channel = 0;
+            } else if (capturing && lrclk == 1 && channel == 0) {
+              if (leftBits.length < 16) leftBits.add(sdata);
+              channel = 1;
+            } else if (capturing && lrclk == 0 && channel == 1) {
+              if (rightBits.length < 16) rightBits.add(sdata);
+              break;
+            }
+          } else if (capturing) {
+            if (channel == 0 && leftBits.length < 16) leftBits.add(sdata);
+            else if (channel == 1 && rightBits.length < 16) rightBits.add(sdata);
+          }
+          prevLrclk = lrclk;
+        }
+        prevBclk = bclk;
+      }
+
+      int bitsToWord(List<int> bits) => bits.fold(0, (v, b) => (v << 1) | (b & 1));
+      expect(leftBits.length, equals(16));
+      expect(rightBits.length, equals(16));
+      expect(bitsToWord(leftBits), equals(0x255A));
+      expect(bitsToWord(rightBits), equals(0xBC96));
+    } finally {
+      await Simulator.endSimulation();
+    }
   });
 
   test('FIFO push, fill/full/empty/wm flags, and soft reset', () async {

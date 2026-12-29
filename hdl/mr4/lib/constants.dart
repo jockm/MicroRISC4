@@ -98,8 +98,10 @@ abstract class MicroRISC4Constants {
   static const int audioStatFull       = 1 << 13;
   static const int audioStatWm         = 1 << 14;
   static const int audioStatUnderrun   = 1 << 15;
-  static const int defaultAudioFifoDepth = 256;
-  static const int defaultAudioDiv       = 24; // ~31.25 kHz LRCLK @ 48 MHz (32 BCLKs/frame)
+  static const int defaultAudioFifoDepth     = 64;  // Portable ASIC/FF fallback default
+  static const int defaultAudioFifoDepthAsic = 64;  // Option A: compact FF ring buffer (no SRAM macro)
+  static const int defaultAudioFifoDepthFpga = 512; // Option B: 1x ECP5 DP16KD BRAM (16ms mono / 8ms stereo @ 32 kHz)
+  static const int defaultAudioDiv           = 24;  // ~31.25 kHz LRCLK @ 48 MHz (32 BCLKs/frame)
   static const int convCtrlReady    = 1 << 0;
   static const int convCtrlFlush    = 1 << 1;
   static const int convCtrlReset    = 1 << 2;

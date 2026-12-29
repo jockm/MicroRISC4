@@ -1,5 +1,7 @@
 # Road to MR4 Synth
 
+> **Status: Completed & Archived.** For user-facing documentation, pinouts, build commands, and bringing up `SYNTH.PRG`, see [`../mr4_synth_guide.md`](../mr4_synth_guide.md).
+
 ## 1. Concept Overview
 
 MicroRISC4 (MR4) is not designed to compete with a modern 24-bit/96 kHz mastering DSP. Instead, its combination of **CSP-style multi-core messaging**, a **Lean Ring NoC**, and **selectable low-precision floating-point coprocessors** (`f16`, `bf16`, `fp8`, `fp4`) makes it unusually well-suited as a **parallel, modular, character-rich hardware synthesizer**—closer in spirit to a hybrid of a Transputer/Occam mesh, an Ensoniq/Amiga sampler, and a Eurorack patchbay.
@@ -344,3 +346,86 @@ If music production becomes a major MR4 showcase, a few optional ThinServer v2 w
 * Build the 4-tab **ThinServer v1** UI in `SYNTH.PRG` (Patchbay, Module Inspector, Sequencer/Perform, Presets/Diagnostics) plus the `lib/term.a4` UART console fallback.
 * Add MIDI/UART control input (31.25 kbps or host serial bridge) and `.m4p` SD preset save/load.
 * Ship a starter library of signature MR4 patches highlighting what `bf16`, `f16`, `fp8`, and `fp4` uniquely sound like.
+
+---
+
+## 11. Implementation & Bring-Up Guide (As Built)
+
+Phases **S1–S4**, the **P1 FPU/BF16 DSP enhancements**, **`.m4p` save/load**, **MIDI-over-UART**, **target-aware FIFO sizing**, and **CL5 `J8` / ULX3S `J2` pinouts** are implemented (commits `2be955a`, `f58594e`).
+
+### 11.1 Hardware Summary & Target-Aware FIFO
+* **Peripheral:** [`hdl/mr4/lib/audio_out.dart`](../hdl/mr4/lib/audio_out.dart) at **`0x0068`–`0x006B`**, advertised in **`CPU_CAPS2.b3` (`0x0008`, `CAP2_AUDIO_I2S`)**.
+* **Single-Core Ownership:** Attached **exclusively to core `N-1`** (`cores.last`) in both `cl5_top.dart` and `ulx3s_top.dart`.
+* **Automatic FIFO Selection** (via `CpuConfig.memoryTarget`, overridable with `audioUseBram` / `audioFifoDepth`):
+  * **FPGA (`MemoryTarget.fpgaEcp5`):** `useBram = true`, **`512`-word `TdpBram`** (1× `DP16KD`, ~`0` FFs, `16 ms` mono / `8 ms` stereo @ `32 kHz`).
+  * **ASIC (`MemoryTarget.asicSram`, etc.):** `useBram = false`, **`64`-word compact FF ring buffer** (no SRAM macro, zero FPGA primitives, `2 ms` mono / `1 ms` stereo @ `32 kHz`).
+* **P1 FPU/BF16 DSP Ops** (bit-exact in `tools/mr4sim.py`):
+  * `Q1.15 ↔ f16` / `bf16`: set bit `14` (`0x4000`) in `FPU_CMD_STAT` / `BF16_CMD_STAT` on `ITOF` (`0x5`) or `FTOI` (`0x7`).
+  * `FMAC` (`0xE` on `Fpu16`): `RES = RES + A * B`.
+  * `FSAT` (`0xF` on `Fpu16`): symmetric 1-cycle clamp `A` to `[-|B|, +|B|]` (or `[-1.0, +1.0]` when `B == 0`).
+* **Constants:** Exported in [`lib/synth_worker.a4`](../lib/synth_worker.a4) (`SYNTH_FP_FMAC`, `SYNTH_FP_FSAT`, `SYNTH_FP_Q15_BIT`).
+
+### 11.2 FPGA Pin Mappings (Core `N-1`)
+
+#### Colorlight 5A-75B rev 8.0 — Header **`J8`** ([`cl5_v8_audio.lpf`](../hdl/mr4/boards/cl5/cl5_v8_audio.lpf))
+| Signal | J8 Pin (HUB75) | FPGA Pin | Notes |
+| :--- | :--- | :--- | :--- |
+| `i2s_bclk` | Pin 1 (`R0`) | `D16` | `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `i2s_lrclk` | Pin 2 (`G0`) | `E15` | `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `i2s_sdata` | Pin 3 (`B0`) | `C16` | `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `GND` | Pin 4 (`GND`) | `GND` | Reference ground |
+| `audio_pwm_l` | Pin 5 (`R1`) | `B16` | Optional (`enableAudioPwm = true`) |
+| `audio_pwm_r` | Pin 6 (`G1`) | `C15` | Optional (`enableAudioPwm = true`) |
+
+> **5V Buffer Warning:** On stock Colorlight 5A-75B V8.0 boards, HUB75 headers pass through 5V-powered `74HC245T` level shifters (output-only at 5V). Confirm your I2S DAC accepts 5V logic, or add resistor dividers for 3.3V-only DAC boards.
+
+#### ULX3S-85F (v2.0+) — Header **`J2`** Top 5 Pins ([`ulx3s_v20_audio.lpf`](../hdl/mr4/boards/ulx3s/ulx3s_v20_audio.lpf))
+| Signal | J2 Header Pin | FPGA Pin | Notes |
+| :--- | :--- | :--- | :--- |
+| `i2s_bclk` | `gp[27]` | `D13` | Direct 3.3V `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `i2s_lrclk` | `gp[26]` | `B13` | Direct 3.3V `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `i2s_sdata` | `gp[25]` | `D14` | Direct 3.3V `LVCMOS33 DRIVE=8 SLEWRATE=FAST` |
+| `audio_pwm_l` | `gp[24]` | `C16` | Optional (`enableAudioPwm = true`) |
+| `audio_pwm_r` | `gp[23]` | `B17` | Optional (`enableAudioPwm = true`) |
+
+### 11.3 Build & Simulator Commands
+
+```bash
+# 1. Offline single-core WAV demo (Phase S1)
+./mbuild -v -o build/synth/synth_lab.bin mr4src/act4/apps/synth_lab.a4
+python3 tools/mr4sim.py --enable-fpu --enable-bf16 --enable-fp8 \
+    --audio-out build/synth/synth_lab.wav --sample-rate 32000 \
+    --max-steps 10000000 build/synth/synth_lab.bin
+
+# 2. Spawnable DSP worker modules (place in /bin/ on SD image)
+mkdir -p build/synth/workers
+for m in synth_osc synth_svf synth_shaper synth_env synth_delay synth_mixer synth_pipe; do
+    ./mbuild --org 0x0400 --nopreamble --format sparsebin \
+        -o build/synth/workers/${m}.prg mr4src/act4/apps/${m}.a4
+done
+
+# 3. Host UI & pipeline controller (place in /bin/synth.prg on SD image)
+./mbuild -v --org 0x0400 --nopreamble --format sparsebin \
+    -o build/synth/synth.prg mr4src/act4/apps/synth.a4
+```
+
+### 11.4 Launching & Using `SYNTH.PRG`
+Copy `synth.prg` and the worker `.prg` files (`synth_osc.prg`, `synth_svf.prg`, `synth_shaper.prg`, `synth_env.prg`, `synth_delay.prg`, `synth_mixer.prg`) into `/bin/` on your Mr OS SD card, then run `synth` from the shell:
+
+* **With ThinServer connected (Primary 4-tab GUI):**
+  1. **Patchbay:** Choose module (`osc|svf|shaper|env|delay|mixer`), live numeric format (`u16|bf16|f16|fp8`), and bypass per slot. Click **`Start Audio`** to `spawn()` workers and automatically route the final active stage to **`SINK_I2S` (`0x0068`)**. Click **`Rewire`** after changing modules; **`Stop`** tears workers down cleanly.
+  2. **Inspector:** Edit Wave, Cutoff, Drive, Wet/Dry Mix, live format/bypass, **`Panic / Note Off`**, and audition with **`C4`–`C5`** buttons.
+  3. **Sequencer:** **`Play`** / **`Stop`**, **`BPM`** (`60–200`), 8-step gate toggles, and step progress gauge.
+  4. **Presets:** Load 4 starter patches (*BF16 Companded Pad*, *FP8 Acid Bass*, *F16 Filtered Saw*, *U16 Clean Tri*), **`Save /synth.m4p`** / **`Load /synth.m4p`** (32-word binary, magic `0x344D`), toggle **`MIDI RX on UART`** (Note On/Off, CC 74 Cutoff, CC 71 Drive, running status), and view the status **`LOG`**.
+* **Without ThinServer (UART Console Fallback):**
+  * **`1`–`4`** select slot, **`f`** cycle format (`u16`/`bf16`/`f16`/`fp8`), **`b`** toggle bypass, **`r`** start/respawn chain, **`p`** play/stop sequencer, **`a s d g h j k l`** play `C4`–`C5`, **`w`** save `/synth.m4p`, **`o`** load `/synth.m4p`, **`m`** enable MIDI RX on UART, **`q`** quit cleanly.
+
+### 11.5 Enabling Audio in FPGA Builds
+1. Pass `enableAudioOut: true` (and optionally `enableAudioPwm: true`) in the `CpuConfig` passed to `Cl5Top` or `Ulx3sTop` (e.g., inside `hdl/mr4/bin/generate_cl5.dart` or `generate_ulx3s.dart`). With `memoryTarget: MemoryTarget.fpgaEcp5` (the default), `AudioOut` automatically uses the **512-word `TdpBram` FIFO** on **core `N-1`**.
+2. Append the board audio constraint file alongside the base `.lpf` when running `nextpnr-ecp5`:
+   * **Colorlight 5A-75B:** `--lpf hdl/mr4/boards/cl5/cl5_v8.lpf --lpf hdl/mr4/boards/cl5/cl5_v8_audio.lpf`
+   * **ULX3S-85F:** `--lpf hdl/mr4/boards/ulx3s/ulx3s_v20.lpf --lpf hdl/mr4/boards/ulx3s/ulx3s_v20_audio.lpf`
+3. Run verification tests:
+   ```bash
+   cd hdl/mr4 && dart test test/audio_out_test.dart test/fpu16_dsp_test.dart test/cl5_top_test.dart test/ulx3s_noc_mmio_test.dart
+   ```

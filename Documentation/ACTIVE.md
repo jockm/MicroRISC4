@@ -1,6 +1,7 @@
 # Active Work
 
-**Active Roadmap:** `Documentation/road_to_synth.md` (MR4 Synth — CSP/NoC multi-core modular hardware synthesizer)
+**Active Roadmap:** None (`Documentation/Archived/road_to_synth.md` complete & archived)
+**User Guide:** `Documentation/mr4_synth_guide.md`
 **Current Phase:** MR4 Synth Complete (Phases S1–S4 + Polish + CL5 J8 & ULX3S J2 Pinouts)
 
 ## Active Step

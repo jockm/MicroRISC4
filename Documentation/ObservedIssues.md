@@ -179,3 +179,246 @@ At this point we have reached a point of completion where I want to start talkin
     - Pocket Supercomputer
 - The oral history of the project
 - The vision of a pocket supercomputer
+
+
+- All my CPUS
+  - built on using CSP
+  - built on a network on chip
+  - built to have a memory conveyor 
+    - Fast Safe Shared Memory with no chance of collisions
+  - built to behave like supercomputers
+    - a node is 256 cores
+    - a cluster is 256 nodes
+    - etc
+-  MicroRISC4 (aka MR4)
+  - Very Fast
+  - 4 16 bit registers
+  - 22 8 bit instructions
+  - 64Kx16 address space
+    - With bank switching
+  - kinda weird
+  - Lots of low precision floating point support
+  - Very simple C like language called Act4
+    - Based on Action! for atari 8-bit computers
+- Particle
+  - Not Fast Yet
+  - 16 32 bit registers
+  - 32 bit address space
+  - Very traditional RISC
+  - Missing many MR4 features
+  - Will be much more advanced
+  - Action language
+    - Like a hybrid of Go and Rust with Jock invented features
+- Operating Systems
+  - One core runs the OS
+  - All the other cores run a process
+  - MR4OS (Mr OS)
+    - DOS like monokernel
+    - Simple Scripting
+    - No loadable drivers
+    - Relies on user programs for features
+  - ParticleMan
+    - "Modern" OS
+    - loadable drivers
+    - More advanced shell
+    - Hybrid Kernel
+
+- MicroRISC4 Project
+  - Inspirations:
+    - Transmeta
+    - Transputer
+    - Data General Nova
+    - 6502
+  -Original Purpose
+    - Emulating other CPUs
+    - Terrible at it
+    - Great testbed for manycore/supercomputer design
+    - Spawned Particle/Parcore
+  - MicroRISC4 CPU (aka MR4)
+    - Highly modular, every feature can be enabled individually
+    - 16 bit unsigned integer only CPU with 8 bit long instructions
+      - 64Kx16 addresses (128K bytes)
+      - 4 registers, no hardware stack
+      - Two instructions are packed into a word
+      - 22 total instructions
+      - Memory Mapped IO triggered coprocessors for everything else
+        - FIFOs to talk to each other
+        - Serial Port
+        - I2S audio
+        - Memory Conveyor
+          - Top 1Kx16 of memory can be rotated to the next core in line
+          - Fast Safe Shared Memory with no chance of collisions
+        - Simple MMU
+          - There are 4 16Kx16 banks
+          - Each core can have between 0-255 banks to put in each slot
+          - For additional code/data
+        - Floating Point
+          - ALU, including Matrix and Vector operations for
+            - FP16
+            - BF16
+            - FP8
+            - FP8x2 (two FP8s in one word)
+            - FP4
+            - FP4x4 (four FP4s in one word, aka a "mini vector)
+    - Designed for many cores on a single die interconnected by their own network
+    - Pocket Supercomputer
+      - 256 cores make a Node
+      - 256 nodes make a cluster (65,536 cores)
+        -  The size of a credit card
+      - 256 clusters make a megacluster (~16.7 million cores)
+      - 256 megaclusters make a gigacluster (4.2 billion cores)
+  - Act4
+    - Programming Language for the MR4 CPU
+    - Inspired by the Action! programming language for the Atari 8-bit computer
+    - All variables are static on the heap
+    - Two small simulated stacks:
+      - Return address stack
+      - Argument stack if a function has more than 4 arguments
+    - Supports all of MR4's features
+      - Uses CSP semantics for communicating Core to Core
+  - MR4OS ("Mr OS")
+    - Simple DOS-like Operating System
+      - Inspired by bits of these DOS'
+        - MS-DOS
+        - RDOS (Data General)
+        - RSX-11 (DEC)
+        - Helios
+          - Unix like OS for transputer
+            - One Process per CPU
+      - Monolithic Kernel
+        - All drivers are built into the Kernel
+          - But in the case of networking may rely on code running in a different core
+    - Boot from 
+      - SD Card
+      - Network (via ThinServer)
+    - Single user
+    - One process per core
+    - Simple shell
+      - Forground processes (has the console)
+      - background processes (doesn't have the console)
+      - IO Redirection
+      - Pipelines (One process per core, using CSP to communicate)
+      - Scripting (like a mix between bourne shell and DOS)
+    - Included Programs
+      - xi, vi like editor
+      - edit, nano like editor
+      - ports of the "Software Tools" book
+      - AWK clone
+      - TCL subset clong
+      - Resident assembler and ACT4 compiler
+      - some games
+        - 2048
+        - checkers
+        - a rogue-like
+- Thin Server
+  - Rust program
+  - Custom Protocols over UDP & TCP/IP
+    - File Serving
+    - Clock Services
+    - Remote Console
+      - Emulated ANSI terminal
+    - Network Proxy
+    - Immediate Mode UI (via egui)
+    - VNC-like remote graphics (not implemented yet)
+  - 9P (aka 9P2000) over TCP/IP
+    - File serving
+    - Mounting local programs as endpoints in the filesystem
+- Particle & Parcore
+  - Follow on project from MicroRISC4
+  - Particle
+    - 32-bit CPU
+      - 64-bit planned
+      - Moves most of the MMIO features to instructions
+      - 8/16/32/64 bit word operations
+      - Much more classic RISC design
+      - 16 Registers
+      - 16 bit instructions
+      - Coprocessor Interface
+        - Floating point (not implemented yet)
+        - MMU (not implemented yet)
+    - LLVM-Tablegen support
+      - All LLVM languages can cross compile to Particle
+  - Molecule
+    - Any collection of Paricles is called a Molecule
+      - Same network on chip as MR4
+      - Same Pocket Supercomputer features as MR4
+      - Same memory conveyor (not implemented yet)
+  - Parcore
+    - A molecule dedicated to emulating other CPUs
+      - Emulation (implemented for RISC-V)
+      - To be implemented
+        - Instruction reordering
+        - peephole optimizer
+        - JIT
+        - In core profiling
+        - More stuff!
+  - Action Programming Language
+    - Much more advanced than Act4
+    - Code Generators
+      - Particle
+      - LLVM
+        - Supports Windows/macOS/Linux on x86-64 and ARM
+    - Inspured by Go and Rust
+      - More go like semantics
+        - not a slavish copy
+      - No Pointers, only references
+        - Rust inspired borrow logic
+      - All arrays/collections are bounds checked
+        - Compiler option to disable for constrained environments
+      - No Garbage Collection
+        - Might be added as an option
+        - As automated cleanup as possible
+      - Go/Rust like types (structs)
+        - Type composition instead of inheritance
+      - Go like package system
+      - "Novel Generic Syntax"
+        - Declaration:
+          - [Self, K, V] V getOrDefault(Self target, K key, V fallback) {...}
+        - Must be aliased into concrete form before use:
+          - Port.getOrDefault = [Self, K = u16, V = u32] V getOrDefault(Self, K, V);
+  - ParticleMan OS
+    - Operating System in two parts
+      - StubOS 
+        - Bootloader/Very minimal OS
+          - SD Card
+          - ThinServer Protocols
+          - 9P2000
+    - Inspired by
+      - Mr OS
+      - Helios
+      - Minix
+    - The kernal is sort of monolithic
+      - Modules
+        - Uses position independant code to relocatable
+          - Inspired by Motorola 6809/68000
+          - First Gen Limited to 64K
+            - Larger is possible with some workarounds
+        - Modules cooperatively multitask inside the kernel
+        - At boot time modules are loaded for
+          - Drivers
+          - Monitors (services)
+          - "Mini Programs"
+            - Shell
+            - Kernel Internal Cron Tasks
+      - Driver interface is inspired by V7 Unix, with modifications
+      - Posix compatibility will come from an API layer down the line
+      - Currently Single User, will be Multiuser
+      - Feels more Unix/Linux like
+      - Shell 
+        - Forground processes (has the console)
+        - background processes (doesn't have the console)
+        - IO Redirection
+        - Pipelines (One process per core, using CSP to communicate)
+        - Scripting (much more bash like)
+      - Included Programs
+        - xi, vi like editor
+        - edit, nano like editor
+        - ports of the "Software Tools" book
+        - some games
+          - 2048
+          - checkers
+          - a rogue-like
+        - To come
+          - Resident compiler
+          - Resident assembler
+          - Scripting Language(s)

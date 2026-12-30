@@ -45,13 +45,14 @@ Most of the core MMU logic already exists:
 - [ ] Step BM1.2: Widen I-Cache / D-Cache tag widths from 16-bit virtual addresses to `(bankBits + 14)`-bit physical addresses so banks never collide in cache (and evaluate VIVT vs. PIPT aliasing if two windows map the same physical bank).
 - [ ] Step BM1.3: Parameterize per-core SDRAM/DDR base stride as `bankCount * 16384` words (replacing any hardcoded `65536`-word / `128 KB` stride).
 - [ ] Step BM1.4: Ensure local BRAM / pinned low-MMIO (`0x0000`–`0x01FF`) and conveyor (`[conveyorBase .. 0xFFFF]`) bypass bank translation cleanly on every memory path.
-- [ ] Step BM1.5: Add ROHD unit + cosim tests covering bank switching across all 4 windows, cache hits/misses on different banks at the same virtual offset, and pinned-region safety.
+- [ ] Step BM1.5: Add a read-only `BANK_INFO` / `BANK_COUNT` discovery register at `0x0064` (free slot in `0x0064`–`0x0067`, before audio at `0x0068`) returning the number of `16K-word` banks available to the core (e.g., `16` = `512 KB`, `32` = `1 MB`; `4` if unbanked). Optionally reserve `0x0065` for local BRAM / unbanked size if needed.
+- [ ] Step BM1.6: Add ROHD unit + cosim tests covering bank switching across all 4 windows, `0x0064` discovery readback, cache hits/misses on different banks at the same virtual offset, and pinned-region safety.
 
 ### Phase BM2: Software, Compiler & OS Conventions
-- [ ] Step BM2.1: Add named manifest constants for `BANK_SEL0..3` (`0x0060`–`0x0063`) and `CPU_CAPS2_BANKING` (`0x0004`) to ACT4 stdlib and assembler `.inc` headers.
+- [ ] Step BM2.1: Add named manifest constants for `BANK_SEL0..3` (`0x0060`–`0x0063`), `BANK_INFO` (`0x0064`), and `CPU_CAPS2_BANKING` (`0x0004`) to ACT4 stdlib and assembler `.inc` headers.
 - [ ] Step BM2.2: Define a safe bank-switch trampoline pattern (switching a window from code residing in a different/pinned window) and document it in `Documentation/microrisc4_memory_map_software_conventions.md`.
-- [ ] Step BM2.3: Verify `tools/mr4sim.py` matches RTL behavior bit-exact for `bankCount` values of `4`, `16`, `32`, and `64` (including pinned ranges and out-of-range bank masking).
-- [ ] Step BM2.4: Add optional Mr OS / loader awareness so apps can probe `CPU_CAPS2.b2` and map extra banks for buffers, assets, audio tables, or overlay code.
+- [ ] Step BM2.3: Verify `tools/mr4sim.py` matches RTL behavior bit-exact for `bankCount` values of `4`, `16`, `32`, and `64` (including `0x0064` readback, pinned ranges, and out-of-range bank masking).
+- [ ] Step BM2.4: Add optional Mr OS / loader awareness so apps can probe `CPU_CAPS2.b2` + `BANK_INFO` (`0x0064`) and map extra banks for buffers, assets, audio tables, or overlay code.
 
 ### Phase BM3: ULX3S-85F (`IS42S16160G`, 32 MB SDRAM)
 - [ ] Step BM3.1: Add `enableBanking` / `bankCount` build knob to `ulx3s_top.dart` and `Makefile` (default `16` banks = `512 KB/core`).
@@ -88,5 +89,5 @@ Most of the core MMU logic already exists:
 
 - Writing unique patterns to every bank `0..(bankCount-1)` on every core and reading them back via rotated windows `BANK_SEL0..3` passes with zero cross-bank or cross-core corruption.
 - Pinned regions (`0x0000`–`0x01FF` and optional conveyor window) remain reachable regardless of `BANK_SEL0..3` values.
-- `CPU_CAPS2.b2` accurately reports banking availability (1 when wired, 0 when disabled).
+- `CPU_CAPS2.b2` accurately reports banking availability (1 when wired, 0 when disabled), and `BANK_INFO` (`0x0064`) returns the exact `bankCount` in `16K-word` units.
 - Each board reports exact resource utilization and `Fmax` in its build summary.
